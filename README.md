@@ -8,6 +8,7 @@
 
 ## Download
 
+- [macOS 1.0.4 for Apple Silicon (unsigned PKG)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_macOS_1.0.4.pkg)
 - [Windows installer (1.0.2): Raman_Phase_Finder_Setup_1.0.2.exe](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.2/Raman_Phase_Finder_Setup_1.0.2.exe)
 - [macOS package (1.0.2): Raman_Phase_Finder_macOS_1.0.2.pkg](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.2/Raman_Phase_Finder_macOS_1.0.2.pkg)
 - Linux: [run from source](#run-from-source) with Python 3.11 or 3.12.
@@ -64,6 +65,8 @@ A published band table is enough to build a searchable reference. **A full spect
 
 ## Reference data sources
 
+**Version 1.0.4.** The built-in online libraries are RRUFF and ROD. The OpenSpecy, Oulu CRD and WURM connectors described below are available in 1.0.2 and are not bundled with 1.0.4.
+
 Use **Manage databases** to download or index external libraries and choose which ones to include in a search.
 
 | Source | Reference data |
@@ -89,6 +92,10 @@ The app checks for updates after opening. You can also check from **Help → Che
 
 ### macOS
 
+**Apple Silicon, version 1.0.4.** Close Raman, run the 1.0.4 PKG and open Raman Phase Finder from Applications. The package includes Python, Tcl/Tk and the Russian translation. For offline use, select Tk and clear the optional downloads. Qt requires a connection to install missing libraries. Subsequent shell updates are available under **Help → Check for updates**.
+
+**Earlier versions**
+
 Open the 1.0.0 package and follow the installer, then launch **Raman Phase Finder** from Applications. The launcher creates or reuses a per-user Sci environment on first run. The 1.0.2 installer is for Windows.
 
 ### Run from source
@@ -103,6 +110,20 @@ bash run_finder.sh
 ## Project files
 
 Portable `.rpff` projects store the spectra, analysis state, selected references and plot settings needed to reopen the work. Exported figures and the full external databases are separate. Older `.irff` projects are not directly compatible: open them with the original program or import the original Raman data into a new project.
+
+## Architecture and Plugin SDK
+
+![Raman Shell, the plugin layer and Scientific Core](docs/architecture.png)
+
+**Raman Shell** manages the desktop interface and projects. **Scientific Core** runs calculations and manages computing resources. The **Plugin SDK** lets you extend both from a single plugin.
+
+For example, you can add a toolbar button that runs a calculation on a saved spectrum and displays the result in a custom panel.
+
+- **Extend the interface.** Add menu commands, panels, plot layers or workspaces.
+- **Use existing calculations.** Discover methods with `runtime.catalog()`, submit a request with `runtime.invoke()` and receive the result in `resume()`. Users grant access to data and operations.
+- **Add your own methods.** Implement an algorithm or combine methods into a reusable workflow.
+
+Open **Plugin center → Save plugin SDK (.txt)…** to export the full API reference or a shorter guide for your type of plugin.
 
 ## Author and license
 

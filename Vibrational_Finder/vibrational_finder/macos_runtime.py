@@ -6,7 +6,11 @@ import sys
 from typing import Sequence
 
 
-RUNTIME_PROBE = "import numpy, scipy, pyqtgraph, PySide6"
+RUNTIME_PROBE = (
+    "import sys; from importlib.util import find_spec; "
+    "raise SystemExit(not ((3, 11) <= sys.version_info[:2] < (3, 16) "
+    "and all(find_spec(name) is not None for name in ('numpy', 'scipy'))))"
+)
 
 
 def apple_silicon_available() -> bool:

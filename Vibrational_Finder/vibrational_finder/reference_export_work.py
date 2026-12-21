@@ -1,16 +1,17 @@
 """Export the raw Raman reference, without any search/plot alignment."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from math import isfinite
+from os.path import lexists
 from pathlib import Path, PureWindowsPath
 import re
 
-from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.core.spectral_metadata import excitation_wavelength_nm
-from vibrational_finder.models import VibrationalMatchResult
+from vibrational_finder.models import CompoundCandidate, SpectralBand, VibrationalMatchResult
 from vibrational_finder.reference_card_work import ReferenceCardRequest, load_reference_card
 from vibrational_finder.services.reference_card_io import CARD_FORMAT, CARD_VERSION, write_reference_card
 
@@ -21,6 +22,8 @@ class ReferenceExportRequest:
     destination: Path
     suffix: str
     batch: bool = False
+    codec_writer: Callable[[Path, dict], Path] | None = None
+    overwrite: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,13 +34,13 @@ class ReferenceExportOutcome:
 
 
 def _record_id(value: str) -> str:
-    if Path(value).is_absolute() or PureWindowsPath(value).is_absolute() or value.startswith("file:"):
+    value = value.strip()
+    if Path(value).is_absolute() or PureWindowsPath(value).drive or value.casefold().startswith("file:"):
         return ""
     return value
 
 
-def _payload(result: VibrationalMatchResult) -> dict:
-    candidate = result.candidate
+def reference_export_payload(candidate: CompoundCandidate, fallback_bands: Sequence[SpectralBand] = ()) -> dict:
     if candidate.kind is SignalKind.FTIR:
         raise ValueError("Only Raman reference cards can be exported.")
     if candidate.card_payload is not None:
@@ -48,11 +51,13 @@ def _payload(result: VibrationalMatchResult) -> dict:
                       "instrument", "orientation", "polarization", "acquisition_mode")
         if candidate.metadata.get(field)
     }
-    metadata.update(name=candidate.name or candidate.entry_id, formula=candidate.formula)
+    metadata.update(name=candidate.name or _record_id(candidate.entry_id), formula=candidate.formula)
+    if "url" in metadata and not _record_id(str(metadata["url"])):
+        metadata.pop("url")
     laser = excitation_wavelength_nm(candidate)
     if laser is not None:
         metadata["laser_nm"] = laser
-    bands = (candidate.band_set.bands if candidate.band_set and candidate.band_set.bands else result.reference_bands)
+    bands = candidate.band_set.bands if candidate.band_set and candidate.band_set.bands else fallback_bands
     source = {"id": "reference-source", "type": "database"} if candidate.source else {
         "id": "reference-source", "type": "unknown",
     }
@@ -104,17 +109,20 @@ def reference_file_stem(name: str, source: str, entry_id: str) -> str:
     return stem.strip(" ._-")[:64].rstrip(" .") or "Raman reference"
 
 
-def _reserve_target(folder: Path, stem: str, suffix: str) -> Path:
+def _publish_batch_card(folder: Path, stem: str, suffix: str, publish: Callable[[Path], Path]) -> Path:
     number = 1
     while True:
+        checkpoint()
         tail = "" if number == 1 else f" ({number})"
         target = folder / f"{stem}{tail}{suffix}"
-        try:
-            target.touch(exist_ok=False)
-        except FileExistsError:
-            number += 1
-        else:
-            return target
+        if not lexists(target):
+            try:
+                return publish(target)
+            except FileExistsError:
+                if not lexists(target):
+                    raise
+                # Another writer created this name while this card was prepared.
+        number += 1
 
 
 class ReferenceExportController:
@@ -127,18 +135,25 @@ class ReferenceExportController:
             checkpoint()
             candidate = item.record if isinstance(item, ReferenceCardRequest) else item.candidate
             name = candidate.name or candidate.entry_id
-            reserved: Path | None = None
             try:
                 if isinstance(item, ReferenceCardRequest):
                     item = item.cached if item.cached is not None else load_reference_card(item.source, item.record)
-                payload = _payload(item)
-                target = request.destination
+                payload = reference_export_payload(item.candidate, item.reference_bands)
+                def publish(target: Path) -> Path:
+                    if request.codec_writer is None:
+                        return write_reference_card(target, payload, overwrite=request.overwrite and not request.batch)
+                    try:
+                        return request.codec_writer(target, payload)
+                    except (FileExistsError, JobCancelled):
+                        raise
+                    except (Exception, SystemExit) as exc:
+                        raise ValueError(str(exc) or "The installed format could not export this card.") from exc
+
                 if request.batch:
                     stem = reference_file_stem(name, candidate.source, candidate.entry_id)
-                    reserved = target = _reserve_target(target, stem, request.suffix)
-                saved.append(write_reference_card(target, payload))
+                    saved.append(_publish_batch_card(request.destination, stem, request.suffix, publish))
+                else:
+                    saved.append(publish(request.destination))
             except (OSError, ValueError, RuntimeError) as exc:
-                if reserved is not None:
-                    reserved.unlink(missing_ok=True)
                 errors.append(f"{name}: {exc}")
         return ReferenceExportOutcome(request, tuple(saved), tuple(errors))

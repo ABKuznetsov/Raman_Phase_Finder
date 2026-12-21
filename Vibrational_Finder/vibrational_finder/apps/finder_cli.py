@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import sys
 
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.export import write_match_table
 from vibrational_finder.core.models import SignalKind
+from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.io.xy_loader import load_raman_spectrum
 from vibrational_finder.matching import MatchingOptions, rank_candidates
 from vibrational_finder.metadata import APP_NAME
@@ -23,13 +25,19 @@ def run_single_kind(default_kind: SignalKind = SignalKind.RAMAN) -> int:
 
     if default_kind not in {SignalKind.RAMAN, SignalKind.UNKNOWN}:
         parser.error("Only Raman spectra are supported.")
-    try:
-        observed = load_raman_spectrum(args.experiment)
+
+    def search():
+        observed = load_raman_spectrum(
+            args.experiment, on_warning=lambda message: print(f"{args.experiment}: {message}", file=sys.stderr),
+        )
         library = UserLibrarySource(args.library)
         candidates = library.load_candidates(SourceQuery(text=args.query, kind=SignalKind.RAMAN))
+        return rank_candidates(observed, candidates, MatchingOptions(tolerance_cm1=args.tolerance))
+
+    try:
+        results = run_core_task(search)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    results = rank_candidates(observed, candidates, MatchingOptions(tolerance_cm1=args.tolerance))
     rows = [
         {
             "source": result.candidate.source,
@@ -48,7 +56,7 @@ def run_single_kind(default_kind: SignalKind = SignalKind.RAMAN) -> int:
         for result in results
     ]
     if args.export:
-        write_match_table(args.export, rows)
+        run_core_task(lambda: write_match_table(args.export, rows))
     for row in rows[:25]:
         print(
             f"{row['match']:>5}%  {row['source']}:{row['entry']}  "

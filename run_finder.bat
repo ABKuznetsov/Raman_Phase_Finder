@@ -1,2 +1,4 @@
 @echo off
-start "" "%SystemRoot%\System32\wscript.exe" "%~dp0launch_raman_phase_finder.vbs" %*
+setlocal EnableExtensions DisableDelayedExpansion
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%~dp0toolkit\native_python.ps1" %*
+exit /b %errorlevel%

@@ -6,18 +6,17 @@ from dataclasses import replace
 import numpy as np
 
 from vibrational_finder.models import ObservedSpectrum
-from vibrational_finder.processing_state import ProcessingOperation, SpectrumProcessingState
+from vibrational_finder.plugin_host.background_history import background_input_digest, spectrum_view_for_background
+from vibrational_finder.processing_state import MAX_PROCESSING_OPERATIONS, ProcessingOperation, SpectrumProcessingState
 from vibrational_finder.profile_state import SpectrumProfileState
 from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.project_model import observed_by_id, original_observed_for
 from vibrational_finder.project_series import new_project_object_id
+from vibrational_finder.services.core_background import PreparedBackgroundResult
 from vibrational_finder.services.phase_deconvolution import (
     PHASE_SUBTRACTION_METADATA, PhaseDeconvolutionFit, PhaseSubtractionFit, pack_subtraction,
 )
 from vibrational_finder.services.spectrum_processing import apply_processing_recipe, build_phase_subtraction_operation
-
-
-MAX_PROCESSING_OPERATIONS = 50
 
 
 class SpectrumProcessingController:
@@ -53,8 +52,10 @@ class SpectrumProcessingController:
     ) -> SpectrumProcessingState:
         profile = self._profile(spectrum_id)
         current_state = profile.processing if profile is not None else SpectrumProcessingState()
-        operations = [*current_state.operations, operation][-MAX_PROCESSING_OPERATIONS:]
-        return SpectrumProcessingState(operations, revision=current_state.revision + 1)
+        operations = [*current_state.operations, operation]
+        if len(operations) > MAX_PROCESSING_OPERATIONS and any(item.materialized is not None for item in operations):
+            raise ValueError(f"Materialized history is limited to {MAX_PROCESSING_OPERATIONS} operations. Undo or reset first.")
+        return SpectrumProcessingState(operations[-MAX_PROCESSING_OPERATIONS:], revision=current_state.revision + 1)
 
     def _display_result(
         self,
@@ -76,6 +77,8 @@ class SpectrumProcessingController:
         return result, original, needs_embed
 
     def preview(self, spectrum_id: str, operation: ProcessingOperation) -> ObservedSpectrum:
+        if operation.materialized is not None:
+            raise ValueError("A saved result must be applied through its preview.")
         state = self._state_with_operation(spectrum_id, operation)
         result, _original, _needs_embed = self._display_result(spectrum_id, state)
         return result
@@ -100,10 +103,8 @@ class SpectrumProcessingController:
     def save_phase_residual(self, spectrum_id: str, operation: ProcessingOperation) -> ObservedSpectrum:
         preview = self.preview_phase_subtraction(spectrum_id, operation)
         current = self._current(spectrum_id)
-        phase_name = operation.parameters.get("phase_name")
-        reference_name = operation.parameters.get("reference_name") or phase_name or operation.parameters["phase_id"]
         identity = new_project_object_id("spectrum")
-        name = f"{current.name or current.id} − {phase_name or reference_name}"
+        name = f"{current.name or current.id} − {operation.parameters['phase_name']}"
         residual = replace(preview, id=identity, name=name, source_path="")
         # The residual's recipe starts at the exact processed input used in the fit.
         original = replace(deepcopy(current), id=identity, name=name, source_path="")
@@ -114,16 +115,7 @@ class SpectrumProcessingController:
         self.project.profile_states[identity] = SpectrumProfileState(
             spectrum=residual, processing=SpectrumProcessingState([operation], revision=1),
         )
-        self.project.sample_metadata[identity] = {
-            **{key: value for key, value in self.project.sample_metadata.get(spectrum_id, {}).items()
-               if "laser" in key.lower() or "excitation" in key.lower()},
-            "derivation": "measured phase subtraction" if phase_name else "measured spectrum subtraction",
-            "mixture_id": spectrum_id,
-            **({"phase_name": str(phase_name)} if phase_name else {}),
-            "phase_reference_id": str(operation.parameters["phase_id"]),
-            "phase_reference_name": str(reference_name),
-            "phase_scale": str(operation.parameters["factor"]),
-        }
+        self.document.sync_spectrum_index()
         self.document.mark_changed()
         return residual
 
@@ -157,6 +149,7 @@ class SpectrumProcessingController:
         self.project.spectrum_order_ids.append(identity)
         self.project.visible_observed_keys.add(identity)
         self.project.sample_metadata[identity] = metadata
+        self.document.sync_spectrum_index()
         self.document.mark_changed()
         return derived
 
@@ -228,12 +221,72 @@ class SpectrumProcessingController:
         else:
             metadata.update(main_scale=str(fit.scales[0]), additional_scale=str(fit.scales[1] * multiplier))
         self.project.sample_metadata[identity] = metadata
+        self.document.sync_spectrum_index()
         self.document.mark_changed()
         return derived
 
     def commit(self, spectrum_id: str, operation: ProcessingOperation) -> ObservedSpectrum:
+        if operation.materialized is not None:
+            raise ValueError("A saved result must be applied through its preview.")
         state = self._state_with_operation(spectrum_id, operation)
         result, original, needs_embed = self._display_result(spectrum_id, state)
+        return self._commit_result(spectrum_id, result, state, original, needs_embed)
+
+    def commit_materialized_background(
+        self,
+        spectrum_id: str,
+        operation: ProcessingOperation,
+        *,
+        expected_processing_revision: int,
+        expected_input_digest: str,
+    ) -> ObservedSpectrum:
+        """Apply the exact displayed background result to the same live input."""
+        if operation.materialized_background is None:
+            raise ValueError("The operation does not contain a saved background result.")
+        return self._commit_materialized(
+            spectrum_id, operation, expected_processing_revision, expected_input_digest, "background",
+        )
+
+    def commit_materialized_smoothing(
+        self,
+        spectrum_id: str,
+        operation: ProcessingOperation,
+        *,
+        expected_processing_revision: int,
+        expected_input_digest: str,
+    ) -> ObservedSpectrum:
+        """Apply the exact displayed smoothing result to the same live input."""
+        if operation.materialized_smoothing is None:
+            raise ValueError("The operation does not contain a saved smoothing result.")
+        return self._commit_materialized(
+            spectrum_id, operation, expected_processing_revision, expected_input_digest, "smoothing",
+        )
+
+    def _commit_materialized(
+        self, spectrum_id: str, operation: ProcessingOperation,
+        expected_processing_revision: int, expected_input_digest: str, method: str,
+    ) -> ObservedSpectrum:
+        material, samples = operation.materialized, operation.materialized_samples
+        if material is None or samples is None:
+            raise ValueError("The operation does not contain a saved result.")
+        current = self._current(spectrum_id)
+        profile = self._profile(spectrum_id)
+        revision = profile.processing.revision if profile is not None else 0
+        if type(expected_processing_revision) is not int or expected_processing_revision != revision:
+            raise ValueError(f"Spectrum processing changed. Preview the {method} again.")
+        if (material.input_digest != expected_input_digest
+                or background_input_digest(spectrum_view_for_background(current)) != expected_input_digest):
+            raise ValueError(f"The spectrum input changed. Preview the {method} again.")
+        state = self._state_with_operation(spectrum_id, operation)
+        original, needs_embed = self._original(spectrum_id)
+        background = operation.materialized_background
+        if background is not None and isinstance(background.background_result, PreparedBackgroundResult):
+            accepted = background.background_result.accept(self.document._generation, spectrum_id, revision, background)
+            stored = replace(background, background_result=accepted)
+            state.operations[-1] = replace(operation, materialized_background=stored)
+            samples = accepted.input, accepted.corrected
+        view, output = samples
+        result = replace(current, x=list(view.x), y=list(output))
         return self._commit_result(spectrum_id, result, state, original, needs_embed)
 
     def can_undo(self, spectrum_id: str) -> bool:
@@ -249,7 +302,14 @@ class SpectrumProcessingController:
             operations=profile.processing.operations[:-1],
             revision=profile.processing.revision + 1,
         )
-        result, original, needs_embed = self._display_result(spectrum_id, state)
+        samples = profile.processing.operations[-1].materialized_samples
+        if samples is None:
+            result, original, needs_embed = self._display_result(spectrum_id, state)
+        else:
+            original, needs_embed = self._original(spectrum_id)
+            saved_input, _ = samples
+            result = replace(current, x=list(saved_input.x), y=list(saved_input.y),
+                             x_unit=saved_input.x_unit, y_unit=saved_input.y_unit)
         return self._commit_result(spectrum_id, result, state, original, needs_embed)
 
     def reset(self, spectrum_id: str) -> ObservedSpectrum:

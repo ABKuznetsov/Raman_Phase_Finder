@@ -1,0 +1,361 @@
+"""Common update feed and non-blocking controller for Tk and Qt."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from email.parser import BytesParser
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from queue import Empty, SimpleQueue
+import re
+import sys
+from threading import Thread
+from time import monotonic, time
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
+
+from . import component_store as store
+from .apps.distribution import offline
+from .core.app_paths import host_root, raman_profile_root, sci_runtime_root
+from .interface_model.language import tr
+from .metadata import GITHUB_REPOSITORY, GITHUB_URL, HOST_VERSION
+from .runtime_compat import satisfies
+
+SHELL_INDEX = f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/main/toolkit/updates/layers.json"
+CORE_INDEX = "https://pypi.org/pypi/scientific-core/json"
+PARTS = (*store.PARTS, "plugins")
+DELAY_MS = 5000
+POLL_MS = 120
+TIMEOUT = 30
+
+
+def text(english, russian):
+    return russian if tr("File") == "Файл" else english
+
+
+def title(part):
+    if part == "plugins":
+        return text("Plugins", "Плагины")
+    return text("Raman shell", "Оболочка Raman") if part == "shell" else "Scientific Core"
+
+
+def _get(url, limit):
+    if offline():
+        raise ValueError(text("Offline mode", "Нет доступа к сети"))
+    with urlopen(Request(url, headers={"User-Agent": f"Raman/{HOST_VERSION}"}), timeout=10) as response:
+        final = urlsplit(response.geturl())
+        if final.scheme != "https" or final.netloc not in {
+            urlsplit(url).netloc, "release-assets.githubusercontent.com", "objects.githubusercontent.com"
+        }:
+            raise ValueError("Unexpected update origin")
+        data = response.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("Update exceeds size limit")
+        return data
+
+
+@dataclass(frozen=True)
+class Release:
+    pin: store.Pin
+    url: str
+    size: int
+    notes: str
+
+    def __post_init__(self):
+        if type(self.size) is not int or not 0 < self.size <= store.LIMIT[self.pin.part]:
+            raise ValueError("Invalid release size")
+        if self.pin.part == "shell":
+            valid = self.url == f"{GITHUB_URL}/releases/download/v{self.pin.version}/{self.pin.name}"
+        else:
+            valid = re.fullmatch(r"https://files\.pythonhosted\.org/packages/(?:[A-Za-z0-9_-]+/)+"
+                                 + re.escape(self.pin.name), self.url)
+        if not valid:
+            raise ValueError("Invalid release URL")
+
+    def install(self):
+        payload = _get(self.url, self.size)
+        if len(payload) != self.size:
+            raise ValueError("Incomplete download")
+        if sha256(payload).hexdigest() != self.pin.digest:
+            raise ValueError("SHA-256 mismatch")
+        with ZipFile(BytesIO(payload)) as archive:
+            members = archive.infolist()
+            if (len(members) > 2500 or sum(m.file_size for m in members) > 64 << 20 or
+                    len({m.filename for m in members}) != len(members)):
+                raise ValueError("Invalid wheel contents")
+            project = self.pin.name.split("-")[0]
+            info = f"{project}-{self.pin.version}.dist-info/"
+            meta = BytesParser().parsebytes(archive.read(info + "METADATA"))
+            if (meta["Name"].lower().replace("-", "_") != project or meta["Version"] != self.pin.version
+                    or meta.get_all("Requires-Dist") or not compatible(meta.get("Requires-Python"))):
+                raise ValueError("Incompatible wheel metadata")
+            if self.pin.part == "core" and any(not m.filename.startswith(("scientific_core/", info)) for m in members):
+                raise ValueError("Invalid Scientific Core package")
+        store.change(self.pin.part, "install", self.pin, payload)
+
+
+def compatible(requirements):
+    try:
+        return not requirements or satisfies(sys.version.split()[0], requirements)
+    except ValueError:
+        return False
+
+
+def lookup(part):
+    if part == "plugins":
+        from .interface_model.plugin_center import plugin_updates
+        return plugin_updates()
+    current = store.version_key(store.selected(part))
+    if part == "shell":
+        catalog = json.loads(_get(SHELL_INDEX, 2 << 20))
+        if catalog["app_id"] != "ir_raman_phase_finder" or catalog["manifest_version"] != 1:
+            raise ValueError("Invalid Raman catalogue")
+        entry = catalog["shell"]
+        if entry["host_api"] != 1 or entry["sdk_api"] != 1:
+            raise ValueError(text("New installer required", "Нужен новый установщик"))
+        pin = store.Pin("shell", entry["version"], entry["sha256"])
+        if entry["name"] != pin.name:
+            raise ValueError("Wrong shell package")
+        offer = Release(pin, entry["url"], entry["size_bytes"], str(entry["summary"])[:32768])
+        return offer if store.version_key(pin.version) > current else None
+
+    catalog = json.loads(_get(CORE_INDEX, 4 << 20))
+    if catalog["info"]["name"].lower().replace("_", "-") != "scientific-core":
+        raise ValueError("Unexpected PyPI project")
+    best = None
+    for version, files in catalog["releases"].items():
+        if not store.VERSION.fullmatch(version):
+            continue
+        key = store.version_key(version)
+        if key <= current or (key[3] < 3 and current[3] >= 3):
+            continue
+        for file in files:
+            if (file.get("yanked") or file.get("filename") != f"scientific_core-{version}-py3-none-any.whl"
+                    or not compatible(file.get("requires_python"))):
+                continue
+            pin = store.Pin("core", version, file["digests"]["sha256"])
+            if best is None or key > store.version_key(best.pin.version):
+                best = Release(pin, file["url"], file["size"], "")
+    if best and best.pin.version == catalog["info"].get("version"):
+        description = catalog["info"].get("description") or ""
+        return Release(best.pin, best.url, best.size, description[:4096])
+    return best
+
+
+def _settings():
+    return raman_profile_root(sci_runtime_root()) / "components" / "update-checks.json"
+
+
+def preferences():
+    try:
+        data = json.loads(_settings().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(**values):
+    store.atomic(_settings(), json.dumps({**preferences(), **values}).encode())
+
+
+def _stamp(part):
+    return f"{HOST_VERSION}/{part}/{store.RUNNING.get(part, HOST_VERSION)}"
+
+
+def due():
+    settings = preferences()
+    if not settings.get("startup", True) or offline():
+        return set()
+    result = set()
+    for part in PARTS:
+        last = settings.get(_stamp(part))
+        if not isinstance(last, (int, float)) or not 0 <= time() - last < 86400:
+            result.add(part)
+    return result
+
+
+class Controller:
+    """Only poll on the UI thread. Workers never call widgets or change loaded modules."""
+
+    def __init__(self, after, present):
+        self.after = after
+        self.present = present
+        self.offers = {}
+        self.errors = {}
+        self.requested = set()
+        self.pending = set()
+        self.busy = False
+        self.manual = False
+        self.status = os.environ.get("RAMAN_VERSION_WARNING", "")
+        self.installed = (host_root() / "toolkit/components.json").is_file()
+        self.generation = 0
+
+    def schedule(self):
+        if self.installed and os.getenv("IR_RAMAN_CHECK_UPDATES", "1") == "1":
+            self.after(DELAY_MS, self._automatic)
+
+    def _automatic(self):
+        if self.generation == 0:
+            parts = due()
+            if parts:
+                self._start(parts, False)
+
+    def check(self, manual=True):
+        if self.busy:
+            self.present()
+            return
+        if not manual:
+            self._automatic()
+            return
+        if self.pending:
+            self.manual = True
+            for part in set(PARTS) - self.requested:
+                self._request(part)
+        else:
+            self._start(set(PARTS), True)
+        self.present()
+
+    def _request(self, part):
+        self.requested.add(part)
+        self.pending.add(part)
+        results = self.results
+        def fetch():
+            try:
+                results.put((part, lookup(part), ""))
+            except Exception as exc:
+                results.put((part, None, str(exc)[:240] or type(exc).__name__))
+        Thread(target=fetch, daemon=True).start()
+
+    def _start(self, parts, manual):
+        self.generation += 1
+        self.manual = manual
+        self.status = os.environ.get("RAMAN_VERSION_WARNING", "")
+        self.results = SimpleQueue()
+        self.offers.clear()
+        self.errors.clear()
+        self.requested = set()
+        self.deadline = monotonic() + TIMEOUT
+        for part in parts:
+            self._request(part)
+        self._later(self._poll)
+
+    def _later(self, callback):
+        generation = self.generation
+        self.after(POLL_MS, lambda: callback() if self.generation == generation else None)
+
+    def _poll(self):
+        while True:
+            try:
+                part, offer, error = self.results.get_nowait()
+            except Empty:
+                break
+            self.pending.discard(part)
+            if error:
+                self.errors[part] = error
+            else:
+                if offer:
+                    self.offers[part] = offer
+                if self.installed:
+                    try:
+                        save(**{_stamp(part): int(time())})
+                    except OSError:
+                        pass
+        if self.pending and monotonic() < self.deadline:
+            self._later(self._poll)
+            return
+        for part in self.pending:
+            self.errors[part] = text("Timed out", "Время ожидания истекло")
+        self.pending.clear()
+        if self.manual or (self.offers and preferences().get("startup", True)):
+            self.present()
+
+    def cancel(self):
+        if not self.busy:
+            self.generation += 1
+            self.pending.clear()
+
+    def change(self, part, action):
+        if self.busy or self.pending or not self.installed:
+            return
+        offer = self.offers.get(part)
+        self.busy = True
+        self.status = text("Verifying compatibility…", "Проверка совместимости…")
+        self.present()
+        result = SimpleQueue()
+        def work():
+            try:
+                if action == "install":
+                    offer.install()
+                else:
+                    store.change(part, action)
+                result.put("")
+            except Exception as exc:
+                result.put(str(exc)[:320] or type(exc).__name__)
+        def finish():
+            try:
+                error = result.get_nowait()
+            except Empty:
+                self._later(finish)
+                return
+            self.busy = False
+            if not error:
+                self.offers.pop(part, None)
+            self.status = error or text("Saved. Restart Raman to apply.", "Готово. Перезапустите Raman для применения.")
+            self.present()
+        Thread(target=work, daemon=True).start()
+        self._later(finish)
+
+    def view(self, part):
+        if part == "plugins":
+            info = text("Installed plugins", "Установленные плагины")
+            if self.pending:
+                message = text("Checking for updates…", "Проверяем обновления…")
+            elif part in self.errors:
+                message = text("Could not check. ", "Не удалось проверить. ") + self.errors[part]
+            elif self.offers.get(part):
+                message = "\n".join(self.offers[part])
+            elif part in self.requested:
+                message = text("No plugin updates.", "Обновлений плагинов нет.")
+            else:
+                message = text("Already checked today.", "Сегодня уже проверено.")
+            message += "\n\n" + text("Open the plugin catalog to choose new plugins or updates.",
+                                      "Откройте каталог, чтобы выбрать новые плагины или обновления.")
+            return info, message, not (self.pending or self.busy), None, False
+        data = store.state()
+        current = store.pin(data, part)
+        active = current.version if current else store.BASE[part]
+        old = store.pin(data, part, "previous")
+        prev = (old.version if old else store.BASE[part]) if "previous" in data.get(part, {}) else None
+        release = self.offers.get(part)
+        details = text("Running", "Запущена") + f"  {store.RUNNING[part]}     " + text("Bundled", "В комплекте") + f"  {store.BASE[part]}"
+        if active != store.RUNNING[part]:
+            details += "\n" + text("After restart", "После перезапуска") + f"  {active}"
+        if self.pending:
+            message = text("Checking for updates…", "Проверяем обновления…")
+        elif part in self.errors:
+            message = text("Could not check. ", "Не удалось проверить. ") + self.errors[part]
+        elif release:
+            message = release.notes or text("Release notes unavailable.", "Список изменений не опубликован.")
+        elif part in self.requested:
+            message = text("Up to date.", "Новых версий нет.")
+        else:
+            message = text("Already checked today.", "Сегодня уже проверено.")
+        if release:
+            details += f"\n{active}  →  {release.pin.version}"
+        enabled = self.installed and not self.pending and not self.busy
+        return details, message, enabled and bool(release), prev if enabled else None, enabled and active != store.BASE[part]
+
+
+def hint(controller):
+    if not controller.installed:
+        return text("Installation requires an installed copy of Raman.", "Для установки нужна установленная копия Raman.")
+    return text("Changes take effect on restart. Save your project before closing.",
+                "Изменения вступят в силу после перезапуска. Сохраните проект перед выходом.")
+
+
+def confirmation(action):
+    if action == "rollback":
+        return text("Use the previous version after restart?", "Вернуться к предыдущей версии после перезапуска?")
+    return text("Use the bundled version after restart?", "Вернуть встроенную версию после перезапуска?")

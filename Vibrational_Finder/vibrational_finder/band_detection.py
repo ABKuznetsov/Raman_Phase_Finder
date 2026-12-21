@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import importlib.util
 
 import numpy as np
 
 from vibrational_finder.core.models import SignalKind, SignalTrace
+from vibrational_finder.core.scientific_options import BandDetectionOptions
 from vibrational_finder.models import ReferenceBandSet, SpectralBand
 
 try:
@@ -13,18 +13,6 @@ try:
 except Exception:  # pragma: no cover - optional runtime fallback
     find_peaks = None
     peak_widths = None
-
-
-@dataclass(slots=True)
-class BandDetectionOptions:
-    min_prominence: float = 0.05
-    min_distance_cm1: float = 8.0
-    min_width_cm1: float = 0.0
-    max_bands: int = 80
-    direction: str = "auto"
-    backend: str = "auto"
-    fit_peaks: bool = False
-    fit_profile: str = "PseudoVoigt"
 
 
 def ramanchada2_available() -> bool:

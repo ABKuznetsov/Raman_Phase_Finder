@@ -1,0 +1,189 @@
+PUBLIC AUTHORING REFERENCE
+
+This UTF-8 file describes Finder's public plugin interfaces, ZIP packaging
+and test examples. No project, spectrum, plugin installation details, or
+user task is included. This reference can accompany a separately written
+task without sharing Finder's source or real measurements. An unlisted
+authoring route is not supported by this reference.
+
+MANDATORY CHECK BEFORE DELIVERY (AI AUTHORS)
+
+Check the manifest and each callback against its own contract: entry point,
+input fields, allowed output keys, types, units and sizes. If building a
+ZIP, verify its files and SHA-256 values. If you can run code, test each
+method on a small synthetic example with a known result. Otherwise say
+"statically checked, not run". Never claim Finder activation unless tested.
+
+OUTPUT OPTIONS FOR TEXT-ONLY ASSISTANTS
+
+If the assistant can create files, use a ready ZIP or return the recipe
+and payload files. Otherwise it can return two labeled code blocks:
+plugin.json and payload/__init__.py (payload/model.json for data-only
+Match). Copy the blocks into those paths, then run the packer below.
+A single TXT listing the same files by path is also a usable handoff.
+Plain text is not an installable ZIP; do not return a fake download link.
+
+PACKAGING (Python 3.11–3.15)
+
+A source recipe at the plugin root is plugin.json plus its payload files.
+Common manifest keys: id (lowercase slug, max 63 characters), name, author,
+version (e.g. "1.0.0"), api_version (integer 1), runtime, activation,
+permissions (list), contributions (list of declarations), and sources
+(list of payload paths). IDs in the raman.* namespace are reserved for new
+methods. New scoped contribution IDs must start with the plugin ID and a dot
+(e.g. "my-tool.run"). See the chosen runtime section for extra fields such
+as worker sdk_version. In an installable ZIP, replace recipe "sources"
+with "files": { each payload path: SHA-256 of exact file bytes }. plugin.json
+is at ZIP root and is not included in its own files map. Use ordinary files,
+forward-slash paths, and no links or undeclared assets. Bump version when
+changing a build. Do not fetch or install packages automatically.
+
+For trusted Python plugins, the optional runtime_requires object narrows the
+desktop's existing requirements. Example for a plugin with native modules
+
+    "runtime_requires": {"python": ">=3.11,<3.15", "PySide6": ">=6.6,<7"}
+
+Keys are python, PySide6 (alias PySide6-Essentials), pyqtgraph, numpy and
+scipy. Use comma-separated numeric bounds with >=, <=, >, <, == or !=.
+URLs, package sources and installer flags are rejected. Declare constraints
+only for components used by the target desktop. Omit the field for a plugin
+that works across the full supported range. The launcher checks enabled,
+approved builds for that desktop. Restart Raman to select another compatible
+environment after changing plugins. Libraries stay in their own interpreter.
+
+Standalone packer (Python):
+```python
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+from zipfile import ZIP_DEFLATED, ZipFile
+
+manifest = json.loads(Path("plugin.json").read_text(encoding="utf-8"))
+payload = {}
+for name in manifest.pop("sources"):
+    member = PurePosixPath(name)
+    if not name.startswith("payload/") or str(member) != name or ".." in member.parts or "\\" in name:
+        raise ValueError(f"Bad payload path: {name}")
+    parts = [Path(*member.parts[:i]) for i in range(1, len(member.parts) + 1)]
+    if any(part.is_symlink() for part in parts) or name in payload:
+        raise ValueError(f"Link or duplicate: {name}")
+    payload[name] = Path(name).read_bytes()
+manifest["files"] = {name: hashlib.sha256(body).hexdigest() for name, body in payload.items()}
+with ZipFile("my-plugin.zip", "x", ZIP_DEFLATED) as archive:
+    archive.writestr("plugin.json", json.dumps(manifest, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    for name, body in payload.items():
+        archive.writestr(name, body)
+```
+
+In the recipe folder, copy the above into pack_plugin.py and run it with
+standard Python. Install the resulting ZIP under Plugins → Manage plugins.
+Approving Python lets it run with the user's OS privileges, even for worker
+processes. Host scopes gate normal API use but are not an OS sandbox.
+Never ask the user to weaken signing, trust or permission checks. Activation
+alone is not evidence that the calculation or output is correct.
+
+TRUSTED PYTHON ZIP: TYPED ADAPTERS, UI AND WORKFLOWS
+
+Use runtime "trusted_python", explicit permissions ["runtime.python.trusted"],
+and contributions declared by slot and id, with scope-specific "access" when
+needed. Use activation "restart" unless a supported live route is listed.
+Do not add worker entrypoint fields. Import public dataclasses/protocols from
+vibrational_finder.plugin_api.<module>. Export this at module level in
+payload/__init__.py; don't call a registry yourself:
+
+from vibrational_finder.plugins import Contribution, Plugin
+PLUGIN = Plugin("my-tool", "1.0.0", (
+    Contribution(slot, contribution_id, label, implementation, options={}),
+))
+
+That is the registration shape, not standalone code: fill in the selected
+slot, ID, label and actual implementation object below. The package ID,
+release, API and declared (slot, id) items must exactly match the manifest.
+
+- Data: importer/exporter are callables (request, context) using options
+  {"suffix": ".ext"}. Use request bytes or a detached snapshot, never a
+  project path; return typed spectra or bytes and the host handles storage.
+  Reference sources implement search and fetch; reference codecs construct
+  ReferenceCodec(suffix, decode=..., encode=...) with UTF-8 native reference
+  card JSON bytes at the boundary. Codecs can use "refresh_reference_codecs"
+  when the package contains only codecs. Names and built-in suffixes are
+  reserved. Do not register an adapter for Finder's project file extension.
+- Science: the typed Transform, Gain, Deconvolution and Quantification
+  providers are callables (request, context) returning the matching result
+  type. For scoped entries use "access" containing respectively only
+  "science.transform", "science.gain", "science.deconvolution" or
+  "science.quantification". "refresh_analysis_methods" is for packages with
+  only scoped analysis providers. Transform returns a finite paired spectrum
+  on its declared grid; for a fit the residual/component spectra retain the
+  measured grid and units. Do not introduce unknown reference keys, evidence
+  IDs or phases. For quantification state the basis, units and nullable
+  uncertainty; a score or peak coefficient is not a physical amount.
+- Legacy: "reference_source" uses the existing Finder SourceDescriptor
+  factory API (SDK types for a new adapter are in data.reference_source).
+  "peak_shape" uses PeakShape(function, parameters, radius) from
+  vibrational_finder.plugins.peak_shapes. function(distance, extra)
+  works on NumPy arrays and returns (profile, d_profile_d_distance,
+  tuple(d_profile_d_extra)); extra is a tuple of parameter arrays, and the
+  profile is unit height. Use ShapeParameter(name, initial, lower, upper).
+  These legacy packages can use "refresh_reference_sources" or
+  "refresh_peak_shapes" respectively.
+- UI: use ActionBinding(ActionDescriptor, ActionHandler) as the implementation
+  of "ui.action". The handler implements invoke(request, context) -> ActionResult.
+  A panel, menu, plot layer, or workspace contribution uses the corresponding
+  declaration type, not a widget. Match action IDs used by menus/panels to
+  declared action IDs. Scopes for these UI contributions:
+  action "ui.action.invoke"; menu "ui.menu.add" or "ui.toolbar.add";
+  panel "ui.panel.add"; plot layer "ui.plot_layer.add";
+  workspace "ui.workspace.add". Use "refresh_presentation" for a scoped UI
+  package (optionally with workflows); workflow-only uses "restart".
+  A PanelDescriptor has no default shortcut. Open it via OpenPanel or a
+  workspace. Set target_id="sidebar.processing" only for a Processing shortcut.
+- Action capabilities: optional "data.spectrum.selected.read" or
+  "data.bands.selected.read" supply selected science data when granted.
+  "data.artifacts.references.read" exposes allowed saved artifact handles.
+  To use request.data_access add the handle scope and the corresponding
+  "data.spectrum.block.read" or "data.reference_set.read". For
+  request.runtime use the handle scope plus "runtime.invoke" and implement
+  resume(request, result, context), even if supplying a success subscriber.
+  Read discovery via runtime.catalog(); build an InvocationRequest with the
+  exact slot, MethodRef and named ArtifactRef bindings. Queue at most one
+  method per callback; return without waiting. These are capabilities, not
+  registration slots. Context-menu injection and direct project mutation
+  are not public API.
+  Remote phase identification (integration proposal, no built-in service)
+  Use an explicit ui.action with requires_spectrum=True and the selected
+  spectrum read scope. Read request.context.spectrum only when present.
+  Reading data does not imply consent to upload it. A future host adapter
+  must show the HTTPS destination and exact fields, ask before each send,
+  respect offline mode, support cancellation and timeouts, and run outside
+  the UI thread. The SDK currently supplies no upload or consent broker.
+  Never send data from catalog checks, startup or selection changes.
+  Suggested JSON exchange for one spectrum (illustrative values only)
+  Request
+  {"schema":1,"x":[460,461,462],"x_unit":"cm^-1","y":[1,4,2],"y_unit":"counts"}
+  Response
+  {"schema":1,"model":"example","version":"1","score_kind":"similarity","phases":[{"name":"Quartz","score":0.8}]}
+  Keep x and y paired and finite. Agree on calibration, preprocessing,
+  units, size limits and retention with the provider. Exclude file paths,
+  project names and sample identifiers. A score needs a documented scale.
+  Accept multiple candidate phases or an empty list. Keep remote results
+  separate from local matches and preserve the original spectrum.
+- Workflow: use PipelineDefinition and typed port bindings; only earlier
+  steps can supply a StepOutput. Select exact MethodRef releases, check the
+  stock catalog below for named ports, and do not publish partial results
+  or add an autorun. A workflow author may use the live catalog to discover
+  approved external providers; this file never reports installed releases.
+- Frontend: an installed Python distribution with entry point group
+  "raman_phase_finder.frontend.v1" points to an object implementing
+  FrontendProvider, not a factory. run(host) owns the loop and returns an
+  exit code; use host.read_view and host.submit. A frontend is not a ZIP
+  plugin or an action shortcut inside the active desktop.
+
+In the typed reference below, <factory> marks an omitted optional default
+provided by the constructor. Annotations in quotes are forward references.
+Aliases: Scalar = int | float | str | bool; Parameters = Mapping[str, Scalar];
+MethodDescriptor = PipelineMethodInfo; ActionIntent = OpenPanel |
+ShowArtifact | ShowPlotLayer; ArtifactPayload = SpectrumResult | BandsResult |
+ScalarResult | TableResult | ReferenceSetResult | AcceptedPhasesResult.
+The stock JSON catalog supplies exact scientific method ports and schemas;
+it is not a permissions roster or the serialized payload of a worker.

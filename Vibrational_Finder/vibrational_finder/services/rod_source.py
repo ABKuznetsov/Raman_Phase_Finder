@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import filecmp
 from http.cookiejar import CookieJar
 from pathlib import Path
 import re
@@ -11,7 +10,6 @@ from urllib.parse import quote, urlencode
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
 import zipfile
 
-from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
@@ -28,8 +26,6 @@ ROD_BAND_RECIPE_VERSION = "arpls-savgol-ramanchada2-topo-normalized-v1"
 @dataclass(frozen=True, slots=True)
 class RodArchiveInfo:
     path: Path
-    key = "rod_all"
-    label = "Raman Open Database"
 
     @property
     def is_cached(self) -> bool:
@@ -42,28 +38,30 @@ class RodSource:
 
     name = "ROD"
 
-    def __init__(self, cache_root: str | Path | None = None) -> None:
+    def __init__(self, cache_root: str | Path | None = None, *, read_only: bool = False) -> None:
+        if read_only and cache_root is None:
+            raise ValueError("A cache path is required for read-only access.")
         self.cache_root = Path(cache_root) if cache_root is not None else app_cache_dir() / "rod"
-        self.cache_root.mkdir(parents=True, exist_ok=True)
+        self._read_only = read_only
         self.archive = RodArchiveInfo(self.cache_root / "rod_all.zip")
-        self.reference_cache = ReferenceSpectrumCache(self.cache_root)
+        self.reference_cache = ReferenceSpectrumCache(self.cache_root, read_only=read_only)
         self._records: list[CandidateRecord] = []
         self._member_by_record_key: dict[str, str] = {}
-        self.refresh_index()
+        if not read_only:
+            self.refresh_index()
 
-    def available_archives(self) -> list[RodArchiveInfo]:
-        return [self.archive]
+    def _require_writable_cache(self) -> None:
+        if self._read_only:
+            raise PermissionError("The ROD cache is read-only.")
 
     def download_archive(
         self,
-        key: str | None = None,
         *,
         include_duplicates: bool = True,
         include_theoretical: bool = True,
         include_errors: bool = False,
     ) -> Path:
-        if key not in (None, self.archive.key):
-            raise ValueError(f"Unknown ROD archive: {key}")
+        self._require_writable_cache()
         payload = {"id": "%", "submit": "Search"}
         if include_duplicates:
             payload["include_duplicates"] = "1"
@@ -87,27 +85,28 @@ class RodSource:
         archive_url = f"{ROD_SEARCH_URL}?format=zip&CODSESSION={quote(match.group(1))}"
         target = self.archive.path
         temporary = target.with_suffix(target.suffix + ".part")
-        try:
-            with opener.open(archive_url, timeout=300) as response, temporary.open("wb") as handle:
+        with opener.open(archive_url, timeout=300) as response:
+            with temporary.open("wb") as handle:
                 shutil.copyfileobj(response, handle)
-            checkpoint()
-            if target.is_file() and filecmp.cmp(temporary, target, shallow=False):
-                return target
+        try:
             with zipfile.ZipFile(temporary) as archive:
                 if not any(name.lower().endswith(".rod") for name in archive.namelist()):
                     raise RuntimeError("Downloaded ROD archive contains no .rod spectra.")
-            temporary.replace(target)
-        finally:
+        except Exception:
             temporary.unlink(missing_ok=True)
+            raise
+        temporary.replace(target)
         self.refresh_index(force=True)
         return target
 
     def clear(self) -> None:
+        self._require_writable_cache()
         self.archive.path.unlink(missing_ok=True)
         self.archive.path.with_suffix(self.archive.path.suffix + ".part").unlink(missing_ok=True)
         self.refresh_index()
 
     def refresh_index(self, *, force: bool = False) -> None:
+        self._require_writable_cache()
         self._records = []
         self._member_by_record_key = {}
         if not self.archive.is_cached:
@@ -125,7 +124,6 @@ class RodSource:
         try:
             with zipfile.ZipFile(self.archive.path) as archive:
                 for member_name in archive.namelist():
-                    checkpoint()
                     if not member_name.lower().endswith(".rod"):
                         continue
                     try:
@@ -141,6 +139,8 @@ class RodSource:
         self.reference_cache.upsert_records(self._records)
 
     def indexed_count(self) -> int:
+        if self._read_only:
+            return self.reference_cache.indexed_count(source=self.name)
         return len(self._records)
 
     def status_row(self) -> list[str]:
@@ -157,22 +157,17 @@ class RodSource:
             str(self.cache_root),
         ]
 
-    def search(self, query: SourceQuery) -> list[CandidateRecord]:
-        return self.reference_cache.search(query, sources=[self.name])
+    def search(self, query: SourceQuery, *, limit: int = 2000) -> list[CandidateRecord]:
+        return self.reference_cache.search(query, sources=[self.name], limit=limit)
 
     def load_spectrum(self, candidate: CandidateRecord) -> ReferenceSpectrum:
-        if not self.archive.is_cached:
-            raise FileNotFoundError(f"ROD spectrum is not indexed: {candidate.key}")
-        with zipfile.ZipFile(self.archive.path) as archive:
-            reference = self._read_spectrum(archive, candidate)
-        reference.band_set = self.reference_cache.load_band_set(candidate.key, ROD_BAND_RECIPE_VERSION)
-        return reference
-
-    def _read_spectrum(self, archive: zipfile.ZipFile, candidate: CandidateRecord) -> ReferenceSpectrum:
         member_name = self._member_by_record_key.get(candidate.key) or candidate.metadata.get("member", "")
-        if not member_name:
+        if not member_name or not self.archive.is_cached:
             raise FileNotFoundError(f"ROD spectrum is not indexed: {candidate.key}")
-        text = archive.read(member_name).decode("utf-8", errors="replace")
+        if self._read_only and (candidate.source != self.name or self.archive.path.is_symlink()):
+            raise FileNotFoundError(f"ROD spectrum is not available in the local archive: {candidate.key}")
+        with zipfile.ZipFile(self.archive.path) as archive:
+            text = archive.read(member_name).decode("utf-8", errors="replace")
         x, y = self._spectrum_xy(text)
         return ReferenceSpectrum(
             x=x,
@@ -181,16 +176,14 @@ class RodSource:
             name=candidate.name,
             source_path=f"{self.archive.path}:{member_name}",
             record=candidate,
+            band_set=self.reference_cache.load_band_set(candidate.key, ROD_BAND_RECIPE_VERSION),
         )
 
     def build_band_index(self) -> tuple[int, int]:
+        self._require_writable_cache()
         from vibrational_finder.preprocessing import PreprocessingOptions, preprocess_spectrum
 
         indexed_keys = self.reference_cache.indexed_band_keys(self.name, ROD_BAND_RECIPE_VERSION)
-        checkpoint()
-        records = [record for record in self._records if record.key not in indexed_keys]
-        if not records:
-            return 0, 0
         indexed = 0
         skipped = 0
         pending: list[tuple[str, ReferenceBandSet]] = []
@@ -208,42 +201,36 @@ class RodSource:
             backend="auto",
             fit_peaks=False,
         )
-        try:
-            archive = zipfile.ZipFile(self.archive.path)
-        except (OSError, zipfile.BadZipFile):
-            return 0, len(records)
-        with archive:
-            for record in records:
-                checkpoint()
-                try:
-                    reference = self._read_spectrum(archive, record)
-                    processed = preprocess_spectrum(reference, preprocessing_options)
-                    band_set = extract_reference_band_set(
-                        processed,
-                        detection_options,
-                        origin=str(record.metadata.get("determination_method") or "experimental"),
-                    )
-                    band_set.processing_recipe.update(
-                        {
-                            "baseline_method": "arpls",
-                            "smoothing_method": "savgol",
-                            "smoothing_window": 7,
-                            "despike": True,
-                            "normalization": "max",
-                        }
-                    )
-                    if not band_set.bands:
-                        skipped += 1
-                        continue
-                    pending.append((record.key, band_set))
-                    if len(pending) >= 100:
-                        self.reference_cache.upsert_band_sets(pending, ROD_BAND_RECIPE_VERSION)
-                        pending.clear()
-                    indexed += 1
-                except JobCancelled:
-                    raise
-                except Exception:
+        for record in self._records:
+            if record.key in indexed_keys:
+                continue
+            try:
+                reference = self.load_spectrum(record)
+                processed = preprocess_spectrum(reference, preprocessing_options)
+                band_set = extract_reference_band_set(
+                    processed,
+                    detection_options,
+                    origin=str(record.metadata.get("determination_method") or "experimental"),
+                )
+                band_set.processing_recipe.update(
+                    {
+                        "baseline_method": "arpls",
+                        "smoothing_method": "savgol",
+                        "smoothing_window": 7,
+                        "despike": True,
+                        "normalization": "max",
+                    }
+                )
+                if not band_set.bands:
                     skipped += 1
+                    continue
+                pending.append((record.key, band_set))
+                if len(pending) >= 100:
+                    self.reference_cache.upsert_band_sets(pending, ROD_BAND_RECIPE_VERSION)
+                    pending.clear()
+                indexed += 1
+            except Exception:
+                skipped += 1
         if pending:
             self.reference_cache.upsert_band_sets(pending, ROD_BAND_RECIPE_VERSION)
         return indexed, skipped
@@ -252,6 +239,7 @@ class RodSource:
         return self.reference_cache.indexed_band_reference_count(self.name, ROD_BAND_RECIPE_VERSION)
 
     def clear_band_index(self) -> None:
+        self._require_writable_cache()
         self.reference_cache.clear_band_index(self.name)
 
     def load_candidates(

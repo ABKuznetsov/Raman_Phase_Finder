@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from math import isfinite
 from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
-from typing import cast
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
+from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.models import spectrum_kind
 
@@ -180,21 +181,27 @@ def validate_reference_card(payload: object) -> dict:
 
 
 @contextmanager
-def _atomic_target(path: Path) -> Iterator[Path]:
+def _atomic_target(path: Path, *, overwrite: bool = True) -> Iterator[Path]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
     try:
         yield temporary
-        temporary.replace(path)
+        if overwrite:
+            temporary.replace(path)
+        else:
+            # Publish the completed file without an exists()/replace race.
+            os.link(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
-def write_json_atomic(path: Path, payload: dict) -> None:
-    content = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    with _atomic_target(path) as temporary:
-        temporary.write_text(content, encoding="utf-8")
+def write_json_atomic(path: Path, payload: dict, *, overwrite: bool = True, max_bytes: int | None = None) -> None:
+    content = (json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    if max_bytes is not None and len(content) > max_bytes:
+        raise ValueError("Reference JSON exceeds the file size limit.")
+    with _atomic_target(path, overwrite=overwrite) as temporary:
+        temporary.write_bytes(content)
 
 
 def _shareable(value: object) -> object:
@@ -206,10 +213,6 @@ def _shareable(value: object) -> object:
     if isinstance(value, list):
         return [_shareable(item) for item in value]
     return value
-
-
-def portable_reference_card(payload: dict) -> dict:
-    return cast(dict, _shareable(validate_reference_card(payload)))
 
 
 def _read_rref(path: Path) -> dict:
@@ -258,24 +261,87 @@ def _read_rref(path: Path) -> dict:
         raise ValueError("Could not read the RREF archive.") from exc
 
 
+def _unique_json_object(items: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("Reference JSON contains a duplicate object key.")
+        result[key] = value
+    return result
+
+
+def _finite_json_float(value: str) -> float:
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError("Reference JSON must contain only finite numbers.")
+    return number
+
+
+def decode_reference_json(data: bytes, *, strict: bool = False) -> dict:
+    """Decode an already-read JSON card under the same limit as file reads."""
+    if len(data) > _MAX_CARD_BYTES:
+        raise ValueError("Reference JSON exceeds the file size limit.")
+    text = data.decode("utf-8-sig")
+    payload = json.loads(
+        text, object_pairs_hook=_unique_json_object, parse_float=_finite_json_float, parse_constant=_finite_json_float,
+    ) if strict else json.loads(text)
+    return validate_reference_card(payload)
+
+
+def _codec_bytes(content: object, label: str) -> bytes:
+    if type(content) is not bytes or not content:
+        raise ValueError(f"{label} must be nonempty bytes.")
+    if len(content) > _MAX_CARD_BYTES:
+        raise ValueError(f"{label} exceeds the file size limit.")
+    return content
+
+
+def read_reference_with_codec(path: Path, decode: Callable[[bytes], bytes]) -> dict:
+    """Read bounded external bytes and validate the codec's native card document.
+
+    Only content goes to the decoder. Canonical JSON specifies the native
+    inline-card schema, not a particular ordering, whitespace or serialization.
+    """
+    checkpoint()
+    with path.open("rb") as handle:
+        content = _codec_bytes(handle.read(_MAX_CARD_BYTES + 1), "External reference file")
+    checkpoint()
+    document = _codec_bytes(decode(content), "Decoded reference JSON")
+    checkpoint()
+    return decode_reference_json(document, strict=True)
+
+
+def write_reference_with_codec(path: Path, payload: dict, encode: Callable[[bytes], bytes]) -> None:
+    """Encode a shareable native card, then publish to a new file without clobbering."""
+    checkpoint()
+    card = _shareable(validate_reference_card(payload))
+    document = _codec_bytes(
+        json.dumps(card, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"),
+        "Reference JSON",
+    )
+    checkpoint()
+    content = _codec_bytes(encode(document), "Encoded reference file")
+    with _atomic_target(path, overwrite=False) as temporary:
+        temporary.write_bytes(content)
+        checkpoint()
+
+
 def read_reference_card(path: str | Path) -> dict:
     target = Path(path)
     if target.suffix.lower() == ".rref":
         return _read_rref(target)
     with target.open("rb") as handle:
-        data = handle.read(_MAX_CARD_BYTES + 1)
-    if len(data) > _MAX_CARD_BYTES:
-        raise ValueError("Reference JSON exceeds the file size limit.")
-    return validate_reference_card(json.loads(data.decode("utf-8-sig")))
+        return decode_reference_json(handle.read(_MAX_CARD_BYTES + 1))
 
 
-def write_reference_card(path: str | Path, payload: dict) -> Path:
+def write_reference_card(path: str | Path, payload: dict, *, overwrite: bool = True) -> Path:
+    """Atomically export a card; raise FileExistsError on a no-clobber conflict."""
     target = Path(path)
     if not target.suffix:
         target = target.with_suffix(".rref")
-    card = portable_reference_card(payload)
+    card = _shareable(validate_reference_card(payload))
     if target.suffix.lower() in {".json", ".vsref"}:
-        write_json_atomic(target, card)
+        write_json_atomic(target, card, overwrite=overwrite, max_bytes=_MAX_CARD_BYTES)
         return target
     if target.suffix.lower() != ".rref":
         raise ValueError("Use .rref or .json for a reference card.")
@@ -305,7 +371,7 @@ def write_reference_card(path: str | Path, payload: dict) -> Path:
     validate_reference_card(card)
     if spectrum_kind(card.get("kind") or (card.get("metadata") or {}).get("method")) is SignalKind.RAMAN:
         card["kind"] = "raman"
-    with _atomic_target(target) as temporary:
+    with _atomic_target(target, overwrite=overwrite) as temporary:
         with ZipFile(temporary, "w", compression=ZIP_DEFLATED, compresslevel=4) as archive:
             size = 0
             for profile in card.get("profiles") or []:

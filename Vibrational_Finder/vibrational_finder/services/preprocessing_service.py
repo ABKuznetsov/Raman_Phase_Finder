@@ -1,19 +1,27 @@
 from __future__ import annotations
 
-from functools import cache
+from dataclasses import dataclass, field, replace
 
 import numpy as np
+import scipy
 from scipy.interpolate import PchipInterpolator
 from scipy.ndimage import median_filter
 from scipy.signal import savgol_filter
 
-@cache
-def _baseline_class():
-    try:
-        from pybaselines import Baseline
-    except Exception:
-        return None
-    return Baseline
+from vibrational_finder.core.scientific_options import ARPLS_LOG10_LAMBDA
+from vibrational_finder.core.scientific_options import ARPLS_METHOD as ARPLS_METHOD
+from vibrational_finder.plugin_api.background import (
+    BackgroundResult, BaselineEstimate, Scalar, SpectrumView, build_background_result,
+    normalize_parameters,
+)
+
+try:
+    import pybaselines
+
+    Baseline = pybaselines.Baseline
+except Exception:
+    pybaselines = None
+    Baseline = None
 
 
 PYBASELINES_METHODS = {"auto", "arpls", "asls", "snip", "rolling_ball"}
@@ -113,10 +121,63 @@ def estimate_background(
     asymmetry: float = 0.01,
     half_window: int | None = None,
 ) -> np.ndarray:
+    # Existing array callers retain their numeric path without creating
+    # immutable copies of the input or calculated curve.
+    return _estimate_background(x, y, degree, method, lam=lam, asymmetry=asymmetry, half_window=half_window).values
+
+
+def estimate_background_detailed(
+    x,
+    y,
+    degree: int = 10,
+    method: str = "auto",
+    *,
+    lam: float | None = None,
+    asymmetry: float = 0.01,
+    half_window: int | None = None,
+) -> BaselineEstimate:
+    calculation = _estimate_background(x, y, degree, method, lam=lam, asymmetry=asymmetry, half_window=half_window)
+    backend_version = calculation.backend_version
+    if calculation.backend.startswith("pybaselines."):
+        # Access provenance only after the numerical method has finished.
+        reported_version = getattr(pybaselines, "__version__", None)
+        backend_version = reported_version if isinstance(reported_version, str) else None
+    return BaselineEstimate(calculation.values, calculation.backend, backend_version,
+                            calculation.parameters, calculation.warnings)
+
+
+def correct_background_arpls(view: SpectrumView, *, log10_lambda: int | None = None) -> BackgroundResult:
+    """Run the built-in provider on an immutable spectrum without using the UI."""
+    if log10_lambda is None:
+        estimate = estimate_background_detailed(view.x, view.y)
+    else:
+        parameters = normalize_parameters((ARPLS_LOG10_LAMBDA,), {"log10_lambda": log10_lambda})
+        estimate = estimate_background_detailed(view.x, view.y, method="arpls", lam=10.0 ** parameters["log10_lambda"])
+    return build_background_result(view, estimate)
+
+
+@dataclass(frozen=True, slots=True)
+class _BackgroundComputation:
+    values: np.ndarray
+    backend: str
+    backend_version: str | None
+    parameters: dict[str, Scalar] = field(default_factory=dict)
+    warnings: tuple[str, ...] = ()
+
+    def warn(self, *warnings: str) -> _BackgroundComputation:
+        return replace(self, warnings=(*warnings, *self.warnings))
+
+
+def _percentile_background(y: np.ndarray, percentile: int, reason: str) -> _BackgroundComputation:
+    values = np.full_like(y, float(np.nanpercentile(y, percentile)))
+    return _BackgroundComputation(values, "numpy.percentile", np.__version__, {"percentile": percentile}, (reason,))
+
+
+def _estimate_background(x, y, degree, method, *, lam, asymmetry, half_window) -> _BackgroundComputation:
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     if len(y) < 15:
-        return np.full_like(y, float(np.nanpercentile(y, 5)))
+        return _percentile_background(y, 5, "short_trace")
     try:
         if method == "polynomial":
             background = _chebyshev_background(x, y, degree=degree)
@@ -133,12 +194,12 @@ def estimate_background(
             background = _local_envelope_background(x, y)
     except Exception:
         try:
-            background = _chebyshev_background(x, y, degree=degree)
+            background = _chebyshev_background(x, y, degree=degree).warn("requested_method_failed")
         except Exception:
-            background = np.full_like(y, float(np.nanpercentile(y, 15)))
+            background = _percentile_background(y, 15, "chebyshev_failed").warn("requested_method_failed")
     floor = float(np.nanpercentile(y, 1))
     ceiling = float(np.nanpercentile(y, 99.5))
-    return np.clip(background, floor, ceiling)
+    return replace(background, values=np.clip(background.values, floor, ceiling))
 
 
 def _pybaselines_background(
@@ -149,10 +210,9 @@ def _pybaselines_background(
     lam: float | None = None,
     asymmetry: float = 0.01,
     half_window: int | None = None,
-) -> np.ndarray:
-    baseline_class = _baseline_class()
-    if baseline_class is None:
-        return _local_envelope_background(x, y)
+) -> _BackgroundComputation:
+    if Baseline is None:
+        return _local_envelope_background(x, y).warn("pybaselines_unavailable")
     if np.all(np.diff(x) >= 0):
         order = None
         xs = x
@@ -162,46 +222,52 @@ def _pybaselines_background(
         xs = x[order]
         ys = y[order]
     if len(xs) < 15:
-        return np.full_like(y, float(np.nanpercentile(y, 5)))
+        return _percentile_background(y, 5, "short_trace")
 
-    baseline = baseline_class(x_data=xs, check_finite=False)
+    baseline = Baseline(x_data=xs, check_finite=False)
     selected_lam = float(np.clip(lam if lam is not None else len(ys) ** 2.15, 1.0e2, 1.0e10))
     if method in {"auto", "arpls"}:
         background_sorted, _params = baseline.arpls(ys, lam=selected_lam)
+        backend, parameters = "pybaselines.arpls", {"lambda": selected_lam}
     elif method == "asls":
+        p = float(np.clip(asymmetry, 0.001, 0.5))
         background_sorted, _params = baseline.asls(
             ys,
             lam=selected_lam,
-            p=float(np.clip(asymmetry, 0.001, 0.5)),
+            p=p,
         )
+        backend, parameters = "pybaselines.asls", {"lambda": selected_lam, "asymmetry": p}
     elif method == "snip":
         max_half_window = int(half_window) if half_window is not None else max(8, min(80, len(ys) // 90))
         max_half_window = max(2, min(max_half_window, max(2, (len(ys) - 1) // 2)))
         background_sorted, _params = baseline.snip(ys, max_half_window=max_half_window)
+        backend, parameters = "pybaselines.snip", {"max_half_window": max_half_window}
     elif method == "rolling_ball":
         selected_half_window = int(half_window) if half_window is not None else max(8, min(120, len(ys) // 60))
         selected_half_window = max(2, min(selected_half_window, max(2, (len(ys) - 1) // 2)))
         background_sorted, _params = baseline.rolling_ball(ys, half_window=selected_half_window)
+        backend, parameters = "pybaselines.rolling_ball", {"half_window": selected_half_window}
     else:
         return _local_envelope_background(x, y)
 
     background_sorted = np.asarray(background_sorted, dtype=float)
     background_sorted = np.minimum(background_sorted, ys + max(float(np.nanstd(ys)) * 0.05, 1.0e-9))
     if order is None:
-        return background_sorted
-    background = np.empty_like(background_sorted)
-    background[order] = background_sorted
-    return background
+        background = background_sorted
+    else:
+        background = np.empty_like(background_sorted)
+        background[order] = background_sorted
+    return _BackgroundComputation(background, backend, None, parameters)
 
 
-def _local_envelope_background(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+def _local_envelope_background(x: np.ndarray, y: np.ndarray) -> _BackgroundComputation:
     order = np.argsort(x)
     xs = np.asarray(x[order], dtype=float)
     ys = np.asarray(y[order], dtype=float)
     xmin = float(xs[0])
     xmax = float(xs[-1])
     if xmax <= xmin:
-        return np.full_like(y, float(np.nanpercentile(y, 15)))
+        return _percentile_background(y, 15, "degenerate_grid")
 
     bin_count = min(140, max(30, len(ys) // 55))
     edges = np.linspace(xmin, xmax, bin_count + 1)
@@ -228,12 +294,12 @@ def _local_envelope_background(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     node_x = np.asarray(node_x, dtype=float)
     node_y = np.asarray(node_y, dtype=float)
     if len(node_x) < 4:
-        return np.full_like(y, float(np.nanpercentile(y, 15)))
+        return _percentile_background(y, 15, "insufficient_envelope_nodes")
 
     unique_x, unique_indices = np.unique(node_x, return_index=True)
     node_y = node_y[unique_indices]
     if len(unique_x) < 4:
-        return np.full_like(y, float(np.nanpercentile(y, 15)))
+        return _percentile_background(y, 15, "insufficient_envelope_nodes")
 
     node_y = _smooth_nodes(node_y, window=7)
     interpolator = PchipInterpolator(unique_x, node_y, extrapolate=True)
@@ -242,7 +308,7 @@ def _local_envelope_background(x: np.ndarray, y: np.ndarray) -> np.ndarray:
 
     background = np.empty_like(background_sorted)
     background[order] = background_sorted
-    return background
+    return _BackgroundComputation(background, "raman.local_envelope", scipy.__version__, {"bins": bin_count})
 
 
 def _smooth_nodes(values: np.ndarray, window: int = 7) -> np.ndarray:
@@ -260,11 +326,11 @@ def _smooth_nodes(values: np.ndarray, window: int = 7) -> np.ndarray:
     return smoothed
 
 
-def _chebyshev_background(x: np.ndarray, y: np.ndarray, degree: int = 10) -> np.ndarray:
+def _chebyshev_background(x: np.ndarray, y: np.ndarray, degree: int = 10) -> _BackgroundComputation:
     xmin = float(np.nanmin(x))
     xmax = float(np.nanmax(x))
     if xmax <= xmin:
-        return np.full_like(y, float(np.nanpercentile(y, 15)))
+        return _percentile_background(y, 15, "degenerate_grid")
     xn = 2.0 * (x - xmin) / (xmax - xmin) - 1.0
     bin_count = min(90, max(18, len(y) // 80))
     edges = np.linspace(xmin, xmax, bin_count + 1)
@@ -295,7 +361,7 @@ def _chebyshev_background(x: np.ndarray, y: np.ndarray, degree: int = 10) -> np.
     node_y.append(right_anchor)
     node_weights.append(25.0)
     if len(node_x) <= 3:
-        return np.full_like(y, float(np.nanpercentile(y, 15)))
+        return _percentile_background(y, 15, "insufficient_fit_nodes")
     node_x = np.asarray(node_x, dtype=float)
     node_y = np.asarray(node_y, dtype=float)
     node_weights = np.asarray(node_weights, dtype=float)
@@ -313,4 +379,5 @@ def _chebyshev_background(x: np.ndarray, y: np.ndarray, degree: int = 10) -> np.
         robust_weights = np.where(residual < -sigma * 2.0, 0.65, robust_weights)
         robust_weights = np.where(hard_anchor_mask, 1.0, robust_weights)
         weights = node_weights * robust_weights
-    return np.asarray(np.polynomial.chebyshev.chebval(xn, coeffs), dtype=float)
+    values = np.asarray(np.polynomial.chebyshev.chebval(xn, coeffs), dtype=float)
+    return _BackgroundComputation(values, "raman.chebyshev", np.__version__, {"degree": fit_degree, "bins": bin_count})

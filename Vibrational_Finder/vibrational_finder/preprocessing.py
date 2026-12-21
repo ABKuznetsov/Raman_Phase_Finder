@@ -1,22 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 
 from vibrational_finder.core.models import SignalTrace
+from vibrational_finder.core.scientific_options import PreprocessingOptions
 from vibrational_finder.services.preprocessing_service import estimate_background, remove_narrow_spikes, smooth_spectrum_curve
-
-
-@dataclass(slots=True)
-class PreprocessingOptions:
-    baseline_order: int = 0
-    baseline_method: str = "none"
-    smoothing_window: int = 0
-    smoothing_method: str = "moving"
-    gaussian_sigma: float = 1.0
-    despike: bool = False
-    normalize: str = "max"
 
 
 def moving_average(values: np.ndarray, window: int) -> np.ndarray:

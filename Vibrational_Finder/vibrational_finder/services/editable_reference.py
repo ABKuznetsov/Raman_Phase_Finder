@@ -48,9 +48,11 @@ class EditableReferenceSource:
     def __init__(
         self, path: str | Path, cache_root: str | Path | None = None, *,
         index_cache: bool = True, store: UserReferenceStore | None = None,
+        migrate_cards: bool = True,
     ) -> None:
         self.path = Path(path)
         self.store = store
+        self._migrate_cards = migrate_cards
         self.files = sorted(self.path.glob("*.vsref")) if self.path.is_dir() else [self.path]
         default_cache_root = self.path if self.path.is_dir() else self.path.parent
         self._cache_root = Path(cache_root) if cache_root is not None else default_cache_root
@@ -68,7 +70,7 @@ class EditableReferenceSource:
 
     def _card_payloads(self):
         if self.store is not None:
-            for card_id, payload in self.store.cards().items():
+            for card_id, payload in self.store.cards(migrate=self._migrate_cards).items():
                 legacy_path = Path(card_id)
                 if legacy_path.is_absolute():
                     yield card_id, legacy_path, legacy_path.stem, payload

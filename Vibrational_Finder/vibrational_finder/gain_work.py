@@ -9,8 +9,11 @@ from math import isfinite
 from threading import Lock
 
 from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.core.axis_units import axis_unit, require_shift
 from vibrational_finder.core.models import MatchScore, SignalKind
+from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.models import ObservedSpectrum, SpectralBand, VibrationalMatchResult
+from vibrational_finder.processing_state import MATERIALIZED_BACKGROUND_OPERATION
 from vibrational_finder.profile_state import SpectrumProfileState
 from vibrational_finder.raman_gain import GainMatch, GainWindow, compare_gain_bands
 from vibrational_finder.unassigned_bands import copy_spectral_bands, raman_gain_evidence
@@ -21,6 +24,7 @@ class GainCacheKey:
     spectrum_id: str
     processing_revision: int
     phases: tuple[tuple[str, float, tuple[float, ...], int | None], ...]
+    background_corrected: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +40,11 @@ def snapshot_gain(profile: SpectrumProfileState | None) -> GainInput | None:
         return None
     spectrum = profile.spectrum
     if spectrum is None or spectrum.kind != SignalKind.RAMAN:
+        return None
+    if axis_unit(spectrum.x_unit) != "cm-1" or any(
+        item.candidate.reference is not None and axis_unit(item.candidate.reference.x_unit) != "cm-1"
+        for item in profile.selected_results
+    ):
         return None
     if (saved := profile.saved_gain) is not None:
         key = GainCacheKey(spectrum.id, profile.processing.revision, ())
@@ -58,7 +67,10 @@ def snapshot_gain(profile: SpectrumProfileState | None) -> GainInput | None:
             candidate=replace(candidate, reference=fallback, band_set=None),
             score=MatchScore(x_shift=shift), reference_bands=copy_spectral_bands(bands),
         ))
-    key = GainCacheKey(spectrum.id, profile.processing.revision, tuple(definitions))
+    background_corrected = any(
+        op.kind in {"background", MATERIALIZED_BACKGROUND_OPERATION} for op in profile.processing.operations
+    )
+    key = GainCacheKey(spectrum.id, profile.processing.revision, tuple(definitions), background_corrected)
     return GainInput(key, replace(spectrum, x=list(spectrum.x), y=list(spectrum.y)), tuple(phases))
 
 
@@ -84,12 +96,15 @@ class GainEvidenceCache:
 
     def prepare(self, work: GainInput) -> GainEvidence:
         checkpoint()
+        require_shift(work.spectrum.x_unit)
         if work.prepared is not None:
             return work.prepared
         cached = self.lookup(work)
         if cached is not None:
             return cached
-        result = raman_gain_evidence(work.spectrum, list(work.accepted))
+        result = raman_gain_evidence(
+            work.spectrum, list(work.accepted), background_corrected=work.key.background_corrected,
+        )
         value = GainEvidence(tuple(result[0]), result[1]) if result is not None else GainEvidence((), GainWindow(), False)
         with self._lock:
             self._entries[work.key] = value
@@ -119,6 +134,9 @@ class GainTableController:
         self.apply_if_current = apply
 
     def run(self, request: GainTableRequest) -> GainTableOutcome:
+        return run_core_task(lambda: self._run(request))
+
+    def _run(self, request: GainTableRequest) -> GainTableOutcome:
         evidence = self._cache.prepare(request.input)
         matches: dict[str, GainMatch] = {}
         if evidence.bands:

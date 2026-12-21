@@ -4,6 +4,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from vibrational_finder.cancellation import checkpoint
+
 
 @dataclass(frozen=True, slots=True)
 class ScientificFolderGroup:
@@ -14,7 +16,11 @@ class ScientificFolderGroup:
 
 def _supported_files(directory: Path, suffixes: set[str], *, recursive: bool) -> tuple[Path, ...]:
     candidates = directory.rglob("*") if recursive else directory.iterdir()
-    paths = [path for path in candidates if path.is_file() and path.suffix.lower() in suffixes]
+    paths = []
+    for path in candidates:
+        checkpoint()
+        if path.is_file() and path.suffix.lower() in suffixes:
+            paths.append(path)
     return tuple(sorted(paths, key=lambda path: path.relative_to(directory).as_posix().casefold()))
 
 
@@ -33,7 +39,12 @@ def collect_scientific_folder_groups(
     root_paths = _supported_files(root, suffixes, recursive=False)
     if root_paths:
         groups.append(ScientificFolderGroup(root.name, root, root_paths))
-    for child in sorted((path for path in root.iterdir() if path.is_dir()), key=lambda path: path.name.casefold()):
+    children = []
+    for path in root.iterdir():
+        checkpoint()
+        if path.is_dir():
+            children.append(path)
+    for child in sorted(children, key=lambda path: path.name.casefold()):
         child_paths = _supported_files(child, suffixes, recursive=True)
         if child_paths:
             groups.append(ScientificFolderGroup(child.name, child, child_paths))

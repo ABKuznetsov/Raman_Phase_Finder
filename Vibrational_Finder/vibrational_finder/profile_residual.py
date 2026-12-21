@@ -1,21 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Iterable
 
 import numpy as np
 from scipy.optimize import nnls
 
+from vibrational_finder.core.search_types import ProfileResidualFit
 from vibrational_finder.models import ObservedSpectrum, VibrationalMatchResult
-
-
-@dataclass(frozen=True, slots=True)
-class ProfileResidualFit:
-    candidate_keys: tuple[str, ...]
-    coefficients: tuple[float, ...]
-    reconstruction: tuple[float, ...]
-    residual: ObservedSpectrum
-    explained_fraction: float
 
 
 def _aligned_column(x: np.ndarray, result: VibrationalMatchResult) -> np.ndarray:

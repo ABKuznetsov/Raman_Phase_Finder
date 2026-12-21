@@ -1,0 +1,17 @@
+"""Analysis controls projected from the same descriptions as the Qt workspace."""
+from vibrational_finder.plugin_api.frontend import ACCEPT_PHASE, DECONVOLVE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH
+from vibrational_finder.plugin_api.ui import ActionAvailability, ActionDescriptor
+
+from .panels import ACCEPTED, CANDIDATES
+from .standard import STANDARD_INTERFACE
+
+SEARCH_BUTTONS = tuple(button for button in STANDARD_INTERFACE.toolbar.buttons
+                       if button.command in (RUN_MATCH, RUN_GAIN))
+FIT_SECTION = next(s for s in STANDARD_INTERFACE.processing_sections if s.key == "phase_deconvolution")
+_REQUIRED = ActionAvailability(requires_project=True, requires_spectrum=True)
+PHASE_ACTIONS = {
+    **{b.command.value: ActionDescriptor(b.command.value, b.label_key, _REQUIRED) for b in SEARCH_BUTTONS},
+    ACCEPT_PHASE: ActionDescriptor(ACCEPT_PHASE, "Accept phase", _REQUIRED),
+    REMOVE_PHASE: ActionDescriptor(REMOVE_PHASE, "Remove phase", _REQUIRED),
+    DECONVOLVE: ActionDescriptor(DECONVOLVE, FIT_SECTION.title_key, _REQUIRED),
+}

@@ -14,6 +14,7 @@ from typing import cast
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.models import SignalKind, SignalTrace
 from vibrational_finder.io.project_codec import decode_project_state, encode_project_state
+from vibrational_finder.io.scientific_artifact_codec import SCIENTIFIC_ASSET_KINDS
 from vibrational_finder.project_state import VibrationalProjectState
 from vibrational_finder.raman_product import require_raman_project
 
@@ -21,10 +22,15 @@ from vibrational_finder.raman_product import require_raman_project
 PORTABLE_PROJECT_SUFFIX = ".rpff"
 PORTABLE_MANIFEST_NAME = "project.json"
 PROJECT_FORMAT = "raman-phase-finder-project"
-PROJECT_SCHEMA_VERSION = 1
+PROJECT_SCHEMA_VERSION = 2
 MAX_ARCHIVE_MEMBERS = 10_000
 MAX_MEMBER_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 MAX_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
+_MATERIALIZED_MEMBER = re.compile(r"spectra/processed/[A-Za-z0-9._-]{1,64}-([0-9a-f]{64})\.json")
+_SCIENTIFIC_MEMBER = re.compile(
+    r"artifacts/(" + "|".join(map(re.escape, SCIENTIFIC_ASSET_KINDS)) + r")-([0-9a-f]{64})\.json",
+)
+_MAX_SCIENTIFIC_ASSET_BYTES = 64 * 1024 * 1024
 
 
 def _safe_member_stem(value: str) -> str:
@@ -51,6 +57,19 @@ class _ZipAssetWriter:
         self.archive = archive
         self.members_by_content: dict[tuple[str, str], str] = {}
         self.members_by_identity: dict[tuple[str, int], tuple[SignalTrace, str]] = {}
+
+    def store_scientific_asset(self, kind: str, payload: bytes) -> str:
+        checkpoint()
+        if kind not in SCIENTIFIC_ASSET_KINDS or not 0 < len(payload) <= _MAX_SCIENTIFIC_ASSET_BYTES:
+            raise ValueError("Invalid or oversized scientific artifact asset.")
+        digest = hashlib.sha256(payload).hexdigest()
+        key = (f"artifacts/{kind}", digest)
+        member = self.members_by_content.get(key)
+        if member is None:
+            member = f"artifacts/{kind}-{digest}.json"
+            self.archive.writestr(member, payload)
+            self.members_by_content[key] = member
+        return member
 
     def store_trace(self, folder: str, key: str, trace: SignalTrace) -> str:
         identity = (folder, id(trace))
@@ -80,9 +99,31 @@ class _ZipAssetReader:
         self.archive = archive
         self._references: OrderedDict[tuple[str, type[SignalTrace]], SignalTrace] = OrderedDict()
 
-    def load_trace(self, member: str, cls: type[SignalTrace]) -> SignalTrace:
+    def load_scientific_asset(self, kind: str, member: str) -> bytes:
+        checkpoint()
+        name = _SCIENTIFIC_MEMBER.fullmatch(member)
+        if name is None or name[1] != kind:
+            raise ValueError("Scientific artifacts must use generated assets of the matching kind.")
+        try:
+            info = self.archive.getinfo(member)
+        except KeyError as exc:
+            raise ValueError(f"Missing scientific artifact asset: {member}") from exc
+        if not 0 < info.file_size <= _MAX_SCIENTIFIC_ASSET_BYTES:
+            raise ValueError(f"Invalid or oversized scientific artifact asset: {member}")
+        payload = self.archive.read(info)
+        if hashlib.sha256(payload).hexdigest() != name[2]:
+            raise ValueError(f"Scientific artifact asset digest does not match: {member}")
+        return payload
+
+    def load_trace(
+        self, member: str, cls: type[SignalTrace], *, materialized_role: str | None = None,
+        materialized_kind: str = "background",
+    ) -> SignalTrace:
         checkpoint()
         _validate_member_path(member, ("spectra/observed/", "spectra/processed/", "references/"))
+        generated = _MATERIALIZED_MEMBER.fullmatch(member) if materialized_role is not None else None
+        if materialized_role is not None and generated is None:
+            raise ValueError(f"Materialized {materialized_kind} must use generated processed assets: {member}")
         key = (member, cls)
         if key in self._references:
             self._references.move_to_end(key)
@@ -90,11 +131,23 @@ class _ZipAssetReader:
             return replace(reference, x=reference.x.copy(), y=reference.y.copy())
         try:
             info = self.archive.getinfo(member)
-            data = json.loads(self.archive.read(member).decode("utf-8-sig"))
+            payload = self.archive.read(info)
         except KeyError as exc:
             raise ValueError(f"RPFF project is missing required asset: {member}") from exc
+        if generated is not None and hashlib.sha256(payload).hexdigest() != generated[1]:
+            raise ValueError(f"Materialized {materialized_kind} asset digest does not match: {member}")
+        data = json.loads(payload.decode("utf-8-sig"))
         if not isinstance(data, dict):
             raise ValueError(f"RPFF trace asset must contain an object: {member}")
+        if materialized_role is not None and (
+            data.get("kind") != SignalKind.RAMAN.value
+            or data.get("name") != f"materialized-{materialized_kind}-{materialized_role}"
+            or data.get("source_path") != ""
+            or any(not isinstance(data.get(unit), str) for unit in ("x_unit", "y_unit"))
+            or any(not isinstance(data.get(axis), list) or any(type(item) not in (int, float) for item in data[axis])
+                   for axis in ("x", "y"))
+        ):
+            raise ValueError(f"Invalid materialized {materialized_kind} trace asset: {member}")
         try:
             kind = SignalKind(str(data.get("kind", SignalKind.UNKNOWN.value)))
         except ValueError as exc:
@@ -111,7 +164,7 @@ class _ZipAssetReader:
                 x_unit=str(data.get("x_unit", "cm-1")),
                 y_unit=str(data.get("y_unit", "a.u.")),
             )
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"RPFF trace asset contains invalid values: {member}") from exc
         if member.startswith("references/") and info.file_size <= 1024 * 1024:
             self._references[key] = trace
@@ -164,7 +217,7 @@ def _validate_archive(archive: zipfile.ZipFile) -> None:
             raise ValueError("RPFF project exceeds the total uncompressed size limit.")
 
 
-def save_project(state: VibrationalProjectState, path: str | Path) -> Path:
+def save_project(state: VibrationalProjectState, path: str | Path, *, overwrite: bool = True) -> Path:
     require_raman_project(state)
     target = _target_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -195,7 +248,13 @@ def save_project(state: VibrationalProjectState, path: str | Path) -> Path:
             archive.getinfo(PORTABLE_MANIFEST_NAME)
             if archive.testzip() is not None:
                 raise ValueError("RPFF project archive verification failed.")
-        os.replace(temporary_path, target)
+        checkpoint()
+        if overwrite:
+            os.replace(temporary_path, target)
+        else:
+            # Atomically publish without an exists()/replace race. The verified
+            # temporary file is already on the destination filesystem.
+            os.link(temporary_path, target)
     finally:
         temporary_path.unlink(missing_ok=True)
     return target
@@ -219,7 +278,7 @@ def load_project(path: str | Path) -> VibrationalProjectState:
                 raise ValueError("This is not a Raman Phase Finder project. Renaming a project does not convert it.")
             version = manifest.get("schema_version")
             if type(version) is not int or version != PROJECT_SCHEMA_VERSION:
-                raise ValueError(f"Unsupported RPFF schema version: {version!r}.")
+                raise ValueError(f"Unsupported RPFF schema version: {version!r}. Expected {PROJECT_SCHEMA_VERSION}.")
             checkpoint()
             state = decode_project_state(manifest, _ZipAssetReader(archive))
             require_raman_project(state)

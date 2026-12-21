@@ -1,0 +1,14 @@
+{
+  "app_id": "ir_raman_phase_finder",
+  "manifest_version": 1,
+  "shell": {
+    "version": "1.0.4",
+    "host_api": 1,
+    "sdk_api": 1,
+    "name": "raman_shell-1.0.4-py3-none-any.whl",
+    "summary": "Independent shell, Scientific Core and plugin updates. Plugin SDK, instrument profiles and excitation wavelength at import.",
+    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/raman_shell-1.0.4-py3-none-any.whl",
+    "sha256": "246e9c37f33d746bf88832605bd4c3f9df0e438575947f34a497b405a5d5a148",
+    "size_bytes": 1764225
+  }
+}

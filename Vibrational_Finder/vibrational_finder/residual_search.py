@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import SignalKind
+from vibrational_finder.core.task_runtime import run_core_task
 
 from vibrational_finder.analysis_controller import AnalysisController, AnalysisSearchRequest
 from vibrational_finder.band_detection import detect_bands
@@ -16,7 +17,6 @@ from vibrational_finder.preprocessing import preprocess_spectrum
 from vibrational_finder.profile_state import SavedGain
 from vibrational_finder.profile_residual import ProfileResidualFit, fit_profile_residual
 from vibrational_finder.services.candidate_search_service import CandidateSearchOptions, CandidateSearchResult
-from vibrational_finder.services.search_progress import report_search_status
 
 
 class ResidualSearchUnavailable(ValueError):
@@ -33,6 +33,7 @@ class ResidualSearchRequest:
     search_request: AnalysisSearchRequest
     accepted_candidate_keys: tuple[str, ...]
     evidence_bands: tuple[SpectralBand, ...]
+    document_generation: object = field(kw_only=True, repr=False)
     evidence_mode: ResidualEvidenceMode = ResidualEvidenceMode.BANDS
     profile_fit: ProfileResidualFit | None = None
     gain_input: GainInput | None = None
@@ -71,7 +72,9 @@ def build_residual_request(
     configured.candidate_gate = lambda candidate: (
         candidate.key not in accepted and (previous_gate(candidate) if previous_gate is not None else True)
     )
-    request = controller.make_request(spectrum_id, sources, query, configured)
+    # This request uses residual evidence below, not the Band Search
+    # snapshot of the sample's confirmed bands.
+    request = controller.make_request(spectrum_id, sources, query, configured, use_sample_bands=False)
     profile_fit = None
     if evidence_mode is ResidualEvidenceMode.NNLS_PROFILE:
         processed = preprocess_spectrum(request.observed, configured.matching_options.preprocessing)
@@ -99,7 +102,10 @@ def build_residual_request(
             raise ResidualSearchUnavailable("No meaningful profile residual remains for next-component search.")
         request = replace(request, observed=profile_fit.residual)
     request = replace(request, observed_bands=evidence)
-    return ResidualSearchRequest(request, accepted, evidence, evidence_mode, profile_fit, gain_input)
+    return ResidualSearchRequest(
+        request, accepted, evidence, evidence_mode, profile_fit, gain_input,
+        document_generation=controller.document._generation,
+    )
 
 
 class ResidualSearchController:
@@ -108,11 +114,15 @@ class ResidualSearchController:
         self.gain_cache = gain_cache if gain_cache is not None else GainEvidenceCache()
 
     def run(self, request: ResidualSearchRequest) -> ResidualSearchOutcome:
+        return run_core_task(lambda: self._run(request))
+
+    def _run(self, request: ResidualSearchRequest) -> ResidualSearchOutcome:
         if request.gain_input is not None:
-            report_search_status("Checking unexplained Raman bands...")
             evidence = self.gain_cache.prepare(request.gain_input)
             if not evidence.available:
                 raise ResidualSearchUnavailable("Stable Raman bands could not be evaluated for the accepted references")
+            if not evidence.bands:
+                raise ResidualSearchUnavailable("No meaningful unexplained bands remain for next-component search.")
             search = request.search_request
             options = replace(search.options, matching_options=replace(
                 search.options.matching_options, gain_window=evidence.window,
@@ -121,19 +131,18 @@ class ResidualSearchController:
                 request, evidence_bands=evidence.bands,
                 search_request=replace(search, observed_bands=evidence.bands, options=options),
             )
-            if not evidence.bands:
-                return ResidualSearchOutcome(request, CandidateSearchResult())
         outcome = self.analysis_controller.run(request.search_request)
         return ResidualSearchOutcome(request, outcome.result)
 
     def apply_if_current(self, outcome: ResidualSearchOutcome) -> bool:
         request = outcome.request.search_request
-        if not self.analysis_controller.is_current(request):
+        if (outcome.request.document_generation is not self.analysis_controller.document._generation
+                or not self.analysis_controller.is_current(request)):
             return False
         profile = self.analysis_controller.project.profile_states.get(request.token.spectrum_id)
         if profile is None:
             return False
-        profile.residual_results = list(outcome.result.matches)
+        profile.residual_results = deepcopy(outcome.result.matches)
         options = request.options
         if outcome.request.gain_input is not None and options.matching_options.gain_window is not None:
             profile.saved_gain = SavedGain(

@@ -102,6 +102,9 @@ class FrozenCanvas:
 
         self.view_box.disableAutoRange()
         self.widget.setUpdatesEnabled(False)
+        display = getattr(self.view_box, "_raman_display", None)
+        if display is not None:
+            display.set_exporting(True)
         return self
 
     def __exit__(self, exc_type, exc, traceback) -> bool:
@@ -125,12 +128,15 @@ class FrozenCanvas:
                 else:
                     self.view_box.enableAutoRange(axis, enable=state)
             self.widget.resize(self._original_size)
+        finally:
+            self._entered = False
+            display = getattr(self.view_box, "_raman_display", None)
+            if display is not None:
+                display.set_exporting(False)
             self.widget.setUpdatesEnabled(self._original_updates_enabled)
             application = QApplication.instance()
             if application is not None:
                 application.processEvents()
-        finally:
-            self._entered = False
         return False
 
     def export_items(self) -> tuple[CanvasItemSnapshot, ...]:

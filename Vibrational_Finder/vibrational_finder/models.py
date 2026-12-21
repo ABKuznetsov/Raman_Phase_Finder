@@ -1,26 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import isfinite
 
-from vibrational_finder.core.models import CandidateRecord, MatchScore, SignalFeature, SignalKind, SignalTrace
+from vibrational_finder.core.models import CandidateRecord, MatchScore, SignalKind, SignalTrace
+from vibrational_finder.core.models import SignalFeature as SignalFeature
+from vibrational_finder.core.models import SpectralBand as SpectralBand
+from vibrational_finder.core.release_identity import ReleaseIdentity
 from vibrational_finder.project_series import new_project_object_id
 
 
 @dataclass(slots=True)
 class ObservedSpectrum(SignalTrace):
     id: str = field(default_factory=lambda: new_project_object_id("spectrum"))
-
-
-@dataclass(slots=True)
-class SpectralBand(SignalFeature):
-    prominence: float = 0.0
-    mode: str = ""
-    assignment: str = ""
-    symmetry: str = ""
-    polarization: str = ""
-    orientation: str = ""
-    source_comment: str = ""
-    confidence: float = 1.0
 
 
 @dataclass(slots=True)
@@ -45,6 +37,22 @@ class CompoundCandidate(CandidateRecord):
     card_payload: dict | None = field(default=None, repr=False, compare=False)
 
 
+@dataclass(frozen=True, slots=True)
+class PluginMatchRank:
+    release: ReleaseIdentity
+    score: float
+    # Bias, position, coverage, matched fraction, in that order.
+    coefficients: tuple[float, float, float, float]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.score) not in (int, float) or not -40 <= self.score <= 40 or not isfinite(self.score)
+            or len(self.coefficients) != 4
+            or any(type(value) not in (int, float) or not -10 <= value <= 10 for value in self.coefficients)
+        ):
+            raise ValueError("Invalid saved Match ranking.")
+
+
 @dataclass(slots=True)
 class VibrationalMatchResult:
     candidate: CompoundCandidate
@@ -55,6 +63,7 @@ class VibrationalMatchResult:
     aligned_reference: ReferenceSpectrum | None = None
     # (reference_bands index, measured peak position); None denotes old or unscored results.
     matched_peak_pairs: list[tuple[int, float]] | None = None
+    match_rank: PluginMatchRank | None = None
 
 
 @dataclass(slots=True)

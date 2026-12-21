@@ -5,6 +5,15 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Mapping
 
+from vibrational_finder.plugin_api.background import SpectrumView
+from vibrational_finder.plugin_host.background_history import MaterializedBackground
+from vibrational_finder.plugin_host.smoothing_history import MaterializedSmoothing
+
+
+MATERIALIZED_BACKGROUND_OPERATION = "materialized_background"
+MATERIALIZED_SMOOTHING_OPERATION = "materialized_smoothing"
+MAX_PROCESSING_OPERATIONS = 50
+
 
 def _frozen_value(value: object) -> object:
     if isinstance(value, Mapping):
@@ -27,10 +36,46 @@ def mutable_processing_value(value: object) -> object:
 class ProcessingOperation:
     kind: str
     parameters: Mapping[str, object] = field(default_factory=dict)
+    materialized_background: MaterializedBackground | None = None
+    materialized_smoothing: MaterializedSmoothing | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "kind", str(self.kind).strip().lower())
-        object.__setattr__(self, "parameters", _frozen_value(dict(self.parameters)))
+        kind = str(self.kind).strip().lower()
+        parameters = dict(self.parameters)
+        background = self.materialized_background
+        if kind == MATERIALIZED_BACKGROUND_OPERATION:
+            if not isinstance(background, MaterializedBackground):
+                raise ValueError("A materialized background operation needs a saved result.")
+            if parameters and parameters != background.parameters:
+                raise ValueError("Processing parameters do not match the saved background result.")
+            parameters = dict(background.parameters)
+        elif background is not None:
+            raise ValueError("Only a materialized background operation can carry a saved result.")
+        smoothing = self.materialized_smoothing
+        if kind == MATERIALIZED_SMOOTHING_OPERATION:
+            if not isinstance(smoothing, MaterializedSmoothing):
+                raise ValueError("A materialized smoothing operation needs a saved result.")
+            if parameters and parameters != smoothing.parameters:
+                raise ValueError("Processing parameters do not match the saved smoothing result.")
+            parameters = dict(smoothing.parameters)
+        elif smoothing is not None:
+            raise ValueError("Only a materialized smoothing operation can carry a saved result.")
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "parameters", _frozen_value(parameters))
+
+    @property
+    def materialized(self) -> MaterializedBackground | MaterializedSmoothing | None:
+        return self.materialized_background or self.materialized_smoothing
+
+    @property
+    def materialized_samples(self) -> tuple[SpectrumView, tuple[float, ...]] | None:
+        """Exact checkpoint input and replacement ordinates for replay and Undo."""
+        if self.materialized_background is not None:
+            result = self.materialized_background.background_result
+            return result.input, result.corrected
+        if self.materialized_smoothing is not None:
+            return self.materialized_smoothing.input, self.materialized_smoothing.result.y
+        return None
 
     def __deepcopy__(self, _memo: dict[int, object]) -> "ProcessingOperation":
         return self

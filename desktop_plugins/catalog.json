@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json",
+  "releases": [
+    {
+      "id": "raman.ru",
+      "version": "1.0.0",
+      "name": "Русский язык",
+      "host": "1.0.4",
+      "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json",
+      "bundled": true
+    },
+    {
+      "id": "raman.qt",
+      "version": "1.0.0",
+      "name": "Raman · Qt",
+      "host": "1.0.4",
+      "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json",
+      "bundled": true
+    }
+  ]
+}

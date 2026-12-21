@@ -23,10 +23,10 @@ def raman_gain_remaining_bands(
 
 
 def raman_gain_evidence(
-    spectrum: ObservedSpectrum, accepted: list[VibrationalMatchResult],
+    spectrum: ObservedSpectrum, accepted: list[VibrationalMatchResult], *, background_corrected: bool = False,
 ) -> tuple[list[SpectralBand], GainWindow] | None:
     """Automatic Gain can count only stable, unresolved bands of the measured trace."""
-    evidence = _retained_raman_gain_evidence(spectrum, accepted)
+    evidence = _retained_raman_gain_evidence(spectrum, accepted, background_corrected=background_corrected)
     if evidence is None:
         return None
     bands, window = evidence
@@ -34,13 +34,13 @@ def raman_gain_evidence(
 
 
 def _retained_raman_gain_evidence(
-    spectrum: ObservedSpectrum, accepted: list[VibrationalMatchResult],
+    spectrum: ObservedSpectrum, accepted: list[VibrationalMatchResult], *, background_corrected: bool = False,
 ) -> tuple[list[SpectralBand], GainWindow] | None:
     phases = phase_reference_bands(spectrum, accepted)
     if not phases:
         return None
     try:
-        return retained_raman_evidence(spectrum, phases)
+        return retained_raman_evidence(spectrum, phases, background_corrected=background_corrected)
     except ValueError:
         return None
 

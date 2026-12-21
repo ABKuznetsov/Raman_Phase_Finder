@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
+from vibrational_finder.core.gain_types import GainMatch, GainWindow, RamanPeakPriority
 from vibrational_finder.core.models import CandidateRecord
+from vibrational_finder.core.phase_fit import PhaseFitResult
 from vibrational_finder.models import ObservedSpectrum, SpectralBand, VibrationalMatchResult
 from vibrational_finder.processing_state import SpectrumProcessingState
-from vibrational_finder.raman_gain import GainMatch, GainWindow, RamanPeakPriority
-
-if TYPE_CHECKING:
-    from vibrational_finder.phase_subtraction_work import PhaseFitResult
-
 
 @dataclass(frozen=True, slots=True)
 class SavedGain:

@@ -3,27 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from dataclasses import dataclass
-from enum import StrEnum
-
-
-class CanvasLayer(StrEnum):
-    BACKGROUND = "background"
-    GRID = "grid"
-    AXES = "axes"
-    OBSERVED = "observed"
-    PROCESSED = "processed"
-    REFERENCE_PROFILE = "reference_profile"
-    REFERENCE_BANDS = "reference_bands"
-    REFERENCE_TICKS = "reference_ticks"
-    OBSERVED_BANDS = "observed_bands"
-    ASSIGNED_BANDS = "assigned_bands"
-    UNASSIGNED_BANDS = "unassigned_bands"
-    PEAK_LABELS = "peak_labels"
-    MODE_LABELS = "mode_labels"
-    ASSIGNMENT_LABELS = "assignment_labels"
-    CURSOR = "cursor"
-    LEGEND = "legend"
+from vibrational_finder.plot_model import CanvasItemTag, CanvasLayer
 
 
 CANVAS_LAYER_ORDER = (
@@ -41,17 +21,10 @@ CANVAS_LAYER_ORDER = (
     CanvasLayer.PEAK_LABELS,
     CanvasLayer.MODE_LABELS,
     CanvasLayer.ASSIGNMENT_LABELS,
+    CanvasLayer.PLUGIN_OVERLAY,
     CanvasLayer.CURSOR,
     CanvasLayer.LEGEND,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class CanvasItemTag:
-    layer: CanvasLayer
-    owner_id: str | None = None
-    object_id: str | None = None
-    exportable: bool = True
 
 
 def tag_canvas_item(
@@ -72,6 +45,12 @@ def tag_canvas_item(
     item._vibrational_export_tag = tag
     item._vibrational_layer = normalized_layer.value
     item._vibrational_owner_id = tag.owner_id
+    if normalized_layer in (CanvasLayer.OBSERVED, CanvasLayer.PROCESSED, CanvasLayer.REFERENCE_PROFILE,
+                             CanvasLayer.BACKGROUND):
+        # Shared registration point for data items created by the optional Qt renderer.
+        from .screen_curves import register_curve
+
+        register_curve(item)
     return item
 
 

@@ -31,6 +31,7 @@ _LAYER_LABELS = {
     CanvasLayer.PEAK_LABELS: "Peak labels",
     CanvasLayer.MODE_LABELS: "Mode labels",
     CanvasLayer.ASSIGNMENT_LABELS: "Assignment labels",
+    CanvasLayer.PLUGIN_OVERLAY: "Plugin overlays",
     CanvasLayer.CURSOR: "Cursor",
     CanvasLayer.LEGEND: "Legend",
 }
@@ -75,6 +76,7 @@ class LayeredSvgExporter:
         root.appendChild(background_group)
 
         item_snapshots = self._top_level_items(snapshot.export_items())
+        clip_id = self._append_view_clip(document, definitions, snapshot, width, height)
         rendered: dict[CanvasLayer, list[tuple[CanvasItemSnapshot, object]]] = defaultdict(list)
         for item_snapshot in sorted(item_snapshots, key=lambda item: (item.z_value, -item.scene_index)):
             fragment = render_item_svg(
@@ -99,7 +101,13 @@ class LayeredSvgExporter:
                     rendered[CanvasLayer.GRID].append((item_snapshot, grid_fragment.node))
                 continue
             self._append_fragment(document, definitions, fragment, prefix)
-            rendered[item_snapshot.tag.layer].append((item_snapshot, fragment.node))
+            node = fragment.node
+            if clip_id and snapshot.view_box.isAncestorOf(item_snapshot.item):
+                clipped = document.createElement("g")
+                clipped.setAttribute("clip-path", f"url(#{clip_id})")
+                clipped.appendChild(document.importNode(node, True))
+                node = clipped
+            rendered[item_snapshot.tag.layer].append((item_snapshot, node))
 
         self._append_simple_layer(document, root, rendered, CanvasLayer.GRID)
         self._append_simple_layer(document, root, rendered, CanvasLayer.AXES)
@@ -110,10 +118,34 @@ class LayeredSvgExporter:
                                  _LAYER_LABELS[CanvasLayer.REFERENCE_TICKS])
         self._append_band_layers(document, root, rendered)
         self._append_label_layers(document, root, rendered)
+        self._append_owned_layer(document, root, rendered, CanvasLayer.PLUGIN_OVERLAY,
+                                 _LAYER_LABELS[CanvasLayer.PLUGIN_OVERLAY])
         self._append_simple_layer(document, root, rendered, CanvasLayer.CURSOR)
         self._append_simple_layer(document, root, rendered, CanvasLayer.LEGEND)
         apply_svg_text_mode(root, options.svg_text_mode)
         return document.toxml(encoding="utf-8")
+
+    @staticmethod
+    def _append_view_clip(document, definitions, snapshot: FrozenCanvas, width: int, height: int) -> str | None:
+        # Item-by-item SVG rendering bypasses the ViewBox's inherited clipping.
+        view = snapshot.view_box
+        bounds = view.mapToScene(view.shape()).boundingRect()
+        if bounds.isEmpty() or snapshot.plot_item_rect.isEmpty():
+            return None
+        origin = snapshot.plot_item.scenePos()
+        sx, sy = width / snapshot.plot_item_rect.width(), height / snapshot.plot_item_rect.height()
+        # Match the scene-to-canvas transform used by render_item_svg.
+        clip_id = stable_svg_id("plot-view-clip")
+        clip = document.createElement("clipPath")
+        clip.setAttribute("id", clip_id)
+        rect = document.createElement("rect")
+        rect.setAttribute("x", _number(bounds.left() * sx - origin.x()))
+        rect.setAttribute("y", _number(bounds.top() * sy - origin.y()))
+        rect.setAttribute("width", _number(bounds.width() * sx))
+        rect.setAttribute("height", _number(bounds.height() * sy))
+        clip.appendChild(rect)
+        definitions.appendChild(clip)
+        return clip_id
 
     @staticmethod
     def _top_level_items(items: tuple[CanvasItemSnapshot, ...]) -> list[CanvasItemSnapshot]:

@@ -1,23 +1,28 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.ndimage import median_filter
 from scipy.optimize import least_squares, nnls
-from scipy.signal import find_peaks, peak_prominences, savgol_filter
+from scipy.signal import find_peaks, savgol_filter
 
 from vibrational_finder.core.models import SignalKind
+from vibrational_finder.core.phase_fit import FittedBand, GAUSSIAN_ID, PhaseSubtractionFit
+from vibrational_finder.core.phase_fit import GAUSSIAN_VERSION as GAUSSIAN_VERSION
 from vibrational_finder.band_detection import BandDetectionOptions, detect_bands
 from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.io.phase_subtraction_metadata import (
+    PHASE_SUBTRACTION_METADATA as PHASE_SUBTRACTION_METADATA,
+    pack_subtraction as pack_subtraction,
+    unpack_subtraction as _unpack_subtraction,
+)
 from vibrational_finder.models import ObservedSpectrum, ReferenceSpectrum, SpectralBand, VibrationalMatchResult
+from vibrational_finder.plugins import PEAK_SHAPE, RegisteredContribution, get_registry
+from vibrational_finder.plugins.peak_shapes import FWHM_PER_SCALE, PeakShape
 from vibrational_finder.raman_gain import GainWindow
 from vibrational_finder.services.preprocessing_service import estimate_background
-
-
-PHASE_FIT_MODEL_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,62 +41,15 @@ class PhaseDeconvolutionFit:
         return self.measured - (self.main + self.additional * additional_multiplier + self.offset)
 
 
-@dataclass(frozen=True, slots=True)
-class FittedBand:
-    position: float
-    phase_key: str | None
-    mode: str
-    assignment: str
-    ambiguous: bool
-    removed: bool
-    baseline: float
-    curve_x: tuple[float, ...]
-    curve_y: tuple[float, ...]
-    reference_position: float | None = None
-    fwhm: float | None = None
-
-
-def matched_reference_positions(bands: Sequence[FittedBand]) -> dict[str, set[float]]:
-    positions: dict[str, set[float]] = {}
-    for band in bands:
-        if band.phase_key is not None and band.reference_position is not None:
-            positions.setdefault(band.phase_key, set()).add(band.reference_position)
-    return positions
-
-
-@dataclass(frozen=True, slots=True)
-class PhaseSubtractionFit:
-    x: np.ndarray
-    measured: np.ndarray
-    corrected: np.ndarray
-    bands: tuple[FittedBand, ...]
-    background: np.ndarray
-    model_version: int = PHASE_FIT_MODEL_VERSION
-
-
-PHASE_SUBTRACTION_METADATA = "phase_subtraction"
-BackgroundTrace = tuple[np.ndarray, np.ndarray]
-
-
-def pack_subtraction(fit: PhaseSubtractionFit, phases: Mapping[str, tuple[str, str]]) -> str:
-    return json.dumps({"phases": phases, "bands": [asdict(band) for band in fit.bands],
-                       "background": [fit.x.tolist(), fit.background.tolist()]},
-                      ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+BackgroundTrace = tuple[Sequence[float], Sequence[float]]
 
 
 def unpack_subtraction(value: str) -> tuple[dict[str, tuple[str, str]], tuple[FittedBand, ...], BackgroundTrace | None]:
-    try:
-        data = json.loads(value)
-        phases = {key: (str(name), str(color)) for key, (name, color) in data["phases"].items()}
-        background = None
-        if "background" in data:
-            x, y = (np.asarray(axis, dtype=float) for axis in data["background"])
-            if x.ndim == 1 and x.shape == y.shape and x.size > 1 and np.isfinite(x).all() and np.isfinite(y).all():
-                if np.all(np.diff(x) > 0):
-                    background = (x, y)
-        return phases, tuple(FittedBand(**band) for band in data["bands"]), background
-    except (AttributeError, KeyError, TypeError, ValueError):
-        return {}, (), None
+    phases, bands, background = _unpack_subtraction(value)
+    if background is None:
+        return phases, bands, None
+    x, y = background
+    return phases, bands, (np.asarray(x, dtype=float), np.asarray(y, dtype=float))
 
 
 def _ordered_points(spectrum: ObservedSpectrum) -> tuple[np.ndarray, np.ndarray]:
@@ -105,17 +63,17 @@ def _ordered_points(spectrum: ObservedSpectrum) -> tuple[np.ndarray, np.ndarray]
     return x, y
 
 
-def _fit_band_curves(x, excess, indices, widths, prominences):
-    """Fit each peak's height, center, FWHM and pseudo-Voigt mixing independently."""
+def _fit_band_curves(x, excess, indices, widths, prominences, model: PeakShape):
+    """Fit independent peak widths jointly wherever their windows overlap."""
     centers = x[indices]
     step = float(np.median(np.diff(x)))
-    widths = np.maximum(widths, step)
-    shift = np.minimum(np.maximum(widths / 2, step), 8.0)
+    sigma = np.maximum(widths / FWHM_PER_SCALE, step / 2)
+    shift = np.minimum(np.maximum(sigma, step), 8.0)
     if len(centers) > 1:
         gap = np.diff(centers) * .4
         shift[:-1] = np.minimum(shift[:-1], gap)
         shift[1:] = np.minimum(shift[1:], gap)
-    radii = 4 * widths + shift
+    radii = 6 * widths + shift
     left = np.searchsorted(x, centers - radii)
     right = np.searchsorted(x, centers + radii, side="right")
     interval_order = np.argsort(left, kind="stable")
@@ -130,62 +88,52 @@ def _fit_band_curves(x, excess, indices, widths, prominences):
         group = interval_order[start:end]
         points = x[low:high]
         heights = np.maximum(prominences[group], 0.25 * excess[indices[group]])
-        initial = np.column_stack((heights, centers[group], widths[group], np.full(len(group), .25)))
-        lower = np.column_stack((np.zeros(len(group)), centers[group] - shift[group],
-                                 np.maximum(step / 2, widths[group] * .35), np.zeros(len(group))))
+        initial = np.column_stack((heights, centers[group], sigma[group]))
+        lower = np.column_stack((np.zeros(end - start), centers[group] - shift[group], sigma[group] * .45))
         upper = np.column_stack((np.maximum(excess[indices[group]], heights) * 2,
-                                 centers[group] + shift[group], widths[group] * 4, np.ones(len(group))))
-        local_x = (points - points.mean()) / (np.ptp(points) or 1.)
-        background_basis, _ = np.linalg.qr(np.column_stack((np.ones_like(local_x), local_x, local_x ** 2)))
-
-        def without_background(values):
-            # A smooth local correction to the baseline must not become a fitted peak.
-            return values - background_basis @ (background_basis.T @ values)
+                                 centers[group] + shift[group], sigma[group] * 3.5))
+        for parameter in model.parameters:
+            initial = np.column_stack((initial, np.full(end - start, parameter.initial)))
+            lower = np.column_stack((lower, np.full(end - start, parameter.lower)))
+            upper = np.column_stack((upper, np.full(end - start, parameter.upper)))
+        n_parameters = initial.shape[1]
 
         def terms(parameters):
-            amplitude, center, fwhm, mix = parameters.reshape(-1, 4).T
-            distance = (points[:, None] - center) * 2 / fwhm
-            gaussian, lorentzian = _peak_shapes(distance)
-            return amplitude, fwhm, mix, distance, gaussian, lorentzian
+            amplitude, center, spread, *extra = parameters.reshape(-1, n_parameters).T
+            distance = (points[:, None] - center) / spread
+            shape, slope, partials = model.evaluate(distance, tuple(extra))
+            return amplitude, spread, distance, shape, slope, partials
 
         def residual(parameters):
             checkpoint()
-            amplitude, _fwhm, mix, _distance, gaussian, lorentzian = terms(parameters)
-            error = (_blend_peak(gaussian, lorentzian, mix) * amplitude).sum(axis=1) - excess[low:high]
-            return without_background(error)
+            amplitude, _, _, shape, _, _ = terms(parameters)
+            return (shape * amplitude).sum(axis=1) - excess[low:high]
 
         def jacobian(parameters):
-            amplitude, fwhm, mix, distance, gaussian, lorentzian = terms(parameters)
-            slope = -2 * distance * amplitude * _blend_peak(np.log(2.) * gaussian, lorentzian ** 2, mix)
-            partials = np.stack((
-                _blend_peak(gaussian, lorentzian, mix), -2 * slope / fwhm,
-                -distance * slope / fwhm, amplitude * (lorentzian - gaussian),
-            ), axis=-1).reshape(len(points), -1)
-            return without_background(partials)
+            amplitude, spread, distance, shape, slope, partials = terms(parameters)
+            center_derivative = -amplitude * slope / spread
+            return np.stack(
+                (shape, center_derivative, center_derivative * distance, *(amplitude * p for p in partials)),
+                axis=-1,
+            ).reshape(len(points), -1)
 
-        if len(points) >= initial.size + background_basis.shape[1]:
+        if len(points) >= initial.size:
             parameters = least_squares(residual, initial.ravel(), jac=jacobian,
                                        bounds=(lower.ravel(), upper.ravel()), max_nfev=70,
-                                       x_scale="jac").x.reshape(-1, 4)
+                                       x_scale="jac").x.reshape(-1, n_parameters)
         else:
             parameters = initial
-        for index, (amplitude, center, fwhm, mix) in zip(group, parameters, strict=True):
-            lo, hi = np.searchsorted(x, (center - 8 * fwhm, center + 8 * fwhm))
+        for index, (amplitude, center, spread, *extra) in zip(group, parameters, strict=True):
+            radius = model.radius * spread
+            lo, hi = np.searchsorted(x, (center - radius, center + radius))
             window = slice(lo, hi)
-            distance = (x[window] - center) * 2 / fwhm
-            taper = np.clip(8 - abs(distance) / 2, 0, 1)
-            curve = amplitude * _blend_peak(*_peak_shapes(distance), mix) * taper
-            yield index, window, curve, float(fwhm)
+            distance = (x[window] - center) / spread
+            shape, _, _ = model.evaluate(distance, tuple(extra))
+            fit_parameters = (("height", float(amplitude)), ("center_cm1", float(center)),
+                              ("fwhm_cm1", float(spread * FWHM_PER_SCALE)),
+                              *((item.name, float(value)) for item, value in zip(model.parameters, extra, strict=True)))
+            yield index, window, amplitude * shape, fit_parameters
         start = end
-
-
-def _peak_shapes(distance):
-    squared = distance ** 2
-    return np.exp(-np.log(2.) * squared), 1 / (1 + squared)
-
-
-def _blend_peak(gaussian, lorentzian, mix):
-    return gaussian + mix * (lorentzian - gaussian)
 
 
 def phase_reference_input(
@@ -226,114 +174,23 @@ def _subtraction_signal(observed: ObservedSpectrum):
     return x, y, sign, background
 
 
-def _reference_positions(phases, phase_offsets, matched=()):
-    offsets = phase_offsets or {}
-    return np.asarray([band.position + offsets.get(key, 0.) for key, bands in phases.items()
-                       for band in bands if np.isfinite(band.position) and (key, band.position) not in matched])
-
-
-def _peak_candidates(x, signal, prominence_floor):
+def _resolve_phase_bands(x, signal, phases):
+    prominence_floor = max(float(np.ptp(signal)) * 0.015, 4 * float(np.median(np.abs(np.diff(signal)))))
     indices, props = find_peaks(signal, prominence=prominence_floor, width=1.5)
     samples = np.arange(x.size)
     widths = np.interp(props["right_ips"], samples, x) - np.interp(props["left_ips"], samples, x)
-    return indices, widths, props["prominences"]
+    return indices, widths, props["prominences"], _assign_phase_bands(x, indices, widths, phases)
 
 
-def _measured_prominence_floor(signal):
-    differences = np.diff(signal)
-    noise = 1.4826 / np.sqrt(2.) * np.median(np.abs(differences - np.median(differences)))
-    return max(5. * float(noise), .0015 * float(np.ptp(signal)), np.finfo(float).eps)
-
-
-def _resolve_phase_bands(x, signal, phases, phase_offsets=None, *, compare_unshifted=False):
-    floor = _measured_prominence_floor(signal)
-    indices, widths, prominences = _peak_candidates(x, signal, floor)
-    nominal = _reference_positions(phases, phase_offsets)
-    if compare_unshifted:
-        nominal = np.r_[nominal, _reference_positions(phases, None)]
-    near_reference = np.any(np.abs(x[indices, None] - nominal) <= 8., axis=1)
-    span = float(np.ptp(signal))
-    # Use local contrast for weak bands so slow baseline drift does not count as a peak.
-    step = float(np.median(np.diff(x)))
-    window = 2 * max(2, int(np.ceil(12. / step))) + 1
-    local_contrast = peak_prominences(signal, indices, wlen=window)[0]
-    weak = near_reference & (local_contrast >= max(floor, .003 * span))
-    measured = (prominences >= .015 * span) | (local_contrast >= max(1.4 * floor, .0075 * span))
-    keep = (weak | measured) & (signal[indices] >= floor)
-    return indices[keep], widths[keep], prominences[keep]
-
-
-def _validated_phase_offsets(x, indices, phases, proposed):
-    """A shift found in residual search is a hypothesis, not a fit constraint."""
+def _assign_phase_bands(x, indices, widths, phases):
     centers = x[indices]
-    if centers.size < 2:
-        return {}
-
-    def support(bands, offset):
-        references = np.asarray([band.position + offset for band in bands
-                                 if x[0] <= band.position + offset <= x[-1]])
-        if not references.size:
-            return 0, 0.
-        distances = np.abs(centers[:, None] - references)
-        errors = np.full(centers.size, 5.)
-        np.minimum.at(errors, distances.argmin(axis=0), distances.min(axis=0))
-        return np.count_nonzero(errors < 5.), float(np.sum(1 - (errors / 5.) ** 2))
-
-    offsets = {}
-    for key, shift in proposed.items():
-        checkpoint()
-        if key not in phases or not np.isfinite(shift) or not shift:
-            continue
-        base_count, base_quality = support(phases[key], 0.)
-        shifted_count, shifted_quality = support(phases[key], shift)
-        if shifted_count >= max(2, base_count) and shifted_quality > base_quality + .25:
-            offsets[key] = shift
-    return offsets
-
-
-def _add_supported_shoulders(x, signal, phases, phase_offsets, indices, widths, prominences, curves):
-    if not curves:
-        return None
-    existing = _assign_phase_bands(x, indices, widths, phases, phase_offsets)
-    matched = {(key, band.position) for key, band, _ in existing if band is not None}
-    nominal = _reference_positions(phases, phase_offsets, matched)
-    if not nominal.size:
-        return None
-    model = np.zeros_like(signal)
-    for _, window, curve, _ in curves:
-        model[window] += curve
-    floor = _measured_prominence_floor(signal)
-    residual = signal - model
-    extra, extra_widths, extra_prominences = _peak_candidates(x, residual, floor)
-    gap = max(1., 2. * float(np.median(np.diff(x))))
-    # Require a distinct, positive shoulder of an existing lobe at an unused card line.
-    keep = ((residual[extra] >= floor) & (model[extra] >= .12 * extra_prominences)
-            & np.any(np.abs(x[extra, None] - nominal) <= 5., axis=1)
-            & np.all(np.abs(x[extra, None] - x[indices]) >= gap, axis=1))
-    if not keep.any():
-        return None
-    new_indices = np.r_[indices, extra[keep]]
-    new_widths = np.r_[widths, extra_widths[keep]]
-    new_prominences = np.r_[prominences, extra_prominences[keep]]
-    assignments = _assign_phase_bands(x, new_indices, new_widths, phases, phase_offsets)
-    chosen = np.asarray([i < len(indices) or (band is not None and (key, band.position) not in matched)
-                         for i, (key, band, _) in enumerate(assignments)])
-    if not np.any(chosen[len(indices):]):
-        return None
-    order = np.flatnonzero(chosen)
-    order = order[np.argsort(new_indices[order])]
-    return new_indices[order], new_widths[order], new_prominences[order]
-
-
-def _assign_phase_bands(x, indices, widths, phases, phase_offsets=None):
-    centers = x[indices]
-    claimed_by: list[dict[str, tuple[float, SpectralBand, bool]]] = [{} for _ in centers]
+    claimed_by: list[dict[str, SpectralBand]] = [{} for _ in centers]
+    uncertain: set[int] = set()
     tolerances = np.maximum(8.0, widths / 2)
     for phase, bands in phases.items():
         checkpoint()
-        offset = phase_offsets.get(phase, 0.) if phase_offsets else 0.
         for band in bands:
-            position = band.position + offset
+            position = band.position
             if not np.isfinite(position) or not x[0] <= position <= x[-1]:
                 continue
             distances = np.abs(centers - position)
@@ -341,34 +198,29 @@ def _assign_phase_bands(x, indices, widths, phases, phase_offsets=None):
             if not eligible.any():
                 continue
             nearest = np.flatnonzero(eligible & np.isclose(distances, distances[eligible].min()))
-            for i in nearest:
-                distance, unique = float(distances[i]), nearest.size == 1
+            if len(nearest) == 1:
+                i = nearest[0]
                 existing = claimed_by[i].get(phase)
-                if existing is None or (distance, not unique) < (existing[0], not existing[2]):
-                    claimed_by[i][phase] = (distance, band, unique)
+                if existing is None or distances[i] < abs(centers[i] - existing.position):
+                    claimed_by[i][phase] = band
+            else:
+                uncertain.update(nearest.tolist())
     assignments = []
-    step = float(np.median(np.diff(x)))
-    for width, owners in zip(widths, claimed_by, strict=True):
-        if not owners:
-            assignments.append((None, None, False))
-            continue
-        ranked = sorted(owners.items(), key=lambda item: item[1][0])
-        key, (distance, band, unique) = ranked[0]
-        # A worse match is not a veto; keep a shared band when the difference
-        # is too small relative to sampling and the measured width to resolve.
-        margin = max(1., 1.5 * step, .25 * width)
-        ambiguous = not unique or (len(ranked) > 1 and ranked[1][1][0] - distance <= margin)
-        assignments.append((None, None, True) if ambiguous else (key, band, False))
+    for i, owners in enumerate(claimed_by):
+        ambiguous = i in uncertain or len(owners) > 1
+        key, band = next(iter(owners.items())) if len(owners) == 1 and not ambiguous else (None, None)
+        assignments.append((key, band, ambiguous))
     return assignments
 
 
 def retained_raman_evidence(
-    observed: ObservedSpectrum, phases: Mapping[str, Sequence[SpectralBand]],
+    observed: ObservedSpectrum, phases: Mapping[str, Sequence[SpectralBand]], *, background_corrected: bool = False,
 ) -> tuple[list[SpectralBand], GainWindow]:
     """Find independently supported Raman bands before subtracting known phases.
 
     Do not redetect on the corrected trace: a fitted peak's remaining shoulders or
-    newly prominent noise must not be counted as independent bands.
+    newly prominent noise must not be counted as independent bands. A baseline
+    already removed by user-applied processing must not be estimated again.
     """
     if observed.x_unit.strip().lower() not in {"cm-1", "cm^-1", "cm⁻¹", "1/cm"}:
         raise ValueError("Band-based deconvolution requires measured coordinates in cm⁻¹.")
@@ -378,7 +230,7 @@ def retained_raman_evidence(
         return [], GainWindow(measured)
     dx = float(np.median(np.diff(x)))
     despiked = median_filter(y, size=3)
-    background = estimate_background(x, despiked, method="arpls")
+    background = 0.0 if background_corrected else estimate_background(x, despiked, method="arpls")
     signal = despiked - background
     width = min(21, max(5, int(round(2.4 / dx)) | 1))
     wide = min(31, max(width + 2, int(round(4 / dx)) | 1))
@@ -437,46 +289,43 @@ def fit_known_phase_subtraction(
     phases: Mapping[str, Sequence[SpectralBand]],
     subtract: set[str],
     *,
-    phase_offsets: Mapping[str, float] | None = None,
+    peak_shape: RegisteredContribution | None = None,
 ) -> PhaseSubtractionFit:
     """Model measured bands; subtract only uniquely assigned bands of selected phases."""
     if not subtract <= phases.keys():
         raise ValueError("A selected phase is no longer available.")
+    if peak_shape is None:
+        peak_shape = get_registry().resolve(PEAK_SHAPE, GAUSSIAN_ID)
+    model = peak_shape.contribution.implementation
+    if peak_shape.contribution.slot != PEAK_SHAPE or not isinstance(model, PeakShape):
+        raise ValueError(f"{peak_shape.contribution.label} is not a peak-shape implementation.")
     x, y, sign, background = _subtraction_signal(observed)
     checkpoint()
     signal = sign * y - background
-    if phase_offsets:
-        evidence, _, _ = _resolve_phase_bands(x, signal, phases, phase_offsets, compare_unshifted=True)
-        phase_offsets = _validated_phase_offsets(x, evidence, phases, phase_offsets)
-    indices, widths, prominences = _resolve_phase_bands(x, signal, phases, phase_offsets)
-    curves = list(_fit_band_curves(x, signal, indices, widths, prominences))
-    shoulders = _add_supported_shoulders(x, signal, phases, phase_offsets, indices, widths, prominences, curves)
-    if shoulders is not None:
-        indices, widths, prominences = shoulders
-        curves = list(_fit_band_curves(x, signal, indices, widths, prominences))
-    assignments = _assign_phase_bands(x, indices, widths, phases, phase_offsets)
+    indices, widths, prominences, assignments = _resolve_phase_bands(x, signal, phases)
     total_removed, total_retained = np.zeros_like(y), np.zeros_like(y)
     modeled = []
-    for i, segment, component, fwhm in curves:
+    curves = _fit_band_curves(x, signal, indices, widths, prominences, model)
+    for i, segment, component, fit_parameters in curves:
         key, band, ambiguous = assignments[i]
         removed = key in subtract
         (total_removed if removed else total_retained)[segment] += component
-        modeled.append((i, key, band, ambiguous, removed, segment, component, fwhm))
+        modeled.append((i, key, band, ambiguous, removed, segment, component, fit_parameters))
     # Reserve the estimated contribution of retained bands as well as background.
     # Noise can already lie below the baseline; never push it any further down.
     removal = np.minimum(total_removed, np.maximum(signal - total_retained, 0.0))
     fraction = np.divide(removal, total_removed, out=np.zeros_like(removal), where=total_removed > 0)
     fitted = []
-    for i, key, band, ambiguous, removed, segment, component, fwhm in sorted(modeled, key=lambda model: model[0]):
+    for i, key, band, ambiguous, removed, segment, component, fit_parameters in sorted(modeled, key=lambda row: row[0]):
         contribution = component * fraction[segment] if removed else component
         fitted.append(FittedBand(
             float(x[indices[i]]), key, (band.mode or band.symmetry or "") if band else "",
             (band.assignment or "") if band else "", ambiguous, removed, float(sign * background[indices[i]]),
             tuple(x[segment].tolist()), tuple((sign * contribution).tolist()),
-            reference_position=float(band.position) if band is not None else None,
-            fwhm=fwhm,
+            fit_parameters,
         ))
-    return PhaseSubtractionFit(x, y, y - sign * removal, tuple(fitted), sign * background)
+    return PhaseSubtractionFit(x, y, y - sign * removal, tuple(fitted), sign * background,
+                               peak_shape.contribution.id, peak_shape.plugin_version)
 
 
 def estimate_phase_deconvolution_from_bands(

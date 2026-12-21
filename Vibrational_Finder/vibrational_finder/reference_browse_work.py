@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord
+from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.reference_card_work import ReferenceCardSource
 from vibrational_finder.services.spectroscopy_source_catalog import CatalogSourceHandle
 
@@ -31,6 +32,9 @@ class ReferenceBrowseController:
         self.apply_if_current = apply
 
     def run(self, request: ReferenceBrowseRequest) -> ReferenceBrowseOutcome:
+        return run_core_task(lambda: self._run(request))
+
+    def _run(self, request: ReferenceBrowseRequest) -> ReferenceBrowseOutcome:
         records = []
         source_by_key = {}
         failures = []

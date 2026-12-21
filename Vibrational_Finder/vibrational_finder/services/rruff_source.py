@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import filecmp
 from pathlib import Path
 import re
+import shutil
 import ssl
-from typing import BinaryIO
-from urllib.error import HTTPError
 import urllib.request
 import zipfile
 
-from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
@@ -32,7 +29,6 @@ RRUFF_RAMAN_ARCHIVES = {
 }
 
 RRUFF_BAND_RECIPE_VERSION = "arpls-savgol-ramanchada2-topo-normalized-v1"
-RRUFF_DOWNLOAD_PAGE = "https://www.rruff.net/about/download-data/"
 
 
 @dataclass(slots=True)
@@ -51,23 +47,24 @@ class RruffArchiveInfo:
         return self.path.exists()
 
 
-class RruffDownloadBlocked(RuntimeError):
-    def __init__(self, archive: RruffArchiveInfo) -> None:
-        self.archive = archive
-        super().__init__("RRUFF refused the automatic download (HTTP 403).")
-
-
 class RruffSource:
     band_recipe_version = RRUFF_BAND_RECIPE_VERSION
     name = "RRUFF"
 
-    def __init__(self, cache_root: str | Path | None = None) -> None:
+    def __init__(self, cache_root: str | Path | None = None, *, read_only: bool = False) -> None:
+        if read_only and cache_root is None:
+            raise ValueError("A cache path is required for read-only access.")
         self.cache_root = Path(cache_root) if cache_root is not None else app_cache_dir() / "rruff"
-        self.cache_root.mkdir(parents=True, exist_ok=True)
-        self.reference_cache = ReferenceSpectrumCache(self.cache_root)
+        self._read_only = read_only
+        self.reference_cache = ReferenceSpectrumCache(self.cache_root, read_only=read_only)
         self._records: list[CandidateRecord] = []
         self._archive_by_record_key: dict[str, Path] = {}
-        self.refresh_index()
+        if not read_only:
+            self.refresh_index()
+
+    def _require_writable_cache(self) -> None:
+        if self._read_only:
+            raise PermissionError("The RRUFF cache is read-only.")
 
     def available_archives(self) -> list[RruffArchiveInfo]:
         infos: list[RruffArchiveInfo] = []
@@ -78,83 +75,40 @@ class RruffSource:
     def cached_archive_keys(self) -> list[str]:
         return [info.key for info in self.available_archives() if info.is_cached]
 
-    def _archive(self, key: str) -> RruffArchiveInfo:
-        for info in self.available_archives():
-            if info.key == key:
-                return info
-        raise ValueError(f"Unknown RRUFF archive: {key}")
-
     def download_archive(self, key: str = "fair_oriented") -> Path:
-        info = self._archive(key)
-        try:
-            response = urllib.request.urlopen(info.url, timeout=60, context=self._ssl_context())
-        except HTTPError as exc:
-            if exc.code == 403:
-                exc.close()
-                raise RruffDownloadBlocked(info) from exc
-            raise
-        with response:
-            return self._save_archive(info, response)
-
-    def import_archive(self, key: str, path: str | Path) -> Path:
-        info = self._archive(key)
-        local_path = Path(path)
-        # Reject a differently named official package selected by mistake.
-        local_name = re.sub(r" \(\d+\)(?=\.zip$)", "", local_path.name, flags=re.IGNORECASE).casefold()
-        for other in self.available_archives():
-            if other.key != key and local_name == other.url.rsplit("/", 1)[-1].casefold():
-                raise ValueError(f"{local_path.name} is the {other.label} package. Select that package first.")
-        with local_path.open("rb") as handle:
-            return self._save_archive(info, handle, require_rruff_ids=True)
-
-    def _save_archive(self, info: RruffArchiveInfo, stream: BinaryIO, *, require_rruff_ids: bool = False) -> Path:
+        self._require_writable_cache()
+        archives = {info.key: info for info in self.available_archives()}
+        if key not in archives:
+            raise ValueError(f"Unknown RRUFF archive: {key}")
+        info = archives[key]
         target = info.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        request_kwargs = {"timeout": 60}
+        context = self._ssl_context()
+        if context is not None:
+            request_kwargs["context"] = context
         tmp_path = target.with_suffix(target.suffix + ".part")
-        try:
+        with urllib.request.urlopen(info.url, **request_kwargs) as response:
             with tmp_path.open("wb") as handle:
-                while chunk := stream.read(1024 * 1024):
-                    checkpoint()
-                    handle.write(chunk)
-            checkpoint()
-            if target.is_file() and filecmp.cmp(tmp_path, target, shallow=False):
-                return target
-            try:
-                with zipfile.ZipFile(tmp_path) as archive:
-                    if not any(
-                        self._looks_like_spectrum(name)
-                        and (not require_rruff_ids or re.search(r"\bR\d{6}\b", Path(name).name.replace("_", " "), re.I))
-                        for name in archive.namelist()
-                    ):
-                        raise ValueError("RRUFF archive contains no recognized Raman spectra.")
-            except zipfile.BadZipFile as exc:
-                raise ValueError("The RRUFF archive is not a valid ZIP file.") from exc
-            tmp_path.replace(target)
-            self.reference_cache.clear_archive(info.key)
-            self.refresh_index()
-        finally:
-            tmp_path.unlink(missing_ok=True)
+                shutil.copyfileobj(response, handle)
+        tmp_path.replace(target)
+        self.refresh_index(force=True)
         return target
-
-    @staticmethod
-    def _remove_archive_files(info: RruffArchiveInfo) -> None:
-        info.path.unlink(missing_ok=True)
-        info.path.with_suffix(info.path.suffix + ".part").unlink(missing_ok=True)
-
-    def clear_package(self, key: str) -> None:
-        self._remove_archive_files(self._archive(key))
-        self.reference_cache.clear_archive(key)
-        self.refresh_index()
 
     def clear(self) -> None:
         """Remove managed downloads and indexes while preserving unrelated files."""
+        self._require_writable_cache()
         for info in self.available_archives():
-            self._remove_archive_files(info)
+            info.path.unlink(missing_ok=True)
+            info.path.with_suffix(info.path.suffix + ".part").unlink(missing_ok=True)
         self._records = []
         self._archive_by_record_key = {}
         self.reference_cache.clear_band_index(self.name)
         self.reference_cache.clear_source(self.name)
 
     def indexed_count(self, kind: SignalKind | None = None) -> int:
+        if self._read_only:
+            return self.reference_cache.indexed_count(kind, self.name)
         if kind is None or kind == SignalKind.UNKNOWN:
             return len(self._records)
         return sum(1 for record in self._records if record.kind == kind)
@@ -193,38 +147,35 @@ class RruffSource:
         return ssl.create_default_context(cafile=certifi.where())
 
     def refresh_index(self, *, force: bool = False) -> None:
+        self._require_writable_cache()
         self._records = []
         self._archive_by_record_key = {}
         cached_archives = {info.path.stem: info.path for info in self.available_archives() if info.path.exists()}
         cached_records = self.reference_cache.search(SourceQuery(), sources=[self.name], limit=100000)
+        indexed_archives = {str(record.metadata.get("archive", "")) for record in cached_records}
+        indexed_archives.discard("")
+        if not force and cached_records and indexed_archives == set(cached_archives):
+            self._records = cached_records
+            for record in cached_records:
+                archive_key = str(record.metadata.get("archive", ""))
+                if archive_key in cached_archives:
+                    self._archive_by_record_key[record.key] = cached_archives[archive_key]
+            return
         if not cached_archives:
             self.reference_cache.clear_source(self.name)
             return
-        indexed_archives = {str(record.metadata.get("archive", "")) for record in cached_records} - {""}
-        obsolete = indexed_archives if force else indexed_archives - set(cached_archives)
-        for archive_key in obsolete:
-            self.reference_cache.clear_archive(archive_key)
-        retained = indexed_archives - obsolete
-        for record in cached_records:
-            archive_key = record.metadata.get("archive", "")
-            if archive_key in retained:
-                self._records.append(record)
-                self._archive_by_record_key[record.key] = cached_archives[archive_key]
-        first_new = len(self._records)
+        for removed_archive in indexed_archives - set(cached_archives):
+            self.reference_cache.clear_archive(removed_archive)
         for archive_key, archive_path in cached_archives.items():
-            if archive_key in retained:
-                continue
             info = next(info for info in self.available_archives() if info.path == archive_path)
             self._index_archive(info.path, info.kind)
-        if len(self._records) > first_new:
-            self.reference_cache.upsert_records(self._records[first_new:])
+        self.reference_cache.upsert_records(self._records)
 
     def _index_archive(self, archive_path: Path, kind: SignalKind) -> None:
         try:
             with zipfile.ZipFile(archive_path) as archive:
                 names = [name for name in archive.namelist() if self._looks_like_spectrum(name)]
                 for name in names:
-                    checkpoint()
                     text = self._member_header_text(archive, name)
                     record = self._record_from_member(name, kind, archive_path.stem, text)
                     self._records.append(record)
@@ -304,11 +255,22 @@ class RruffSource:
         cleaned = re.sub(r"\s+", "", cleaned)
         return cleaned
 
-    def search(self, query: SourceQuery) -> list[CandidateRecord]:
-        return self.reference_cache.search(query, sources=[self.name])
+    def search(self, query: SourceQuery, *, limit: int = 2000) -> list[CandidateRecord]:
+        return self.reference_cache.search(query, sources=[self.name], limit=limit)
+
+    def _record_archive(self, candidate: CandidateRecord) -> Path | None:
+        if not self._read_only:
+            return self._archive_by_record_key.get(candidate.key)
+        archive_key = candidate.metadata.get("archive")
+        # Metadata chooses an archive ID, never a path. Member names are
+        # consumed by ZipFile.read and are not extracted onto the filesystem.
+        if candidate.source != self.name or not isinstance(archive_key, str) or archive_key not in RRUFF_RAMAN_ARCHIVES:
+            return None
+        archive_path = self.cache_root / f"{archive_key}.zip"
+        return archive_path if archive_path.is_file() and not archive_path.is_symlink() else None
 
     def load_spectrum(self, candidate: CandidateRecord) -> ReferenceSpectrum:
-        archive_path = self._archive_by_record_key.get(candidate.key)
+        archive_path = self._record_archive(candidate)
         member = candidate.metadata.get("member", "")
         if archive_path is None or not member:
             raise FileNotFoundError(f"RRUFF spectrum is not indexed: {candidate.key}")
@@ -330,6 +292,7 @@ class RruffSource:
         return self.build_band_index(kind=SignalKind.RAMAN)
 
     def build_band_index(self, *, kind: SignalKind | None = None) -> tuple[int, int]:
+        self._require_writable_cache()
         from vibrational_finder.preprocessing import PreprocessingOptions, preprocess_spectrum
 
         indexed_keys = self.reference_cache.indexed_band_keys(self.name, RRUFF_BAND_RECIPE_VERSION)
@@ -364,7 +327,6 @@ class RruffSource:
                 continue
             with archive:
                 for record in records:
-                    checkpoint()
                     try:
                         member = record.metadata.get("member", "")
                         text = archive.read(member).decode("utf-8", errors="ignore")
@@ -393,8 +355,6 @@ class RruffSource:
                             self.reference_cache.upsert_band_sets(pending, RRUFF_BAND_RECIPE_VERSION)
                             pending.clear()
                         indexed += 1
-                    except JobCancelled:
-                        raise
                     except Exception:
                         skipped += 1
         if pending:
@@ -405,6 +365,7 @@ class RruffSource:
         return self.reference_cache.indexed_band_reference_count(self.name, RRUFF_BAND_RECIPE_VERSION)
 
     def clear_band_index(self) -> None:
+        self._require_writable_cache()
         self.reference_cache.clear_band_index(self.name)
 
     def load_candidates(
@@ -482,7 +443,7 @@ class RruffSource:
         )
         records_by_archive: dict[Path, list[CandidateRecord]] = {}
         for record in records:
-            archive_path = self._archive_by_record_key.get(record.key)
+            archive_path = self._record_archive(record)
             if archive_path is not None:
                 records_by_archive.setdefault(archive_path, []).append(record)
         loaded: dict[str, ReferenceSpectrum] = {}

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from vibrational_finder.core.models import CandidateRecord
 from vibrational_finder.metadata import APP_NAME
 from vibrational_finder.models import ObservedSpectrum, ReferenceSpectrum, SpectralBand, VibrationalMatchResult
+from vibrational_finder.plugin_api.artifacts import ScientificArtifact, validate_artifacts
 from vibrational_finder.profile_state import SpectrumProfileState
 from vibrational_finder.project_series import ProjectSeries, new_project_object_id
 
@@ -49,8 +50,10 @@ class VibrationalProjectState:
     extensions: dict[str, object] = field(default_factory=dict)
     working_references: list[VibrationalMatchResult] = field(default_factory=list)
     visible_working_reference_keys: set[str] = field(default_factory=set)
+    artifacts: tuple[ScientificArtifact, ...] = ()
 
     def normalize(self) -> "VibrationalProjectState":
         from vibrational_finder.project_model import normalize_project_state
 
+        self.artifacts = validate_artifacts(self.artifacts)
         return normalize_project_state(self)

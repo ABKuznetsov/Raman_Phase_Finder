@@ -1,28 +1,18 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from vibrational_finder.core.axis_units import require_shift
 
 import numpy as np
 
 from vibrational_finder.core.matching_base import weighted_score
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.models import MatchScore, SignalTrace
-from vibrational_finder.band_detection import BandDetectionOptions, detect_bands, extract_reference_band_set
+from vibrational_finder.core.scientific_options import MatchingOptions
+from vibrational_finder.core.task_runtime import map_calculations
+from vibrational_finder.band_detection import detect_bands, extract_reference_band_set
 from vibrational_finder.models import CompoundCandidate, ReferenceSpectrum, SpectralBand, VibrationalMatchResult
-from vibrational_finder.preprocessing import PreprocessingOptions, preprocess_spectrum
+from vibrational_finder.preprocessing import preprocess_spectrum
 from vibrational_finder.raman_gain import GainWindow, compare_gain_bands
-
-
-@dataclass(slots=True)
-class MatchingOptions:
-    tolerance_cm1: float = 12.0
-    max_shift_cm1: float = 8.0
-    shift_step_cm1: float = 1.0
-    preprocessing: PreprocessingOptions | None = None
-    band_detection: BandDetectionOptions | None = None
-    symmetric_reference_evidence: bool = False
-    position_only: bool = False
-    gain_window: GainWindow | None = None
 
 
 def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
@@ -33,11 +23,7 @@ def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.corrcoef(a, b)[0, 1])
 
 
-def _interpolated_correlation(observed: SignalTrace, reference: SignalTrace, shift: float) -> float:
-    ox = np.asarray(observed.x, dtype=float)
-    oy = np.asarray(observed.y, dtype=float)
-    rx = np.asarray(reference.x, dtype=float) + shift
-    ry = np.asarray(reference.y, dtype=float)
+def _interpolated_correlation(ox, oy, rx, ry) -> float:
     mask = (ox >= float(np.nanmin(rx))) & (ox <= float(np.nanmax(rx)))
     if int(np.sum(mask)) < 3:
         return 0.0
@@ -47,14 +33,19 @@ def _interpolated_correlation(observed: SignalTrace, reference: SignalTrace, shi
 
 
 def _best_shift(observed: SignalTrace, reference: SignalTrace, options: MatchingOptions) -> tuple[float, float]:
+    # Convert the two profiles once for the entire shift search.
+    ox = np.asarray(observed.x, dtype=float)
+    oy = np.asarray(observed.y, dtype=float)
+    rx = np.asarray(reference.x, dtype=float)
+    ry = np.asarray(reference.y, dtype=float)
     if options.max_shift_cm1 <= 0:
-        return 0.0, _interpolated_correlation(observed, reference, 0.0)
+        return 0.0, _interpolated_correlation(ox, oy, rx, ry)
     shifts = np.arange(
         -abs(options.max_shift_cm1),
         abs(options.max_shift_cm1) + options.shift_step_cm1,
         max(options.shift_step_cm1, 0.1),
     )
-    scored = [(float(shift), _interpolated_correlation(observed, reference, float(shift))) for shift in shifts]
+    scored = [(float(shift), _interpolated_correlation(ox, oy, rx + shift, ry)) for shift in shifts]
     return max(scored, key=lambda item: item[1])
 
 
@@ -173,9 +164,13 @@ def score_candidate(
     *,
     observed_processed: SignalTrace | None = None,
     observed_bands: list[SpectralBand] | None = None,
+    cache_bands: bool = True,
 ) -> VibrationalMatchResult:
     checkpoint()
     options = options or MatchingOptions()
+    require_shift(observed.x_unit)
+    if candidate.reference is not None:
+        require_shift(candidate.reference.x_unit, "Reference")
     reference_band_set = candidate.band_set
     if reference_band_set is None and candidate.reference is not None:
         reference_band_set = candidate.reference.band_set
@@ -193,8 +188,9 @@ def score_candidate(
         if reference_band_set is None:
             origin = str(candidate.metadata.get("origin", "experimental") or "experimental")
             reference_band_set = extract_reference_band_set(reference_processed, options.band_detection, origin=origin)
-            candidate.band_set = reference_band_set
-            candidate.reference.band_set = reference_band_set
+            if cache_bands:
+                candidate.band_set = reference_band_set
+                candidate.reference.band_set = reference_band_set
     reference_bands = list(reference_band_set.bands) if reference_band_set is not None else []
     if options.position_only:
         gain = compare_gain_bands(
@@ -280,19 +276,30 @@ def rank_candidates(
     observed_processed: SignalTrace | None = None,
     observed_bands: list[SpectralBand] | None = None,
 ) -> list[VibrationalMatchResult]:
+    require_shift(observed.x_unit)
     options = options or MatchingOptions()
     if observed_processed is None:
         observed_processed = preprocess_spectrum(observed, options.preprocessing)
     if observed_bands is None:
         observed_bands = detect_bands(observed_processed, options.band_detection)
-    results = [
-        score_candidate(
-            observed,
-            candidate,
-            options,
-            observed_processed=observed_processed,
-            observed_bands=observed_bands,
-        )
-        for candidate in candidates
-    ]
+    references = [card.reference for card in candidates if card.reference is not None]
+    # Two cards may share a profile. Preserve their original sequential cache semantics.
+    shared = len({id(ref) for ref in references}) != len(references)
+
+    def compare(candidate):
+        return score_candidate(observed, candidate, options, observed_processed=observed_processed,
+                               observed_bands=observed_bands, cache_bands=shared)
+
+    if shared or not references:
+        results = [compare(card) for card in candidates]
+    else:
+        samples = len(observed.x) + max(len(ref.x) for ref in references)
+        results = map_calculations(compare, candidates, block_size=8, memory_bytes=(1 << 20) + samples * 128)
+        # Publish extracted bands only on the owner after every comparison succeeded.
+        checkpoint()
+        for result in results:
+            card = result.candidate
+            if (result.aligned_reference is not None and card.band_set is None
+                    and card.reference is not None and card.reference.band_set is None):
+                card.band_set = card.reference.band_set = result.aligned_reference.band_set
     return sorted(results, key=lambda result: result.score.combined, reverse=True)

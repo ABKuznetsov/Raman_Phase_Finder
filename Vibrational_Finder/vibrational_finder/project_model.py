@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
-import hashlib
+from dataclasses import replace
 
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.project_series import new_project_object_id, normalized_spectrum_order, prune_series_memberships
 from vibrational_finder.project_state import VibrationalProjectState
-
-
-def stable_spectrum_id(*identity_parts: object) -> str:
-    identity = "\x1f".join(str(part) for part in identity_parts)
-    return f"spectrum-{hashlib.sha256(identity.encode('utf-8', errors='surrogatepass')).hexdigest()[:32]}"
 
 
 def observed_spectra(state: VibrationalProjectState) -> list[ObservedSpectrum]:
@@ -39,6 +34,17 @@ def observed_by_id(state: VibrationalProjectState) -> dict[str, ObservedSpectrum
     for spectrum in state.raman_spectra:
         result.setdefault(spectrum.id, spectrum)
     return result
+
+
+def append_observed_spectrum(state: VibrationalProjectState, spectrum: ObservedSpectrum) -> None:
+    """Keep the original independent from the display/processing trace."""
+    if spectrum.id in state.original_observed or spectrum.id in state.spectrum_order_ids:
+        raise ValueError(f"Spectrum ID {spectrum.id!r} is already in this project.")
+    original = replace(spectrum, x=list(spectrum.x), y=list(spectrum.y))
+    state.raman_spectra.append(spectrum)
+    state.spectrum_order_ids.append(spectrum.id)
+    state.visible_observed_keys.add(spectrum.id)
+    state.original_observed[spectrum.id] = original
 
 
 def original_observed_for(

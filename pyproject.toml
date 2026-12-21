@@ -1,27 +1,29 @@
 [project]
 name = "raman-phase-finder"
-version = "1.0.2"
+version = "1.0.4"
 description = "Raman Phase Finder spectroscopy search-match toolkit."
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.16"
 dependencies = [
     "numpy",
     "scipy",
     "pybaselines",
-    "pyqtgraph==0.14.0",
-    "PySide6==6.7.3",
     "certifi",
-    "pyreadr",
-    "rdata",
-    "ijson>=3.3,<4",
 ]
 
 [project.optional-dependencies]
+qt = [
+    "pyqtgraph>=0.13.3,<1",
+    "PySide6-Essentials>=6.5,<7",
+]
 formats = [
     "ramanchada2>=1.3.1,<2",
     "pyarrow>=14",
 ]
 research = [
     "pyarrow>=14",
+]
+plugin-catalog = [
+    "PyNaCl>=1.6.2,<2",
 ]
 
 [project.scripts]
@@ -33,17 +35,33 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-package-dir = {"" = "Vibrational_Finder"}
+package-dir = {"vibrational_finder" = "Vibrational_Finder/vibrational_finder", "desktop_plugins" = "desktop_plugins"}
 include-package-data = false
 
 [tool.setuptools.packages.find]
-where = ["Vibrational_Finder"]
-include = ["vibrational_finder", "vibrational_finder.*"]
+where = ["Vibrational_Finder", "."]
+include = ["vibrational_finder", "vibrational_finder.*", "desktop_plugins.qt", "desktop_plugins.qt.ui", "desktop_plugins.qt.apps", "desktop_plugins.ru"]
 exclude = ["vibrational_finder.benchmark*"]
-namespaces = false
+namespaces = true
 
 [tool.setuptools.package-data]
-"vibrational_finder.ui" = ["assets/*.svg"]
+"vibrational_finder" = ["resources/scientific_core-0.2.1b5-py3-none-any.whl", "resources/plugin-author*.txt", "resources/toolbar.png"]
+"desktop_plugins.qt.ui" = ["assets/*.svg"]
+"desktop_plugins.ru" = ["messages.json", "update.json"]
+"desktop_plugins.qt" = ["update.json"]
+
+[tool.raman.runtime]
+# Preferences for existing installations only. Keep the supported ranges above
+# independent so that upgrading an existing compatible Sci is never required.
+verified-qt = [
+    { platform = "win32", python = "3.11.9", pyside6-essentials = "6.7.3", pyqtgraph = "0.14.0" },
+    { platform = "win32", python = "3.14.11", pyside6-essentials = "6.10.3", pyqtgraph = "0.14.0" },
+]
+
+# Older AMCR archives ship native workers for cp311 through cp314 and have no
+# runtime_requires field. A plugin's own declaration supersedes this fallback.
+[tool.raman.runtime.legacy.amcr-qe]
+python = ">=3.11,<3.15"
 
 [tool.ruff]
 exclude = [

@@ -10,6 +10,7 @@ from vibrational_finder import matching
 from vibrational_finder.band_detection import extract_reference_band_set
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.models import CandidateRecord, MatchScore, SignalKind
+from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.models import CompoundCandidate, ObservedSpectrum, ReferenceSpectrum, VibrationalMatchResult
 from vibrational_finder.preprocessing import preprocess_spectrum
 
@@ -39,6 +40,9 @@ class ReferenceCardController:
         self.apply_if_current = apply
 
     def run(self, request: ReferenceCardRequest) -> ReferenceCardOutcome:
+        return run_core_task(lambda: self._run(request))
+
+    def _run(self, request: ReferenceCardRequest) -> ReferenceCardOutcome:
         preview = request.cached if request.cached is not None else load_reference_card(request.source, request.record)
         checkpoint()
         spectrum = request.spectrum

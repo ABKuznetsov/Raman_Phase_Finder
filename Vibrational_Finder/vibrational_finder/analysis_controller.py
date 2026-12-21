@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from typing import Any
 
 from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.data_sources import SourceQuery
+from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.models import ObservedSpectrum, SpectralBand
+from vibrational_finder.plugins.match_ranker import local_match_rankers
 from vibrational_finder.profile_state import SpectrumProfileState
-from vibrational_finder.project_document import ProjectDocument, copy_match_coordinates, copy_trace_coordinates
+from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.project_model import observed_by_id
 from vibrational_finder.services.candidate_search_service import (
     CandidateSearchOptions,
@@ -18,7 +20,6 @@ from vibrational_finder.services.candidate_search_service import (
     CandidateSearchService,
 )
 from vibrational_finder.services.spectroscopy_source_catalog import CatalogSourceHandle
-from vibrational_finder.services.search_progress import report_search_status
 
 
 def _digest(value: object) -> str:
@@ -50,6 +51,7 @@ class AnalysisRequestToken:
     enabled_sources: tuple[str, ...]
     query_fingerprint: str
     accepted_candidate_keys: tuple[str, ...]
+    document_generation: object = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,7 @@ class AnalysisSearchRequest:
     query: SourceQuery
     options: CandidateSearchOptions
     observed_bands: tuple[SpectralBand, ...]
+    band_search: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +138,7 @@ class AnalysisController:
             enabled_sources=self._enabled_source_names(sources),
             query_fingerprint=self._query_fingerprint(query),
             accepted_candidate_keys=accepted,
+            document_generation=self.document._generation,
         )
 
     def make_request(
@@ -145,14 +149,14 @@ class AnalysisController:
         options: CandidateSearchOptions | None = None,
         *,
         use_sample_bands: bool = True,
+        sources_are_enabled: bool = False,
     ) -> AnalysisSearchRequest:
         source_tuple = tuple(sources)
-        enabled_names = set(self._enabled_source_names(source_tuple))
-        enabled_sources = tuple(source for source in source_tuple if self._source_settings_name(source) in enabled_names)
-        spectrum = self._spectrum(spectrum_id)
-        memo: dict[int, object] = {}
-        copy_trace_coordinates(memo, spectrum)
-        observed = deepcopy(spectrum, memo)
+        enabled_sources = source_tuple
+        if not sources_are_enabled:
+            enabled_names = set(self._enabled_source_names(source_tuple))
+            enabled_sources = tuple(source for source in source_tuple if self._source_settings_name(source) in enabled_names)
+        observed = deepcopy(self._spectrum(spectrum_id))
         observed_bands = tuple(deepcopy(self.project.sample_bands.get(spectrum_id, []))) if use_sample_bands else ()
         query_copy = deepcopy(query)
         return AnalysisSearchRequest(
@@ -162,15 +166,33 @@ class AnalysisController:
             query=query_copy,
             options=deepcopy(options or CandidateSearchOptions()),
             observed_bands=observed_bands,
+            band_search=self.document.analysis_mode == "bands" and bool(observed_bands),
         )
 
+    def make_band_search_request(
+        self, spectrum_id: str, enabled_sources: tuple[CatalogSourceHandle, ...], query: SourceQuery,
+    ) -> AnalysisSearchRequest:
+        """Prepare the stock Band Search from confirmed bands, independent of the GUI mode."""
+        request = self.make_request(
+            spectrum_id, enabled_sources, query,
+            CandidateSearchOptions(auto_match=True, candidate_gate=lambda card: query.allows_formula(card.formula)),
+            sources_are_enabled=True,
+        )
+        if not request.observed_bands:
+            raise ValueError("Band search requires at least one confirmed Raman band.")
+        if not request.sources:
+            raise ValueError("No enabled reference source is available for this spectrum")
+        return replace(request, band_search=True)
+
     def run(self, request: AnalysisSearchRequest) -> AnalysisSearchOutcome:
+        return run_core_task(lambda: self._run_search(request))
+
+    def _run_search(self, request: AnalysisSearchRequest) -> AnalysisSearchOutcome:
         sources = []
         unavailable = {}
         for source in request.sources:
             checkpoint()
             if isinstance(source, CatalogSourceHandle):
-                report_search_status(f"Opening {source.name}...")
                 try:
                     sources.append(source.open())
                 except JobCancelled:
@@ -181,35 +203,36 @@ class AnalysisController:
                 sources.append(source)
         if unavailable and not sources:
             raise ValueError(f"No enabled source is available: {', '.join(sorted(unavailable))}")
-        memo: dict[int, object] = {}
-        copy_trace_coordinates(memo, request.observed)
-        report_search_status("Comparing Raman bands...")
         result = CandidateSearchService(sources).search(
             deepcopy(request.query),
-            deepcopy(request.observed, memo),
+            deepcopy(request.observed),
             deepcopy(request.options),
             observed_bands=list(deepcopy(request.observed_bands)),
             prefilter_bands=list(deepcopy(request.observed_bands)) or None,
         )
         result.source_failures.update(unavailable)
-        # Detach profiles here, before handing the result to the GUI thread.
-        report_search_status("Preparing the candidate list...")
-        memo = {}
-        for match in result.matches:
-            checkpoint()
-            copy_match_coordinates(memo, match)
-        return AnalysisSearchOutcome(request=request, result=deepcopy(result, memo))
+        return AnalysisSearchOutcome(request=request, result=result)
+
+    @staticmethod
+    def match_ranker_issue(request: AnalysisSearchRequest) -> str | None:
+        identity = request.options.selected_match_ranker(request.observed.kind)
+        if identity is not None:
+            try:
+                local_match_rankers().resolve(identity)
+            except (OSError, ValueError, RecursionError) as exc:
+                return str(exc) or "The selected Match plugin is no longer available."
+        return None
 
     def apply_if_current(self, outcome: AnalysisSearchOutcome) -> bool:
         request = outcome.request
-        if not self.is_current(request):
+        if not self.is_current(request) or self.match_ranker_issue(request) is not None:
             return False
         spectrum = self._spectrum(request.token.spectrum_id)
         profile = self.project.profile_states.get(spectrum.id)
         if profile is None:
             profile = SpectrumProfileState(spectrum=spectrum)
             self.project.profile_states[spectrum.id] = profile
-        result = outcome.result
+        result = deepcopy(outcome.result)
         profile.spectrum = spectrum
         merged_results = list(result.matches)
         result_keys = {item.candidate.key for item in merged_results}
@@ -219,11 +242,11 @@ class AnalysisController:
         profile.results = merged_results
         profile.residual_results.clear()
         profile.saved_gain = None
-        profile.browse_records = list(result.shortlist_records)
+        profile.browse_records = result.shortlist_records
         self.document.mark_changed()
         return True
 
     def is_current(self, request: AnalysisSearchRequest) -> bool:
-        if request.token.spectrum_id not in observed_by_id(self.project):
+        if request.token.document_generation is not self.document._generation:
             return False
         return self._token(request.token.spectrum_id, request.sources, request.query) == request.token

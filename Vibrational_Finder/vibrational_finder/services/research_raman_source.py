@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import closing
-import csv
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -15,7 +14,6 @@ from urllib.request import urlopen
 import certifi
 import numpy as np
 
-from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
@@ -37,7 +35,7 @@ class ResearchPackage:
         return self.path.is_file()
 
 
-def _axis(columns: list[str]) -> tuple[list[int], list[float]]:
+def research_axis(columns: list[str]) -> tuple[list[int], list[float]]:
     values: list[tuple[float, int]] = []
     for i, column in enumerate(columns):
         try:
@@ -53,7 +51,7 @@ def _axis(columns: list[str]) -> tuple[list[int], list[float]]:
     return [i for _, i in values], x
 
 
-class _ResearchRamanSource:
+class ResearchRamanSource:
     name: str
     package_key: str
     package_label: str
@@ -89,6 +87,7 @@ class _ResearchRamanSource:
             partial.replace(package.path)
         finally:
             partial.unlink(missing_ok=True)
+        # Rebuilding the index is a separate, explicit operation.
         self.index_path.unlink(missing_ok=True)
         self.refresh_index()
         return package.path
@@ -171,7 +170,6 @@ class _ResearchRamanSource:
                 band_sets.clear()
 
             for record, x, y in self._spectra(package.path):
-                checkpoint()
                 values = np.asarray(y, dtype="<f4")
                 if values.shape != (len(x),) or not np.all(np.isfinite(values)) or np.ptp(values) <= 0:
                     skipped += 1
@@ -213,126 +211,3 @@ class _ResearchRamanSource:
 
     def _spectra(self, path: Path) -> Iterator[tuple[CandidateRecord, list[float], list[float]]]:
         raise NotImplementedError
-
-
-class RamanBenchSource(_ResearchRamanSource):
-    name = "RamanBench"
-    package_key = "water_quality_ions"
-    package_label = "Water quality ions — Mendeley v3 (5 MB)"
-    url = (
-        "https://data.mendeley.com/public-files/datasets/cxf3zxsc3k/files/"
-        "c9ab7163-89c2-4d53-b658-ba4d2d65de6a/file_downloaded"
-    )
-    filename = "water_quality_ions_v3.csv"
-    license_notice = "Luciani et al., 10.17632/cxf3zxsc3k.3 • CC BY 4.0"
-
-    @staticmethod
-    def _schema(header: list[str]) -> tuple[list[int], list[float]]:
-        if not header or header[0].strip() != "Spectra ID" or [
-            field.split()[0].lower() for field in header[-3:]
-        ] != ["nitrate", "nitrite", "sulphate"]:
-            raise ValueError("Unexpected Water quality ions CSV schema.")
-        columns, x = _axis(header[1:-3])
-        if len(columns) != len(header) - 4:
-            raise ValueError("The Water quality ions CSV has non-numeric Raman-shift columns.")
-        return columns, x
-
-    def _validate_download(self, path: Path) -> None:
-        with path.open(encoding="utf-8-sig", newline="") as handle:
-            self._schema(next(csv.reader(handle), []))
-
-    def _spectra(self, path: Path) -> Iterator[tuple[CandidateRecord, list[float], list[float]]]:
-        with path.open(encoding="utf-8-sig", newline="") as handle:
-            reader = csv.reader(handle)
-            header = next(reader, [])
-            columns, x = self._schema(header)
-            for row in reader:
-                if not row:
-                    continue
-                if len(row) != len(header):
-                    raise ValueError("Incomplete row in the Water quality ions CSV.")
-                concentrations = [float(value) for value in row[-3:]]
-                present = [i for i, value in enumerate(concentrations) if value > 0]
-                if len(present) != 1 or any(not math.isfinite(v) or v < 0 for v in concentrations):
-                    continue
-                i = present[0]
-                name, formula = (("Nitrate", "NO3"), ("Nitrite", "NO2"), ("Sulphate", "SO4"))[i]
-                yield self._record(row[0], name, formula, concentration_mg_l=f"{concentrations[i]:g}"), x, [
-                    float(row[j + 1]) for j in columns
-                ]
-
-
-# Categorical ID order from the RamanBench MLROD metadata, for integer-labelled exports.
-_MLROD_LABELS = (
-    "50% Forsterite / 50% Albite Mix", "50% Forsterite / 50% Augite Mix", "50% Quartz / 50% Albite Mix",
-    "Amphibole - Hornblende", "Carbonate - Calcite", "Feldspar - Albite", "Feldspar - Anorthite",
-    "Feldspar - Microcline", "Granite slab - 50% dust", "Mica - Biotite", "Mica - Muscovite",
-    "Olivine - Forsterite", "Pyroxene - Augite", "Pyroxene - Enstatite", "Quartz", "Sulfate - Gypsum",
-)
-# Use nominal formulas only for well-defined minerals. Labels such as biotite and
-# hornblende are mineral groups, not measured stoichiometries.
-_MLROD_FORMULAS = {
-    "Carbonate - Calcite": "CaCO3",
-    "Feldspar - Albite": "NaAlSi3O8",
-    "Feldspar - Anorthite": "CaAl2Si2O8",
-    "Feldspar - Microcline": "KAlSi3O8",
-    "Olivine - Forsterite": "Mg2SiO4",
-    "Pyroxene - Enstatite": "MgSiO3",
-    "Quartz": "SiO2",
-    "Sulfate - Gypsum": "CaSO4·2H2O",
-}
-
-
-class MlrodSource(_ResearchRamanSource):
-    name = "MLROD"
-    package_key = "mlrod"
-    package_label = "Minerals and mixtures — research mirror (1.45 GB)"
-    url = (
-        "https://huggingface.co/datasets/HTW-KI-Werkstatt/RamanBench/resolve/main/"
-        "mlrod/data/train-00000-of-00001.parquet"
-    )
-    filename = "mlrod.parquet"
-    license_notice = "Berlanga et al., 10.48667/yv5q-2606 • CC BY-NC"
-
-    def _validate_download(self, path: Path) -> None:
-        with path.open("rb") as handle:
-            if handle.read(4) != b"PAR1" or path.stat().st_size < 12:
-                raise ValueError("The MLROD download is not a Parquet file.")
-            handle.seek(-4, 2)
-            if handle.read(4) != b"PAR1":
-                raise ValueError("The MLROD Parquet download is incomplete.")
-
-    def _spectra(self, path: Path) -> Iterator[tuple[CandidateRecord, list[float], list[float]]]:
-        try:
-            from pyarrow.parquet import ParquetFile
-        except ImportError as exc:
-            raise RuntimeError(
-                "MLROD indexing requires PyArrow. Install the project's [research] extra in the Python environment "
-                "used to run Raman Phase Finder."
-            ) from exc
-        parquet = ParquetFile(path)
-        try:
-            names = parquet.schema_arrow.names
-            label_column = next((key for key in ("target", "label") if key in names), None)
-            if label_column is None:
-                raise ValueError("The MLROD Parquet file has no target or label column.")
-            columns, x = _axis(names)
-            spectrum_names = [names[i] for i in columns]
-            offset = 0
-            for batch in parquet.iter_batches(batch_size=512, columns=[label_column, *spectrum_names]):
-                labels = batch.column(batch.schema.get_field_index(label_column)).to_pylist()
-                spectra = np.column_stack([
-                    batch.column(batch.schema.get_field_index(name)).to_numpy(zero_copy_only=False)
-                    for name in spectrum_names
-                ])
-                for i, label in enumerate(labels):
-                    label = str(label).strip()
-                    if label.isdecimal() and int(label) < len(_MLROD_LABELS):
-                        label = _MLROD_LABELS[int(label)]
-                    if label not in _MLROD_LABELS or "%" in label:
-                        continue
-                    name = label.rsplit(" - ", 1)[-1]
-                    yield self._record(str(offset + i), name, _MLROD_FORMULAS.get(label, ""), label=label), x, spectra[i].tolist()
-                offset += len(labels)
-        finally:
-            parquet.close()

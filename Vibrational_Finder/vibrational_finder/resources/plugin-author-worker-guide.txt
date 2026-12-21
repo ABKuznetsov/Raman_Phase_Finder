@@ -1,0 +1,168 @@
+Worker ZIP contracts
+
+All seven worker runtimes require api_version: 1, sdk_version: 1,
+permissions: ["runtime.python.trusted"], and exactly one payload file,
+payload/__init__.py. Do not export PLUGIN, import vibrational_finder or
+scientific_core, or implement the host's typed Python DTOs in a worker.
+Use plain Python functions and JSON-compatible values. Prefer the standard
+library; the isolated child does not put Raman's source tree on sys.path.
+Return the result dictionary, not serialized JSON or a protocol envelope.
+Functions must be synchronous, never coroutines or generators. All numbers
+must be finite. Unknown optional measurements are null, not zero. The host
+limits worker requests and responses to 2 MiB. Worker processes are not a
+security sandbox.
+
+Every worker contribution declares slot, id, label and parameters (use []
+for none), plus required fields specified below. Numeric parameters use
+id, label, kind (integer or number), default, minimum, maximum, step, and
+optional odd_only (integer only). The host supplies normalized values and
+fills in defaults. step is a UI hint, not a validation increment. A named
+entrypoint is a public ASCII Python identifier (letter first, then letters,
+digits or underscores, at most 64 characters, not a keyword). Method IDs
+are unique within the ZIP and do not use the reserved raman. namespace.
+
+Only baseline, smoothing and band-detection contributions may add the
+optional placements list of distinct toolbar.search, menu.plugins or
+sidebar.processing targets. Including the field, even as [], makes the
+method require its own science.baseline, science.smoothing or
+science.band_detection grant for use. Each UI placement also needs the
+associated grant. Omit placements if no placement is needed and the
+legacy worker trust policy is intended.
+
+Signal workers: baseline, smoothing and bands
+
+background_worker_v1 / refresh_background_methods: exactly one
+processing.baseline contribution; use the fixed function
+estimate(spectrum, parameters). Do not declare an entrypoint field.
+
+processing_worker_v1 / refresh_processing_methods: exactly one
+processing.smoothing or processing.band_detection contribution; use
+respectively smooth(spectrum, parameters) or detect(spectrum, parameters).
+Do not declare an entrypoint field.
+
+processing_bundle_v1 / refresh_processing_methods: declare 1–16
+contributions in any combination of the three slots above, each with a
+distinct entrypoint field. Each named function takes (spectrum, parameters)
+and returns the result shape for its own slot. Activation smoke-tests each
+method with default parameters on a synthetic 257-point spectrum; this is
+not a test of the method's scientific validity.
+
+spectrum has exactly x, y (paired nonempty arrays, at most 32,768 points),
+x_unit and y_unit (strings). parameters is an object of named numbers.
+Do not assume increasing x or change the sample order. Result shapes:
+Only the keys listed for each slot are allowed. A bad result from one
+method blocks activation of the entire bundle.
+- Baseline: {"baseline": [...], "backend": "method-name"}, optionally
+  backend_version (string or null), effective_parameters (scalar object),
+  warnings (list of strings). The baseline has one value per input point;
+  the host computes corrected = y - baseline.
+- Smoothing: {"y": [...]}, optionally warnings. Return exactly one
+  intensity per input point, in the original order and units.
+- Band detection: {"bands": [{"position": 165.0}]}, optionally warnings.
+  Do not return effective_parameters from detect.
+  At most 1,000 bands with distinct positions inside the measured range.
+  A band may also contain intensity, width, mode, vibration, uncertainty,
+  prominence, confidence (all nullable). Positions and widths are in x
+  units; intensity and prominence are in y units. Width, uncertainty and
+  prominence are nonnegative; confidence is in [0, 1].
+
+Match scorer worker
+
+match_worker_v1 / refresh_match_methods: one analysis.match contribution
+with entrypoint and recipe in addition to the common fields. recipe is
+required even when empty: use {}, not null or omission, for no preprocessing.
+Optional keys baseline, smoothing and band_detection run in that order. Each
+step is {"method": {...}, "parameters": {...}}. The method object has
+plugin_id, contribution_id, version, digest and contract_version. Copy the
+exact MethodRef from discovery; built-ins use digest: null, approved
+external methods pin the release digest. Do not invent a version or use the
+ZIP's archive hash in this field. Workflows supply their own spectrum and
+band inputs rather than running this standalone Match recipe.
+
+The named function takes one request containing observed (spectrum shape
+above), observed_bands (null or a list of {id, position, intensity, width}),
+references (list of {source_id, entry_id, name, formula, bands}), and
+parameters. Each reference band has position, intensity and width.
+Intensity, width, name and formula can be null. There are at most 32
+references, 256 lines per card and 1,000 observed bands. Return exactly:
+{"score_scale":{"metric":"Line overlap","unit":"points"},
+ "evaluations":[{"source_id":"source","entry_id":"card","score":2.0}]}
+Return one evaluation per supplied (source_id, entry_id), with no omissions
+or duplicates. score is finite (higher is better), or null to skip; reason
+is optional text. The host sorts and applies the result limit. This worker
+does not replace the ordinary Identify compounds ranker.
+
+Custom artifact workers
+
+custom_worker_v1, custom_worker_v2 and custom_worker_v3 all use
+refresh_custom_methods and one analysis.custom contribution with a named
+entrypoint taking one request. The input/output descriptor changes by version:
+- v1 declares input_kind and output_kind. Request is {input: {kind, payload},
+  parameters}. Return {kind, payload} matching output_kind.
+- v2 replaces input_kind with inputs, a list of 1–8 required descriptors
+  {name, label, kind}. Request is {inputs: {name: {kind, payload}}, parameters}.
+  Return the same single output as v1.
+- v3 keeps the v2 inputs and replaces output_kind with outputs (1–8 required
+  descriptors with the same shape). Return {outputs: {name: {kind, payload}}}
+  with exactly the declared names and kinds, all in one response.
+Use unique port names matching [a-z][a-z0-9_]{0,47} in each direction.
+Any version may add effective_parameters (named scalars) and diagnostics
+(exact fields backend, backend_version, warnings; strings or null for the
+first two and a list of strings for warnings) at the top level of the reply.
+No project objects, artifact handles, paths or filenames are passed.
+
+Only spectrum, bands, scalar and table are valid custom worker artifact
+kinds. Spectrum uses the signal shape above. Bands payload is
+{bands, x_unit, y_unit}; each band requires every field listed for detector
+bands above, including position (use null for unknown optional values).
+Scalar payload is {value, unit, uncertainty}, with nullable nonnegative
+uncertainty. Table payload is {columns, rows}; columns have key, label,
+kind (number, text or boolean), unit. Each row has one cell per column,
+of the declared kind or null. Limits: 1–32 columns, at most 2,048 rows and
+16,384 cells. Capture/select inputs before execution; outputs are new
+scientific artifacts and never overwrite their inputs.
+
+Data-only Match ranker
+
+linear_match_v1 / refresh_match_rankers: one contribution with
+slot "match_ranker" and an ID. permissions: ["search.match.rank"]. No
+sdk_version, Python source, function or entrypoint. The only payload file
+is payload/model.json, with exactly this shape:
+{"bias":0.0,"weights":{"position":0.25,"coverage":0.75,"matched_fraction":0.0}}
+All four coefficients must be finite numbers from -10 to 10. The host
+computes bias plus the weighted sum of three normalized [0, 1] features.
+It reranks the native Match shortlist only; it does not rerank Gain, search
+sources, or turn the score into a probability or a phase fraction.
+
+Example worker recipe (JSON):
+```json
+{
+  "id": "example-minimum-baseline",
+  "name": "Example Minimum Baseline",
+  "version": "1.0.0",
+  "author": "Example author",
+  "api_version": 1,
+  "sdk_version": 1,
+  "runtime": "background_worker_v1",
+  "activation": "refresh_background_methods",
+  "permissions": ["runtime.python.trusted"],
+  "contributions": [{
+    "slot": "processing.baseline",
+    "id": "example-minimum-baseline.estimate",
+    "label": "Constant minimum (smoke example)",
+    "parameters": []
+  }],
+  "sources": ["payload/__init__.py"]
+}
+```
+
+Example worker payload (Python):
+```python
+def estimate(spectrum, parameters):
+    y = spectrum["y"]
+    return {"baseline": [min(y)] * len(y), "backend": "example.constant-minimum"}
+```
+
+Synthetic check: x=[100, 120, 140], y=[4, 9, 3], x_unit="cm-1",
+y_unit="counts", parameters={}. Expected baseline=[3, 3, 3] and
+host-computed corrected=[1, 6, 0]. This is a technical check only.

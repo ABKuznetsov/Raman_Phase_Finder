@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import os
+
 APP_NAME = "Raman Phase Finder"
-DEFAULT_PLOT_TITLE = f"{APP_NAME}: spectrum and candidate markers"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.4"
+HOST_VERSION = os.environ.get("RAMAN_HOST_VERSION", APP_VERSION)
 AUTHOR = "Artem B. Kuznetsov"
 INSTITUTE = "Institute of Geology and Mineralogy SB RAS"
 COPYRIGHT = f"© 2026 {AUTHOR}"
 LICENSE = "MIT License"
 GITHUB_REPOSITORY = "ABKuznetsov/Raman_Phase_Finder"
 GITHUB_URL = f"https://github.com/{GITHUB_REPOSITORY}"
+PLUGIN_CATALOG = f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/main/desktop_plugins/catalog.json"
 UPDATE_MANIFEST_URL = (
     f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/main/toolkit/updates/ir_raman_phase_finder.json"
 )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.cache import app_cache_dir
@@ -10,6 +10,9 @@ from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
 
 from vibrational_finder.models import CompoundCandidate, ReferenceSpectrum
+from vibrational_finder.plugin_api.data import REFERENCE_SOURCE_SLOT
+from vibrational_finder.plugin_host.reference_sources import PluginReferenceSource
+from vibrational_finder.plugins import SOURCE, PluginRegistry, RegisteredContribution, get_registry
 from vibrational_finder.project_state import ProjectUiState, VibrationalProjectState
 from vibrational_finder.services.editable_reference import USER_LIBRARY_NAME, open_user_reference_library
 from vibrational_finder.services.folder_library import FolderLibrarySource
@@ -35,16 +38,8 @@ class SourceDescriptor:
     remote_url: str = ""
     rest_connection: RestConnection | None = None
     local_cache_subdir: str = ""
-
-    @property
-    def preference_key(self) -> str | None:
-        """Identify workspace sources separately from transient project references."""
-        if self.remote_url:
-            kind = "rest" if self.rest_connection is not None else "catalog"
-            return f"{kind}:{self.remote_url}"
-        if self.name == ProjectReferenceSource.name or (self.user_managed and self.name != USER_LIBRARY_NAME):
-            return None
-        return f"builtin:{self.name}"
+    plugin_id: str | None = None
+    description: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,35 +118,45 @@ class ProjectReferenceSource:
         raise ValueError("This project entry has no reference spectrum")
 
 
-def default_source_descriptors() -> list[SourceDescriptor]:
-    from vibrational_finder.services.openspecy_source import OpenSpecyLibrarySource
-    from vibrational_finder.services.oulu_source import OULU_RECORD_URL, OuluRamanSource
-    from vibrational_finder.services.research_raman_source import MlrodSource, RamanBenchSource
-    from vibrational_finder.services.rod_source import RodSource
-    from vibrational_finder.services.rruff_source import RRUFF_DOWNLOAD_PAGE, RruffSource
-    from vibrational_finder.services.wurm_source import WURM_CATALOG_URL, WURM_NAME, WurmSource
+def _plugin_source_descriptor(entry: RegisteredContribution, registry: PluginRegistry) -> SourceDescriptor:
+    source = entry.contribution
+    if source.slot == REFERENCE_SOURCE_SLOT:
+        return SourceDescriptor(
+            source.label, (SignalKind.RAMAN,), lambda: PluginReferenceSource(entry, registry),
+            plugin_id=entry.plugin_id,
+        )
+    return SourceDescriptor(
+        source.label, (SignalKind.RAMAN,), source.implementation,
+        default_enabled=bool(source.options.get("default_enabled", False)),
+        website=str(source.options.get("website", "")),
+        local_cache_subdir=str(source.options.get("cache_subdir", "")),
+        plugin_id=entry.plugin_id,
+        description=str(source.options.get("description", "")),
+    )
 
-    return [
+
+def default_source_descriptors(registry: PluginRegistry | None = None) -> list[SourceDescriptor]:
+    from vibrational_finder.services.rod_source import RodSource
+    from vibrational_finder.services.rruff_source import RruffSource
+
+    names = [
         SourceDescriptor(
             USER_LIBRARY_NAME, (SignalKind.RAMAN,), open_user_reference_library,
             user_managed=True, default_enabled=True,
         ),
-        SourceDescriptor("RRUFF", (SignalKind.RAMAN,), RruffSource, default_enabled=True,
-                         website=RRUFF_DOWNLOAD_PAGE, local_cache_subdir="rruff"),
+        SourceDescriptor("RRUFF", (SignalKind.RAMAN,), RruffSource, default_enabled=True, local_cache_subdir="rruff"),
         SourceDescriptor("ROD", (SignalKind.RAMAN,), RodSource, default_enabled=True, local_cache_subdir="rod"),
-        SourceDescriptor("OpenSpecy", (SignalKind.RAMAN,), OpenSpecyLibrarySource,
-                         default_enabled=True, local_cache_subdir="openspecy"),
-        SourceDescriptor("Oulu CRD", (SignalKind.RAMAN,), OuluRamanSource, website=OULU_RECORD_URL, local_cache_subdir="oulu_crd"),
-        SourceDescriptor(WURM_NAME, (SignalKind.RAMAN,), WurmSource, website=WURM_CATALOG_URL, local_cache_subdir="wurm"),
-        SourceDescriptor(
-            "MLROD", (SignalKind.RAMAN,), MlrodSource,
-            website="https://ahed.nasa.gov/datasets/f5b6051bfeb18c5a7eaef6504582", local_cache_subdir="mlrod",
-        ),
-        SourceDescriptor(
-            "RamanBench", (SignalKind.RAMAN,), RamanBenchSource,
-            website="https://github.com/ml-lab-htw/RamanBench", local_cache_subdir="ramanbench",
-        ),
     ]
+    registered = get_registry() if registry is None else registry
+    reserved = {descriptor.name for descriptor in names}
+    entries = (*registered.contributions(SOURCE), *registered.contributions(REFERENCE_SOURCE_SLOT))
+    for entry in entries:
+        descriptor = _plugin_source_descriptor(entry, registered)
+        if descriptor.name in reserved:
+            raise ValueError(f"Duplicate reference source label: {descriptor.name}")
+        reserved.add(descriptor.name)
+        names.append(descriptor)
+    return names
 
 
 @dataclass(slots=True)
@@ -163,27 +168,26 @@ class SpectroscopySourceCatalog:
     _instances: dict[str, Any] = field(init=False, default_factory=dict)
     _failures: dict[str, str] = field(init=False, default_factory=dict)
     _refresh_revisions: dict[str, int] = field(init=False, default_factory=dict)
-    _defaulted_sources: set[str] = field(init=False, default_factory=set)
 
     def __post_init__(self) -> None:
         initial = default_source_descriptors() if self.descriptors is None else list(self.descriptors)
         for descriptor in initial:
             self._register(descriptor)
         if self.project is not None and (self.project.reference_records or self.project.reference_spectra):
+            had_setting = ProjectReferenceSource.name in self.ui_state.enabled_sources
             self._register(SourceDescriptor(
                 ProjectReferenceSource.name,
                 (SignalKind.RAMAN,),
                 lambda: ProjectReferenceSource(self.project),
-                default_enabled=True,
             ))
+            if not had_setting:
+                self.ui_state.enabled_sources[ProjectReferenceSource.name] = True
 
     def _register(self, descriptor: SourceDescriptor, instance: Any | None = None) -> str:
         self._descriptors[descriptor.name] = descriptor
         if instance is not None:
             self._instances[descriptor.name] = instance
-        if descriptor.name not in self.ui_state.enabled_sources:
-            self.ui_state.enabled_sources[descriptor.name] = descriptor.default_enabled
-            self._defaulted_sources.add(descriptor.name)
+        self.ui_state.enabled_sources.setdefault(descriptor.name, descriptor.default_enabled)
         return descriptor.name
 
     def names(self) -> list[str]:
@@ -204,18 +208,55 @@ class SpectroscopySourceCatalog:
     def descriptor(self, name: str) -> SourceDescriptor:
         return self._descriptors[name]
 
-    def apply_enabled_preferences(self, preferences: Mapping[str, bool]) -> None:
-        """Use workspace defaults only where the project has no explicit selection."""
-        for name in self._defaulted_sources:
-            key = self._descriptors[name].preference_key
-            if key is not None and key in preferences:
-                self.ui_state.enabled_sources[name] = preferences[key]
+    def refresh_plugin_sources(
+        self, registry: PluginRegistry, plugin_id: str, *, validate_only: bool = False,
+    ) -> tuple[str, ...]:
+        """Validate or replace one plugin's descriptors without opening adapters or touching indexes.
+
+        The caller applies the change between source jobs. New jobs see the new
+        descriptors; a job that already opened its adapter retains that instance.
+        """
+        replacements = [
+            _plugin_source_descriptor(entry, registry)
+            for entry in (*registry.contributions(SOURCE), *registry.contributions(REFERENCE_SOURCE_SLOT))
+            if entry.plugin_id == plugin_id
+        ]
+        if not replacements:
+            raise ValueError(f"{plugin_id}: no reference sources to activate")
+
+        previous = [name for name, descriptor in self._descriptors.items() if descriptor.plugin_id == plugin_id]
+        reserved = {
+            name.strip().casefold()
+            for name, descriptor in self._descriptors.items()
+            if descriptor.plugin_id != plugin_id
+        }
+        for descriptor in replacements:
+            label = descriptor.name.strip().casefold()
+            if label in reserved:
+                raise ValueError(f"Duplicate reference source label: {descriptor.name}")
+            reserved.add(label)
+
+        new_names = dict.fromkeys(descriptor.name for descriptor in replacements)
+        affected = tuple(dict.fromkeys((*previous, *new_names)))
+        if validate_only:
+            return affected
+
+        for name in previous:
+            if name not in new_names:
+                del self._descriptors[name]
+            self._instances.pop(name, None)
+            self._failures.pop(name, None)
+            self._refresh_revisions.pop(name, None)
+        # _register uses setdefault: keep a user's setting, including for a
+        # removed name that may come back if they roll back the release.
+        for descriptor in replacements:
+            self._register(descriptor)
+        return affected
 
     def set_enabled(self, name: str, enabled: bool) -> None:
         if name not in self._descriptors:
             raise KeyError(name)
         self.ui_state.enabled_sources[name] = bool(enabled)
-        self._defaulted_sources.discard(name)
 
     def _instance(self, name: str) -> Any | None:
         instance = self._instances.get(name)
@@ -325,6 +366,12 @@ class SpectroscopySourceCatalog:
                 path=descriptor.path, website=descriptor.website,
             )
         try:
+            if isinstance(source, PluginReferenceSource):
+                source.checked_provider()
+                return SourceStatus(
+                    name, enabled, descriptor.kinds, "ready",
+                    detail="External catalog; size is reported only for local indexes.",
+                )
             count = self._source_count(source)
             detail = ""
             path = descriptor.path
@@ -358,9 +405,20 @@ class SpectroscopySourceCatalog:
                 path=descriptor.path, website=descriptor.website,
             )
 
-    def status_rows(self, names: Iterable[str] | None = None) -> list[SourceStatus]:
+    def status_rows(self, names: Iterable[str] | None = None, *, inspect: bool = True) -> list[SourceStatus]:
+        """Show configured sources; metadata-only rows never open adapters or their caches."""
         selected = self.names() if names is None else names
-        return [self._status(name, self._descriptors[name]) for name in selected]
+        rows = []
+        for name in selected:
+            descriptor = self._descriptors[name]
+            if inspect:
+                rows.append(self._status(name, descriptor))
+            else:
+                rows.append(SourceStatus(
+                    name, self.ui_state.enabled_sources.get(name, False), descriptor.kinds, "not checked",
+                    path=descriptor.path, website=descriptor.website,
+                ))
+        return rows
 
     def refresh(self, name: str | None = None) -> None:
         names = [name] if name is not None else list(self._descriptors)
@@ -443,7 +501,6 @@ class SpectroscopySourceCatalog:
         self._instances.pop(name, None)
         self._failures.pop(name, None)
         self.ui_state.enabled_sources.pop(name, None)
-        self._defaulted_sources.discard(name)
 
     def _detect_kinds(self, source: Any) -> tuple[SignalKind, ...]:
         kinds = {record.kind for record in source.search(SourceQuery()) if record.kind != SignalKind.UNKNOWN}

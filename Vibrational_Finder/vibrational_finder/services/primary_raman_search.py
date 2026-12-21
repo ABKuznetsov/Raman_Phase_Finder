@@ -1,24 +1,25 @@
 from __future__ import annotations
 
+from vibrational_finder.core.axis_units import require_shift
+
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from heapq import heappush, heapreplace
-from math import isfinite
+from math import ceil, isfinite
 
 import numpy as np
 
 from vibrational_finder.core.data_sources import SourceQuery
-from vibrational_finder.core.instrument_profile import InstrumentProfile
 from vibrational_finder.core.models import CandidateRecord, MatchScore, SignalKind, SignalTrace
+from vibrational_finder.core.task_runtime import map_calculations
 from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
 from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.models import CompoundCandidate, ReferenceBandSet, ReferenceSpectrum, SpectralBand, VibrationalMatchResult
 from vibrational_finder.raman_gain import (
-    GainBandMatcher, GainMatch, GainWindow, RamanPeakPriority, gain_band_is_strong,
+    GainMatch, GainWindow, RamanPeakPriority, compare_gain_bands, gain_band_is_strong,
     priority_score, raman_priority_weights,
 )
 from vibrational_finder.services.staged_search import ReferenceSearchSource
-from vibrational_finder.services.search_progress import report_search_status
 
 
 @dataclass(slots=True)
@@ -33,13 +34,12 @@ class RamanIndexResult:
 @dataclass(slots=True)
 class _Hit:
     record: CandidateRecord
-    bands: ReferenceBandSet | None
+    bands: ReferenceBandSet
     match: GainMatch
     reference: ReferenceSpectrum | None = None
     for_gain: bool = False
     ranked_score: float | None = None
     dominant_weights: dict[int, float] = field(default_factory=dict)
-    laser_bonus: float = 0.0
 
     @property
     def score(self) -> float:
@@ -91,18 +91,14 @@ def rank_raman_index(
     candidate_gate: Callable[[CandidateRecord], bool] | None = None,
     for_gain: bool = False, gain_window: GainWindow | None = None, shift_step: float = 1.0,
     peak_priority: RamanPeakPriority = RamanPeakPriority.OFF,
-    instrument_profile: InstrumentProfile | None = None,
 ) -> RamanIndexResult:
     """Score all eligible local cards before capping Match or Gain results per source."""
+    require_shift(observed.x_unit)
     result = RamanIndexResult()
     if not observed_bands:
         return result
     window = gain_window if for_gain and gain_window is not None else GainWindow.from_coordinates(observed.x)
     coarse_step = shift_step if for_gain else 2.0
-    matcher = GainBandMatcher(observed_bands, window=window, max_shift=max_shift, shift_step=coarse_step,
-                              use_evidence_confidence=for_gain)
-    fine_matcher = (GainBandMatcher(observed_bands, window=window, max_shift=max_shift, shift_step=.5)
-                    if not for_gain and refine_profiles else None)
     seen: set[str] = set()
     detection = BandDetectionOptions(backend="scipy", min_prominence=0.04, min_width_cm1=2.0)
     limit = max(1, limit)
@@ -110,39 +106,43 @@ def rank_raman_index(
     dominant_weights = {} if for_gain else _dominant_band_weights(observed_bands, window)
     pool_limit = 2 * limit if weights else limit
 
+    def compare(bands: ReferenceBandSet) -> GainMatch:
+        return compare_gain_bands(observed_bands, bands.bands, window=window,
+                                  max_shift=max_shift, shift_step=coarse_step, use_evidence_confidence=for_gain)
+
     for source in sources:
         checkpoint()
-        report_search_status(f"Searching {source.name}...")
         hits: list[tuple[float, int, _Hit]] = []
         scanned = unreadable = 0
         first_error = ""
-        recipe = getattr(source, "band_recipe_version", "")
-        cache = getattr(source, "reference_cache", None) if recipe else None
-        kinds = (SignalKind.RAMAN,) if getattr(source, "require_confirmed_raman", False) else (
-            SignalKind.RAMAN, SignalKind.UNKNOWN,
-        )
         try:
             # Only adapters with an authoritative native band index opt into direct
             # cache reads. User/project cards must use their current in-memory catalog.
+            recipe = getattr(source, "band_recipe_version", "")
+            cache = getattr(source, "reference_cache", None) if recipe else None
             records = cache.search(query, sources=[source.name], limit=-1) if cache is not None else source.search(query)
-            records = [r for r in records if r.kind in kinds
+            records = [r for r in records if r.kind in (SignalKind.RAMAN, SignalKind.UNKNOWN)
                        and query.allows_formula(r.formula) and (candidate_gate is None or candidate_gate(r))]
-            for start in range(0, len(records), 400):
+            # Keep source access and the ranking heap on their owner thread. Bound
+            # the number of unindexed profiles held while a block is being scored.
+            batch_size = 400 if cache is not None else 96
+            for start in range(0, len(records), batch_size):
                 checkpoint()
-                batch = records[start:start + 400]
-                indexed = cache.load_band_positions([row.key for row in batch], recipe) if cache is not None else {}
+                batch = records[start:start + batch_size]
+                indexed = cache.load_band_sets([row.key for row in batch], recipe) if cache is not None else {}
+                pending = []
                 for record in batch:
                     checkpoint()
                     if record.key in seen:
                         continue
                     scanned += 1
-                    positions = indexed.get(record.key)
-                    bands = None
+                    bands = indexed.get(record.key)
                     reference = None
-                    if positions is None:
+                    if bands is None:
                         try:
                             reference = source.load_spectrum(record)
                             checkpoint()
+                            require_shift(reference.x_unit, "Reference")
                             bands = reference.band_set
                             if bands is None and reference.x and reference.y:
                                 bands = extract_reference_band_set(reference, detection,
@@ -153,21 +153,29 @@ def rank_raman_index(
                             unreadable += 1
                             first_error = first_error or f"{type(exc).__name__}: {exc}"
                             continue
-                        positions = [band.position for band in bands.bands] if bands is not None else []
                     seen.add(record.key)
-                    if not positions:
+                    if bands is None or not bands.bands:
                         continue
-                    match = matcher.compare_positions(positions)
+                    pending.append((scanned, record, bands, reference))
+
+                if not pending:
+                    continue
+                # The assignment solver allocates several float64 matrices per comparison.
+                cells = len(observed_bands) * max(len(row[2].bands) for row in pending)
+                # Amortize queue and machine accounting over enough matrix work.
+                block_size = max(32, ceil(160_000 / cells))
+                matches = map_calculations(compare, [row[2] for row in pending],
+                                           block_size=block_size, memory_bytes=(1 << 20) + 64 * cells)
+                for (ordinal, record, bands, reference), match in zip(pending, matches, strict=True):
+                    checkpoint()
                     if match.pairs:
                         hit = _Hit(record, bands, match, reference, for_gain=for_gain,
-                                   dominant_weights=dominant_weights,
-                                   laser_bonus=instrument_profile.rank_bonus(record) if instrument_profile else 0.)
-                        item = (hit.score + hit.laser_bonus, -scanned, hit)
+                                   dominant_weights=dominant_weights)
+                        item = (hit.score, -ordinal, hit)
                         if len(hits) < pool_limit:
                             heappush(hits, item)
                         elif item[:2] > hits[0][:2]:
                             heapreplace(hits, item)
-                report_search_status(f"{source.name}: {scanned:,} / {len(records):,} cards checked")
         except JobCancelled:
             raise
         except Exception as exc:
@@ -183,20 +191,9 @@ def rank_raman_index(
         if weights:
             for _, _, hit in ordered:
                 hit.ranked_score = priority_score(hit.score, hit.match, weights)
-            ordered.sort(key=lambda item: item[2].ranked_score + item[2].laser_bonus, reverse=True)
-        finalists = [hit for _, _, hit in ordered[:limit]]
-        indexed_bands = {}
-        if cache is not None:
-            try:
-                indexed_bands = cache.load_band_sets([hit.record.key for hit in finalists if hit.bands is None], recipe)
-            except JobCancelled:
-                raise
-            except Exception as exc:
-                result.failures.setdefault(source.name, f"{type(exc).__name__}: {exc}")
-        for hit in finalists:
+            ordered.sort(key=lambda item: item[2].ranked_score, reverse=True)
+        for _, _, hit in ordered[:limit]:
             checkpoint()
-            if hit.bands is None:
-                hit.bands = indexed_bands.get(hit.record.key)
             if hit.reference is None:
                 try:
                     hit.reference = source.load_spectrum(hit.record)
@@ -204,13 +201,17 @@ def rank_raman_index(
                     raise
                 except Exception:
                     pass  # An indexed band-only match still exists without its profile.
-            if hit.bands is None:
-                hit.bands = hit.reference.band_set if hit.reference is not None else None
-                if hit.bands is None:
-                    continue
-            checkpoint()
-            if fine_matcher is not None and _profile_supports_alignment(hit):
-                refined = fine_matcher.compare_positions([band.position for band in hit.bands.bands])
+                checkpoint()
+                if hit.reference is not None:
+                    try:
+                        require_shift(hit.reference.x_unit, "Reference")
+                    except ValueError as exc:
+                        result.unreadable += 1
+                        result.failures.setdefault(source.name, str(exc))
+                        continue
+            if not for_gain and refine_profiles and _profile_supports_alignment(hit):
+                refined = compare_gain_bands(observed_bands, hit.bands.bands, window=window,
+                                             max_shift=max_shift, shift_step=0.5)
                 if replace(hit, match=refined).score > hit.score:
                     hit.match = refined
                     if weights:
@@ -218,18 +219,14 @@ def rank_raman_index(
             result.records.append(hit.record)
             result.matches.append(_make_result(hit, observed_bands))
 
+    result.matches.sort(key=lambda row: row.score.combined, reverse=True)
     record_by_key = {row.key: row for row in result.records}
-    result.matches.sort(
-        key=lambda row: (instrument_profile.ranking_score(row.score.combined, record_by_key[row.candidate.key])
-                         if instrument_profile else row.score.combined),
-        reverse=True,
-    )
     result.records = [record_by_key[row.candidate.key] for row in result.matches]
     return result
 
 
 def _profile_supports_alignment(hit: _Hit) -> bool:
-    if hit.reference is None or hit.bands is None or len(hit.match.pairs) < 2:
+    if hit.reference is None or len(hit.match.pairs) < 2:
         return False
     x = np.asarray(hit.reference.x, dtype=float)
     y = np.asarray(hit.reference.y, dtype=float)
@@ -253,7 +250,6 @@ def _profile_supports_alignment(hit: _Hit) -> bool:
 
 
 def _make_result(hit: _Hit, observed: list[SpectralBand]) -> VibrationalMatchResult:
-    assert hit.bands is not None
     record, bands, match = hit.record, hit.bands.bands, hit.match
     reference = hit.reference
     if reference is not None and (not reference.x or not reference.y or len(reference.x) != len(reference.y)):

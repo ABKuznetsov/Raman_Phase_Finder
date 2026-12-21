@@ -1,45 +1,62 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import asdict, fields
-from typing import TYPE_CHECKING, Protocol, TypeVar, cast
-
-import numpy as np
+from math import copysign
+from typing import Protocol, TypeVar, cast
 
 from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.core.gain_types import GainMatch, GainWindow, RamanPeakPriority
 from vibrational_finder.core.models import CandidateRecord, MatchScore, SignalKind, SignalTrace
+from vibrational_finder.core.phase_fit import (
+    GAUSSIAN_ID, GAUSSIAN_VERSION, FittedBand, PhaseFitResult, PhaseSubtractionFit,
+)
+from vibrational_finder.core.release_identity import ReleaseIdentity
+from vibrational_finder.io.scientific_artifact_codec import (
+    ScientificAssetReader, ScientificAssetWriter, decode_scientific_artifacts, encode_scientific_artifacts,
+)
 from vibrational_finder.models import (
     CompoundCandidate,
     ObservedSpectrum,
+    PluginMatchRank,
     ReferenceBandSet,
     ReferenceSpectrum,
     SpectralBand,
     VibrationalMatchResult,
 )
+from vibrational_finder.plugin_api.background import BackgroundResult, BaselineEstimate, MethodRef, Scalar, SpectrumView
+from vibrational_finder.plugin_api.processing import SmoothingResult
+from vibrational_finder.plugin_host.background_history import MaterializedBackground
+from vibrational_finder.plugin_host.smoothing_history import MaterializedSmoothing
 from vibrational_finder.profile_state import SavedGain, SpectrumProfileState
 from vibrational_finder.processing_state import (
+    MATERIALIZED_BACKGROUND_OPERATION,
+    MATERIALIZED_SMOOTHING_OPERATION,
+    MAX_PROCESSING_OPERATIONS,
     ProcessingOperation,
     SpectrumProcessingState,
     mutable_processing_value,
 )
-from vibrational_finder.project_model import normalize_project_state, stable_spectrum_id
+from vibrational_finder.project_model import normalize_project_state
 from vibrational_finder.project_state import ProjectUiState, VibrationalProjectState
 from vibrational_finder.project_series import ProjectSeries
-from vibrational_finder.raman_gain import GainMatch, GainWindow, RamanPeakPriority
-
-if TYPE_CHECKING:
-    from vibrational_finder.phase_subtraction_work import PhaseFitResult
 
 
-class ProjectAssetWriter(Protocol):
+class ProjectAssetWriter(ScientificAssetWriter, Protocol):
     def store_trace(self, folder: str, key: str, trace: SignalTrace) -> str: ...
 
 
-class ProjectAssetReader(Protocol):
-    def load_trace(self, member: str, cls: type[SignalTrace]) -> SignalTrace: ...
+class ProjectAssetReader(ScientificAssetReader, Protocol):
+    def load_trace(
+        self, member: str, cls: type[SignalTrace], *, materialized_role: str | None = None,
+        materialized_kind: str = "background",
+    ) -> SignalTrace: ...
 
 
 _TraceT = TypeVar("_TraceT", bound=SignalTrace)
+_MATERIALIZED_KINDS = {MATERIALIZED_BACKGROUND_OPERATION, MATERIALIZED_SMOOTHING_OPERATION}
+_MATERIALIZED_ROLES = ("input", "baseline", "corrected")
 
 
 def _object(value: object, path: str) -> dict[str, object]:
@@ -296,6 +313,7 @@ def _encode_result(
         "unassigned_bands": [_encode_band(band) for band in result.unassigned_bands],
         "aligned_reference": _encode_reference(result.aligned_reference, assets, f"{key}-aligned"),
         **({"matched_peak_pairs": result.matched_peak_pairs} if result.matched_peak_pairs is not None else {}),
+        **({"match_rank": asdict(result.match_rank)} if result.match_rank is not None else {}),
     }
 
 
@@ -322,6 +340,16 @@ def _decode_result(
             if len(entry) != 2 or type(entry[0]) is not int or not 0 <= entry[0] < len(reference_bands):
                 raise ValueError(f"{path}.matched_peak_pairs contains an invalid reference band index.")
             pairs.append((entry[0], float(entry[1])))
+    rank = None
+    if data.get("match_rank") is not None:
+        raw_rank = _object(data["match_rank"], f"{path}.match_rank")
+        release = _object(raw_rank.get("release"), f"{path}.match_rank.release")
+        coefficients = _array(raw_rank.get("coefficients"), f"{path}.match_rank.coefficients")
+        rank = PluginMatchRank(
+            ReleaseIdentity(release.get("plugin_id"), release.get("version"), release.get("digest")),
+            raw_rank.get("score"),
+            tuple(coefficients),
+        )
     return VibrationalMatchResult(
         candidate=_decode_candidate(data["candidate"], assets, f"{path}.candidate"),
         score=_decode_score(data.get("score", {}), f"{path}.score"),
@@ -330,6 +358,7 @@ def _decode_result(
         unassigned_bands=bands("unassigned_bands"),
         aligned_reference=_decode_reference(data.get("aligned_reference"), assets, f"{path}.aligned_reference"),
         matched_peak_pairs=pairs,
+        match_rank=rank,
     )
 
 
@@ -344,13 +373,188 @@ def _encode_observed(
 
 def _decode_observed(value: object, assets: ProjectAssetReader, path: str) -> ObservedSpectrum:
     data = _object(value, path)
+    stored_id = data.get("id")
+    if not isinstance(stored_id, str) or not stored_id.strip():
+        raise ValueError(f"{path}.id is required.")
     member = str(data.get("asset", ""))
     if not member:
         raise ValueError(f"{path}.asset is required.")
     spectrum = cast(ObservedSpectrum, assets.load_trace(member, ObservedSpectrum))
-    stored_id = str(data.get("id", "")).strip()
-    spectrum.id = stored_id or stable_spectrum_id("schema1", path, member)
+    spectrum.id = stored_id.strip()
     return spectrum
+
+
+def _encode_processing_operation(
+    operation: ProcessingOperation, assets: ProjectAssetWriter, key: str,
+) -> dict[str, object]:
+    encoded = {"kind": operation.kind, "parameters": mutable_processing_value(operation.parameters)}
+    saved = operation.materialized_background
+    if saved is not None:
+        result = saved.background_result
+        view = result.input
+        estimate = result.estimate
+        materialized: dict[str, object] = {
+            "version": 1,
+            "method": asdict(saved.method),
+            "input_digest": saved.input_digest,
+            "diagnostics": {
+                "backend": estimate.backend,
+                "backend_version": estimate.backend_version,
+                "effective_parameters": dict(estimate.effective_parameters),
+                "warnings": list(estimate.warnings),
+            },
+        }
+        x = list(view.x)
+        for role, y in zip(_MATERIALIZED_ROLES, (view.y, estimate.baseline, result.corrected), strict=True):
+            trace = SignalTrace(
+                x=x, y=list(y), kind=SignalKind.RAMAN, name=f"materialized-background-{role}",
+                x_unit=view.x_unit, y_unit=view.y_unit,
+            )
+            materialized[f"{role}_asset"] = assets.store_trace("spectra/processed", f"{key}-background-{role}", trace)
+        encoded["materialized"] = materialized
+    elif (smoothing := operation.materialized_smoothing) is not None:
+        view = smoothing.input
+        materialized = {
+            "version": 1,
+            "method": asdict(smoothing.method),
+            "input_digest": smoothing.input_digest,
+            "warnings": list(smoothing.result.warnings),
+        }
+        x = list(view.x)
+        for role, y in (("input", view.y), ("output", smoothing.result.y)):
+            trace = SignalTrace(
+                x=x, y=list(y), kind=SignalKind.RAMAN, name=f"materialized-smoothing-{role}",
+                x_unit=view.x_unit, y_unit=view.y_unit,
+            )
+            materialized[f"{role}_asset"] = assets.store_trace("spectra/processed", f"{key}-smoothing-{role}", trace)
+        encoded["materialized"] = materialized
+    return encoded
+
+
+def _same_samples(left: Sequence[float], right: Sequence[float]) -> bool:
+    return len(left) == len(right) and all(
+        a == b and (a != 0 or copysign(1, a) == copysign(1, b)) for a, b in zip(left, right)
+    )
+
+
+def _validate_materialized_spectra(state: VibrationalProjectState) -> None:
+    current_by_id = {spectrum.id: spectrum for spectrum in state.raman_spectra}
+    for spectrum_id, profile in state.profile_states.items():
+        operations = profile.processing.operations
+        if not any(item.materialized is not None for item in operations):
+            continue
+        if len(operations) > MAX_PROCESSING_OPERATIONS:
+            raise ValueError(f"Materialized history is limited to {MAX_PROCESSING_OPERATIONS} operations.")
+        original = state.original_observed.get(spectrum_id)
+        if original is None:
+            raise ValueError(f"Materialized history for {spectrum_id!r} requires an embedded original spectrum.")
+        try:
+            SpectrumView(tuple(original.x), tuple(original.y), original.x_unit, original.y_unit)
+        except ValueError as exc:
+            raise ValueError(f"Materialized history for {spectrum_id!r} has an invalid original spectrum.") from exc
+        current = current_by_id.get(spectrum_id)
+        if current is None:
+            raise ValueError(f"Materialized history for {spectrum_id!r} needs a current spectrum.")
+        terminal = operations[-1].materialized_samples
+        if terminal is not None:
+            view, output = terminal
+            for trace in (current, profile.spectrum):
+                if trace is not None and (
+                    (trace.x_unit, trace.y_unit) != (view.x_unit, view.y_unit)
+                    or not _same_samples(trace.x, view.x)
+                    or not _same_samples(trace.y, output)
+                ):
+                    raise ValueError(f"The current spectrum for {spectrum_id!r} does not match the saved result.")
+
+
+def _materialized_profile_keys(raw_profiles: dict[str, object]) -> set[str]:
+    """Reject oversized checkpoint histories before loading any trace assets."""
+    keys: set[str] = set()
+    for key, raw in raw_profiles.items():
+        path = f"project.profile_states[{key!r}].processing"
+        profile = _object(raw, f"project.profile_states[{key!r}]")
+        processing = _object(profile.get("processing", {}), path)
+        operations = _array(processing.get("operations", []), f"{path}.operations")
+        if not any(isinstance(op, dict) and (
+            "materialized" in op or str(op.get("kind", "")).strip().lower() in _MATERIALIZED_KINDS
+        ) for op in operations):
+            continue
+        if len(operations) > MAX_PROCESSING_OPERATIONS:
+            raise ValueError(f"Materialized history is limited to {MAX_PROCESSING_OPERATIONS} operations.")
+        keys.add(key)
+    return keys
+
+
+def _materialized_method(value: object, path: str) -> MethodRef:
+    method = _object(value, path)
+    return MethodRef(
+        plugin_id=cast(str, method.get("plugin_id")), contribution_id=cast(str, method.get("contribution_id")),
+        version=cast(str, method.get("version")), digest=cast(str | None, method.get("digest")),
+        contract_version=cast(int, method.get("contract_version")),
+    )
+
+
+def _decode_materialized_background(
+    value: object, parameters: dict[str, object], assets: ProjectAssetReader, path: str,
+) -> MaterializedBackground:
+    data = _object(value, path)
+    if type(data.get("version")) is not int or data["version"] != 1:
+        raise ValueError(f"{path} has an unsupported materialized background version.")
+    diagnostics = _object(data.get("diagnostics"), f"{path}.diagnostics")
+    members = [data.get(f"{role}_asset") for role in _MATERIALIZED_ROLES]
+    if not all(isinstance(item, str) and item for item in members) or len(set(members)) != len(members):
+        raise ValueError(f"{path} must reference distinct input, baseline and corrected assets.")
+    source, baseline, corrected = (
+        assets.load_trace(cast(str, member), SignalTrace, materialized_role=role)
+        for role, member in zip(_MATERIALIZED_ROLES, members, strict=True)
+    )
+    view = SpectrumView(tuple(source.x), tuple(source.y), source.x_unit, source.y_unit)
+    for trace in (baseline, corrected):
+        if (trace.x_unit, trace.y_unit) != (view.x_unit, view.y_unit) or not _same_samples(trace.x, view.x):
+            raise ValueError(f"{path} trace grid and units must match the input.")
+    estimate = BaselineEstimate(
+        baseline=tuple(baseline.y),
+        backend=cast(str, diagnostics.get("backend")),
+        backend_version=cast(str | None, diagnostics.get("backend_version")),
+        effective_parameters=cast(dict[str, Scalar], _object(
+            diagnostics.get("effective_parameters", {}), f"{path}.diagnostics.effective_parameters",
+        )),
+        warnings=tuple(cast(list[str], _array(diagnostics.get("warnings", []), f"{path}.diagnostics.warnings"))),
+    )
+    # Validate that the three stored assets agree; never run the solver or replay the recipe here.
+    result = BackgroundResult(view, estimate)
+    if not _same_samples(corrected.y, result.corrected):
+        raise ValueError(f"{path} corrected asset does not match the stored input and baseline.")
+    return MaterializedBackground(
+        method=_materialized_method(data.get("method"), f"{path}.method"),
+        input_digest=cast(str, data.get("input_digest")),
+        parameters=cast(dict[str, Scalar | None], parameters),
+        background_result=result,
+    )
+
+
+def _decode_materialized_smoothing(
+    value: object, parameters: dict[str, object], assets: ProjectAssetReader, path: str,
+) -> MaterializedSmoothing:
+    data = _object(value, path)
+    if type(data.get("version")) is not int or data["version"] != 1:
+        raise ValueError(f"{path} has an unsupported materialized smoothing version.")
+    members = [data.get("input_asset"), data.get("output_asset")]
+    if not all(isinstance(item, str) and item for item in members) or members[0] == members[1]:
+        raise ValueError(f"{path} must reference distinct input and output assets.")
+    source, output = (
+        assets.load_trace(cast(str, member), SignalTrace, materialized_role=role, materialized_kind="smoothing")
+        for role, member in zip(("input", "output"), members, strict=True)
+    )
+    view = SpectrumView(tuple(source.x), tuple(source.y), source.x_unit, source.y_unit)
+    if (output.x_unit, output.y_unit) != (view.x_unit, view.y_unit) or not _same_samples(output.x, view.x):
+        raise ValueError(f"{path} trace grid and units must match the input.")
+    warnings = tuple(cast(list[str], _array(data.get("warnings", []), f"{path}.warnings")))
+    return MaterializedSmoothing(
+        method=_materialized_method(data.get("method"), f"{path}.method"),
+        input_digest=cast(str, data.get("input_digest")),
+        parameters=cast(dict[str, Scalar], parameters), input=view, result=SmoothingResult(tuple(output.y), warnings),
+    )
 
 
 def _encode_profile_state(
@@ -399,8 +603,8 @@ def _encode_profile_state(
         "processing": {
             "revision": state.processing.revision,
             "operations": [
-                {"kind": operation.kind, "parameters": mutable_processing_value(operation.parameters)}
-                for operation in state.processing.operations
+                _encode_processing_operation(operation, assets, f"{profile_key}-operation-{index}")
+                for index, operation in enumerate(state.processing.operations)
             ],
         },
     }
@@ -456,15 +660,28 @@ def _decode_profile_state(
     raw_operations = _array(processing_data.get("operations", []), f"{path}.processing.operations")
     operations: list[ProcessingOperation] = []
     for index, item in enumerate(raw_operations):
-        operation_data = _object(item, f"{path}.processing.operations[{index}]")
+        operation_path = f"{path}.processing.operations[{index}]"
+        operation_data = _object(item, operation_path)
         parameters = _object(
             operation_data.get("parameters", {}),
-            f"{path}.processing.operations[{index}].parameters",
+            f"{operation_path}.parameters",
         )
-        kind = str(operation_data.get("kind", "")).strip()
+        kind = str(operation_data.get("kind", "")).strip().lower()
         if not kind:
-            raise ValueError(f"{path}.processing.operations[{index}].kind is required.")
-        operations.append(ProcessingOperation(kind, deepcopy(parameters)))
+            raise ValueError(f"{operation_path}.kind is required.")
+        has_checkpoint = "materialized" in operation_data
+        if has_checkpoint != (kind in _MATERIALIZED_KINDS):
+            raise ValueError(f"{operation_path} has inconsistent materialized processing data.")
+        background = smoothing = None
+        if kind == MATERIALIZED_BACKGROUND_OPERATION:
+            background = _decode_materialized_background(
+                operation_data["materialized"], parameters, assets, f"{operation_path}.materialized",
+            )
+        elif kind == MATERIALIZED_SMOOTHING_OPERATION:
+            smoothing = _decode_materialized_smoothing(
+                operation_data["materialized"], parameters, assets, f"{operation_path}.materialized",
+            )
+        operations.append(ProcessingOperation(kind, deepcopy(parameters), background, smoothing))
     try:
         processing = SpectrumProcessingState(
             operations=operations,
@@ -495,21 +712,19 @@ def _encode_phase_fit(result: PhaseFitResult, assets: ProjectAssetWriter, key: s
         "references": {name: [_encode_band(band) for band in bands] for name, bands in result.references.items()},
     }
     if fit is not None:
-        data["model_version"] = fit.model_version
-        x = fit.x.tolist()
+        x = list(fit.x)
         for name in ("measured", "corrected", "background"):
-            trace = SignalTrace(x=x, y=getattr(fit, name).tolist(), kind=SignalKind.RAMAN)
+            trace = SignalTrace(x=x, y=list(getattr(fit, name)), kind=SignalKind.RAMAN)
             data[name] = assets.store_trace("spectra/processed", f"{key}-phase-{name}", trace)
         data["bands"] = [asdict(band) for band in fit.bands]
+        data["peak_shape_id"] = fit.peak_shape_id
+        data["peak_shape_version"] = fit.peak_shape_version
     return data
 
 
 def _decode_phase_fit(value: object, assets: ProjectAssetReader, path: str) -> PhaseFitResult | None:
     if value is None:
         return None
-    from vibrational_finder.phase_subtraction_work import PhaseFitResult
-    from vibrational_finder.services.phase_deconvolution import FittedBand, PhaseSubtractionFit
-
     data = _object(value, path)
     references = {
         key: tuple(_decode_band(band, f"{path}.references[{key!r}]") for band in _array(bands, path))
@@ -536,12 +751,10 @@ def _decode_phase_fit(value: object, assets: ProjectAssetReader, path: str) -> P
             bands.append(FittedBand(**{**band_data, "curve_x": curve_x, "curve_y": curve_y}))
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"{path} contains invalid fitted bands.") from exc
-    measured, corrected, background = (np.asarray(trace.y, dtype=float) for trace in traces)
-    model_version = data.get("model_version", 1)
-    if type(model_version) is not int:
-        raise ValueError(f"{path}.model_version must be an integer.")
+    measured, corrected, background = (tuple(trace.y) for trace in traces)
     return PhaseFitResult(references, PhaseSubtractionFit(
-        np.asarray(x, dtype=float), measured, corrected, tuple(bands), background, model_version=model_version,
+        tuple(x), measured, corrected, tuple(bands), background,
+        str(data.get("peak_shape_id", GAUSSIAN_ID)), str(data.get("peak_shape_version", GAUSSIAN_VERSION)),
     ))
 
 
@@ -658,6 +871,8 @@ def encode_project_state(
     state: VibrationalProjectState,
     assets: ProjectAssetWriter,
 ) -> dict[str, object]:
+    _validate_materialized_spectra(state)
+    artifacts = encode_scientific_artifacts(state.artifacts, assets)
     return {
         "project_id": state.project_id,
         "project_name": state.project_name,
@@ -699,6 +914,7 @@ def encode_project_state(
         "visible_working_reference_keys": sorted(state.visible_working_reference_keys),
         "ui": _encode_ui_state(state.ui),
         "extensions": deepcopy(state.extensions),
+        **({"artifacts": artifacts} if artifacts else {}),
     }
 
 
@@ -707,6 +923,7 @@ def decode_project_state(
     assets: ProjectAssetReader,
 ) -> VibrationalProjectState:
     data = _object(value, "project")
+    artifacts = decode_scientific_artifacts(data.get("artifacts", []), assets)
     raw_spectra = _array(data.get("spectra"), "project.spectra")
     raw_originals = _array(data.get("original_observed", []), "project.original_observed")
     raw_records = _array(data.get("reference_records", []), "project.reference_records")
@@ -715,6 +932,7 @@ def decode_project_state(
     raw_metadata = _object(data.get("sample_metadata", {}), "project.sample_metadata")
     raw_bands = _object(data.get("sample_bands", {}), "project.sample_bands")
     raw_profiles = _object(data.get("profile_states", {}), "project.profile_states")
+    materialized_keys = _materialized_profile_keys(raw_profiles)
     raw_colors = _object(data.get("candidate_colors", {}), "project.candidate_colors")
     raw_series = _array(data.get("series", []), "project.series")
     raw_order = _array(data.get("spectrum_order_ids", []), "project.spectrum_order_ids")
@@ -728,6 +946,11 @@ def decode_project_state(
         source_key = str(record.get("source_key", ""))
         if not source_key:
             raise ValueError(f"project.original_observed[{index}].source_key is required.")
+        if source_key in materialized_keys:
+            original_record = _object(record.get("spectrum"), f"project.original_observed[{index}].spectrum")
+            member = original_record.get("asset")
+            if not isinstance(member, str) or not member.startswith("spectra/observed/"):
+                raise ValueError(f"Materialized history for {source_key!r} requires an original observed asset.")
         originals[source_key] = _decode_observed(
             record.get("spectrum"),
             assets,
@@ -802,5 +1025,7 @@ def decode_project_state(
         },
         ui=_decode_ui_state(data.get("ui", {}), "project.ui"),
         extensions=cast(dict[str, object], deepcopy(extensions)),
+        artifacts=artifacts,
     )
+    _validate_materialized_spectra(state)
     return normalize_project_state(state)
