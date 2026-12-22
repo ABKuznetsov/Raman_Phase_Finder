@@ -9,7 +9,7 @@
 ## Download
 
 - [macOS 1.0.4 for Apple Silicon (unsigned PKG)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_macOS_1.0.4.pkg)
-- [Windows installer (1.0.2): Raman_Phase_Finder_Setup_1.0.2.exe](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.2/Raman_Phase_Finder_Setup_1.0.2.exe)
+- [Windows 1.0.4 for x64 (EXE)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_Setup_1.0.4.exe)
 - Linux: [run from source](#run-from-source) with Python 3.11 or 3.12.
 
 See [all releases and release notes](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases).
@@ -83,11 +83,13 @@ Third-party databases are loaded separately from the application code. WURM is d
 
 ### Windows
 
-Run the Windows 10/11 (64-bit) installer with administrator approval. It installs the program into `%ProgramFiles%\Raman Phase Finder`, creates Start menu shortcuts, and offers an optional desktop shortcut. The first setup may need internet access for Python and packages.
+[Download the Windows x64 installer for 1.0.4](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_Setup_1.0.4.exe). Run it on Windows 10 version 1809 or later or Windows 11 and approve the administrator prompt. Setup installs Raman in `%ProgramFiles%\Raman Phase Finder` and creates a Start menu shortcut.
 
-The program reuses the per-user Python environment at `%LocalAppData%\Sci\env`. Downloaded databases, user cards and settings are stored under `%LocalAppData%\Sci\apps\Raman Phase Finder`, outside the installation folder.
+- **Upgrading from 1.0.1 or 1.0.2** — Save your project, then choose **Help → Check for updates → Download and install**. Raman verifies the installer’s size and SHA-256 before launching it. After setup, open Raman Phase Finder from the Start menu.
+- **Upgrading from 1.0.0** — Close Raman and run the [1.0.4 installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_Setup_1.0.4.exe) manually.
+- **Compatibility** — If your workflow requires OpenSpecy, Oulu CRD, WURM or measured phase subtraction, keep [version 1.0.2](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.0.2).
 
-The app checks for updates after opening. You can also check from **Help → Check for updates**. Starting with 1.0.1, **Download and install** downloads the Windows installer with progress, verifies its SHA-256 checksum, and launches it. When upgrading from 1.0.0, download and run the Windows installer above manually.
+Setup includes Python, Tk, Scientific Core, the Qt interface plugin and the Russian translation. For offline use, select Tk and clear optional downloads. Raman reuses compatible Sci environments and stores user settings and data under `%LocalAppData%\Sci\apps\Raman Phase Finder`. Qt may need to download missing libraries.
 
 ### macOS
 
@@ -95,7 +97,7 @@ The app checks for updates after opening. You can also check from **Help → Che
 
 **Earlier versions**
 
-Open the 1.0.0 package and follow the installer, then launch **Raman Phase Finder** from Applications. The launcher creates or reuses a per-user Sci environment on first run. The 1.0.2 installer is for Windows.
+Open the 1.0.0 package and follow the installer, then launch **Raman Phase Finder** from Applications. The launcher creates or reuses a per-user Sci environment on first run.
 
 ### Run from source
 

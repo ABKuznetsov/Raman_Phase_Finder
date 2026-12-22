@@ -13,11 +13,21 @@
       "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_macOS_1.0.4.pkg",
       "sha256": "b2f596408838ffac93cc738939d6b44a1fda974857004cb4dbf3fd173211cb12",
       "size_bytes": 28756929
+    },
+    {
+      "name": "Raman_Phase_Finder_Setup_1.0.4.exe",
+      "type": "installer",
+      "platform": "windows",
+      "arch": "x86_64",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_Setup_1.0.4.exe",
+      "sha256": "9d5baa6198f621b09ec4b4c853f442d8653625b7e05cf8b9d8fd1ea18d3e05db",
+      "size_bytes": 28789890
     }
   ],
   "summary": [
-    "Apple Silicon installer with Python and Tcl/Tk for offline use.",
+    "Windows x64 and Apple Silicon installers include Python and Tcl/Tk for offline use.",
     "Separate shell, Scientific Core and plugin updates.",
-    "Plugin SDK, instrument profiles and excitation wavelength at import."
+    "Plugin SDK, instrument profiles and excitation wavelength at import.",
+    "Keep 1.0.2 if you need OpenSpecy, Oulu CRD, WURM or measured phase subtraction."
   ]
 }
