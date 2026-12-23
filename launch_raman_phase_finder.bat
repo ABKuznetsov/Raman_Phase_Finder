@@ -2,7 +2,7 @@
 setlocal EnableExtensions DisableDelayedExpansion
 set "APP_ROOT=%~dp0"
 for %%I in ("%APP_ROOT%") do set "APP_ROOT=%%~fI"
-set "PREVIEW_SCRIPT=%APP_ROOT%\toolkit\launch_ir_raman_phase_finder_preview.ps1"
+set "PREVIEW_SCRIPT=%APP_ROOT%\toolkit\launch_raman_phase_finder_preview.ps1"
 
 if not exist "%PREVIEW_SCRIPT%" (
     echo Startup preview script was not found:
