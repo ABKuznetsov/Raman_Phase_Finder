@@ -1,9 +1,11 @@
 """One inspectable description of the standard desktop workspace."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from .map_screen import MAP_SCREEN, MapScreenSpec, adapt_maps
 from .menus import MENUS, MenuDescriptor
 from .panels import ACCEPTED, CANDIDATES, CENTER_SPLIT, MAIN_SPLIT, RIGHT_TABS, SplitSpec, TabSpec, TableSpec
+from .plot_appearance import PLOT_APPEARANCE, PlotAppearanceSpec
 from .plot_controls import PHASE_DISPLAY, PLOT_CONTROLS, PhaseDisplaySpec, PlotControlSpec
 from .processing import (
     PROCESSING_HISTORY_BUTTONS, PROCESSING_SECTIONS, PROCESSING_UNAVAILABLE_HINT,
@@ -28,6 +30,12 @@ class DesktopInterfaceSpec:
     project_order_label: str
     project_order_buttons: tuple[PanelButtonSpec, ...]
     phase_display: PhaseDisplaySpec = PHASE_DISPLAY
+    maps: MapScreenSpec = MAP_SCREEN
+    plot_appearance: PlotAppearanceSpec = PLOT_APPEARANCE
+
+    def for_frontend(self, capabilities):
+        maps = adapt_maps(self.maps, capabilities)
+        return self if maps is self.maps else replace(self, maps=maps)
 
 
 STANDARD_INTERFACE = DesktopInterfaceSpec(

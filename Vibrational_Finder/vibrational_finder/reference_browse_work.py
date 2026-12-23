@@ -5,26 +5,27 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from vibrational_finder.cancellation import JobCancelled, checkpoint
-from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord
 from vibrational_finder.core.task_runtime import run_core_task
-from vibrational_finder.reference_card_work import ReferenceCardSource
-from vibrational_finder.services.spectroscopy_source_catalog import CatalogSourceHandle
+from vibrational_finder.plugin_api.data import (
+    ReferenceCandidate, ReferenceFetchRequest, ReferenceFetchResult, ReferenceSearchRequest, ReferenceSearchResult,
+)
+from vibrational_finder.services.local_reference_catalog import LocalReferenceCatalog
 
 
 @dataclass(frozen=True, slots=True)
 class ReferenceBrowseRequest:
-    sources: tuple[CatalogSourceHandle, ...]
-    query: SourceQuery
+    catalog: LocalReferenceCatalog
+    source_id: str
+    query: ReferenceSearchRequest
 
 
 @dataclass(frozen=True, slots=True)
 class ReferenceBrowseOutcome:
     request: ReferenceBrowseRequest
+    search: ReferenceSearchResult
     records: list[CandidateRecord]
-    source_by_key: dict[str, ReferenceCardSource]
-    unavailable: tuple[str, ...]
+    candidates: dict[str, ReferenceCandidate]
 
 
 class ReferenceBrowseController:
@@ -32,23 +33,34 @@ class ReferenceBrowseController:
         self.apply_if_current = apply
 
     def run(self, request: ReferenceBrowseRequest) -> ReferenceBrowseOutcome:
-        return run_core_task(lambda: self._run(request))
+        def browse():
+            search = request.catalog.search(request.source_id, request.query)
+            records = []
+            candidates = {}
+            for candidate in search.candidates:
+                record = request.catalog.native_record(candidate.key)
+                records.append(record)
+                candidates[record.key] = candidate
+            return ReferenceBrowseOutcome(request, search, records, candidates)
 
-    def _run(self, request: ReferenceBrowseRequest) -> ReferenceBrowseOutcome:
-        records = []
-        source_by_key = {}
-        failures = []
-        for handle in request.sources:
-            checkpoint()
-            try:
-                source = handle.open()
-                for record in source.search(request.query):
-                    checkpoint()
-                    if record.key not in source_by_key and request.query.allows_formula(record.formula):
-                        source_by_key[record.key] = source
-                        records.append(record)
-            except JobCancelled:
-                raise
-            except Exception:
-                failures.append(handle.name)
-        return ReferenceBrowseOutcome(request, records, source_by_key, tuple(sorted(failures)))
+        return run_core_task(browse)
+
+
+@dataclass(frozen=True, slots=True)
+class ReferencePreviewRequest:
+    catalog: LocalReferenceCatalog
+    fetch: ReferenceFetchRequest
+
+
+@dataclass(frozen=True, slots=True)
+class ReferencePreviewOutcome:
+    request: ReferencePreviewRequest
+    result: ReferenceFetchResult
+
+
+class ReferencePreviewController:
+    def __init__(self, apply: Callable[[ReferencePreviewOutcome], bool]) -> None:
+        self.apply_if_current = apply
+
+    def run(self, request: ReferencePreviewRequest) -> ReferencePreviewOutcome:
+        return run_core_task(lambda: ReferencePreviewOutcome(request, request.catalog.fetch(request.fetch)))

@@ -148,7 +148,12 @@ class ProjectTree(QTreeWidget):
         return None
 
     def select_object(self, object_type: str, object_id: str) -> None:
-        item = self._series_items.get(object_id) if object_type == "series" else self._spectrum_items.get(object_id)
+        if object_type == "project":
+            item = self.topLevelItem(0)
+            if item is None or item.data(0, Qt.ItemDataRole.UserRole) != (object_type, object_id):
+                return
+        else:
+            item = self._series_items.get(object_id) if object_type == "series" else self._spectrum_items.get(object_id)
         if item is not None:
             self.setCurrentItem(item)
             self.scrollToItem(item)

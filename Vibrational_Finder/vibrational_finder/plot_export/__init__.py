@@ -1,4 +1,6 @@
-"""Publication-quality exports of the live vibrational plot canvas."""
+"""Shared publication options with optional Qt scene exporters."""
+
+from importlib import import_module
 
 from .metadata import (
     CANVAS_LAYER_ORDER,
@@ -9,9 +11,6 @@ from .metadata import (
     tag_canvas_item,
 )
 from .options import PlotExportFormat, PlotExportOptions, SvgTextMode
-from .paint_exporter import export_frozen_canvas, render_raster, write_vector_pdf
-from .snapshot import CanvasItemSnapshot, FrozenCanvas, UnmarkedCanvasItemError, freeze_canvas
-from .svg_exporter import LayeredSvgExporter
 
 __all__ = [
     "CANVAS_LAYER_ORDER",
@@ -32,3 +31,23 @@ __all__ = [
     "tag_canvas_item",
     "write_vector_pdf",
 ]
+
+_QT_EXPORTERS = {
+    "CanvasItemSnapshot": ".snapshot",
+    "FrozenCanvas": ".snapshot",
+    "UnmarkedCanvasItemError": ".snapshot",
+    "freeze_canvas": ".snapshot",
+    "LayeredSvgExporter": ".svg_exporter",
+    "export_frozen_canvas": ".paint_exporter",
+    "render_raster": ".paint_exporter",
+    "write_vector_pdf": ".paint_exporter",
+}
+
+
+def __getattr__(name: str):
+    module = _QT_EXPORTERS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module, __name__), name)
+    globals()[name] = value
+    return value

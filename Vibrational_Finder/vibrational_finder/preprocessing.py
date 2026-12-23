@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.models import SignalTrace
 from vibrational_finder.core.scientific_options import PreprocessingOptions
 from vibrational_finder.services.preprocessing_service import estimate_background, remove_narrow_spikes, smooth_spectrum_curve
@@ -45,23 +46,26 @@ def normalize_y(y: np.ndarray, mode: str, x: np.ndarray | None = None) -> np.nda
     return y / maximum if maximum else y
 
 
-def preprocess_spectrum(trace: SignalTrace, options: PreprocessingOptions | None = None) -> SignalTrace:
+def preprocess_spectrum(
+    trace: SignalTrace, options: PreprocessingOptions | None = None, *, generation: object = None,
+) -> SignalTrace:
     options = options or PreprocessingOptions()
     x = np.asarray(trace.x, dtype=float)
     y = np.asarray(trace.y, dtype=float)
     if options.despike:
         y = remove_narrow_spikes(y)
+    processing = ProcessingStep(generation, port="search")
     if options.baseline_method != "none":
-        y = y - estimate_background(x, y, degree=max(options.baseline_order, 10), method=options.baseline_method)
+        settings = {"degree": max(options.baseline_order, 10), "method": options.baseline_method}
+        y = processing.array("background", settings, x, y, trace,
+                             lambda: y - estimate_background(x, y, **settings))
+        processing = processing.then("corrected")
     elif options.baseline_order > 0:
         y = y - polynomial_baseline(x, y, options.baseline_order)
     if options.smoothing_window > 1:
-        y = smooth_spectrum_curve(
-            y,
-            method=options.smoothing_method,
-            window=options.smoothing_window,
-            gaussian_sigma=options.gaussian_sigma,
-        )
+        settings = dict(method=options.smoothing_method, window=options.smoothing_window,
+                        gaussian_sigma=options.gaussian_sigma)
+        y = processing.array("smooth", settings, x, y, trace, lambda: smooth_spectrum_curve(y, **settings))
     y = normalize_y(y, options.normalize, x)
     return SignalTrace(
         x=x.tolist(),

@@ -90,7 +90,10 @@ class FinderPlotControlBar(QWidget):
             button = caption(self._toggle_button(spec.label), spec.label_key)
             caption(button, spec.tooltip, "setToolTip")
             attribute, signal = toggle_bindings[spec.command]
-            button.toggled.connect(signal)
+            if spec.command == Command.CALIBRATE_AXIS:
+                button.clicked.connect(lambda _checked: self.axisCalibrationChanged.emit(True))
+            else:
+                button.toggled.connect(signal)
             setattr(self, attribute, button)
             toggle_widgets[spec.id] = button
         offset = PLOT_CONTROLS.offset

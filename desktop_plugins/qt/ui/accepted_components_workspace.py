@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Signal, Qt
+from PySide6.QtCore import QItemSelectionModel, Signal, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QLabel, QMenu, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from vibrational_finder.ui.language import caption, header_tips, headers, tr
-from vibrational_finder.interface_model.panels import ACCEPTED, SELECTED_REFERENCES_LABEL
+from vibrational_finder.apps.accepted_phases import accepted_table
+from vibrational_finder.interface_model.panels import ACCEPTED
 from vibrational_finder.models import VibrationalMatchResult
 from vibrational_finder.ui.managed_table import ManagedColumnTable, context_row_keys
 from vibrational_finder.ui.phase_color_delegate import PhaseColorDelegate
@@ -62,25 +63,34 @@ class AcceptedComponentsWorkspace(QWidget):
         *,
         scored: bool = True,
     ) -> None:
-        caption(self.title_label, self._table_spec.label_key if scored else SELECTED_REFERENCES_LABEL)
-        self._visible_keys = set(visible_keys)
-        self.table.setRowCount(len(results))
-        for row, result in enumerate(results):
-            key = result.candidate.key
+        data = accepted_table(results, visible_keys, colors, scored=scored)
+        caption(self.title_label, self._table_spec.label_key if scored else data.title)
+        self._visible_keys = {row.target.id for row in data.rows if row.visible}
+        selected = {
+            index.data(Qt.ItemDataRole.UserRole) for index in self.table.selectionModel().selectedRows()
+        }
+        self.table.clearSelection()
+        self.table.setRowCount(len(data.rows))
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        for row, entry in enumerate(data.rows):
+            key = entry.target.id
+            rgb, label, match = entry.cells
             color = QTableWidgetItem()
-            color.setBackground(QColor(colors.get(key, "#1a73e8")))
+            color.setBackground(QColor(rgb))
             color.setToolTip(tr("Double-click to change the phase color"))
-            name = QTableWidgetItem(result.candidate.name or result.candidate.entry_id)
-            suffix = "" if key in visible_keys else " (hidden on plot)"
+            name = QTableWidgetItem(label)
+            suffix = "" if entry.visible else " " + tr("(hidden on plot)")
             name.setToolTip(name.text() + suffix)
             if suffix:
                 font = name.font()
                 font.setItalic(True)
                 name.setFont(font)
-            score = QTableWidgetItem(f"{result.score.combined:.1f}" if scored else "—")
+            score = QTableWidgetItem(f"{match:.1f}" if match is not None else "—")
             for column, item in enumerate((color, name, score)):
                 item.setData(Qt.ItemDataRole.UserRole, key)
                 self.table.setItem(row, column, item)
+            if key in selected:
+                self.table.selectionModel().select(self.table.model().index(row, 0), flags)
 
     def _edit_color_cell(self, row: int, column: int) -> None:
         item = self.table.item(row, 0)

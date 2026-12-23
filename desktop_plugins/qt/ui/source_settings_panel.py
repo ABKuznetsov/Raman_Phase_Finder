@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import asdict
 from html import escape
 import json
 
@@ -31,11 +30,12 @@ from PySide6.QtWidgets import (
 )
 
 from vibrational_finder.ui import language as i18n
-from vibrational_finder.services.source_management import SpectroscopySourceManager
+from vibrational_finder.services.source_settings import SourceSettings, source_category
+from vibrational_finder.plugin_api.data import SourceConnection
 from vibrational_finder.services.editable_reference import USER_LIBRARY_NAME, user_reference_root
 from vibrational_finder.services.rest_library_source import RestConnection
 from vibrational_finder.services.spectroscopy_source_catalog import (
-    ProjectReferenceSource, SourceStatus, SpectroscopySourceCatalog,
+    SourceStatus, SpectroscopySourceCatalog,
 )
 from vibrational_finder.services.user_reference_store import UserReferenceStore
 from vibrational_finder.ui.background_task import BackgroundTaskLane
@@ -45,13 +45,6 @@ from vibrational_finder.ui.user_reference_library import UserReferenceLibraryDia
 
 _REMOTE_LIBRARIES_SETTING = "sources/remote_catalogs_v1"
 _REST_LIBRARIES_SETTING = "sources/rest_catalogs_v1"
-
-_SOURCE_DESCRIPTIONS = {
-    USER_LIBRARY_NAME: "Your measured and literature references, stored in one local JSON library.",
-    "RRUFF": "Measured mineral Raman reference spectra.",
-    "ROD": "Measured mineral Raman reference spectra.",
-    ProjectReferenceSource.name: "References stored in the current project.",
-}
 
 
 class SourceOverviewTable(QTableWidget):
@@ -130,15 +123,18 @@ class SourceSettingsPanel(QWidget):
     clearCacheRequested = Signal(str)
     buildIndexRequested = Signal(str)
     clearIndexRequested = Signal(str)
+    cancelOperationRequested = Signal()
 
     def __init__(
         self, catalog: SpectroscopySourceCatalog, parent: QWidget | None = None, *,
         settings: QSettings | None = None, defer_refresh: bool = False,
-        reference_lane: BackgroundTaskLane | None = None,
+        reference_lane: BackgroundTaskLane | None = None, document=None,
     ) -> None:
         super().__init__(parent)
         self.catalog = catalog
-        self.manager = SpectroscopySourceManager(catalog)
+        self.source_settings = SourceSettings(catalog)
+        self.manager = self.source_settings
+        self.document = document
         self.settings = settings
         self._populated = False
         self._operation_running = False
@@ -226,10 +222,14 @@ class SourceSettingsPanel(QWidget):
         self.operation_status.setTextFormat(Qt.TextFormat.PlainText)
         self.operation_status.setWordWrap(True)
         layout.addWidget(self.operation_status)
+        self.cancel_operation_button = i18n.caption(QPushButton(), "Cancel")
+        self.cancel_operation_button.clicked.connect(self.cancelOperationRequested)
+        self.cancel_operation_button.hide()
+        layout.addWidget(self.cancel_operation_button, alignment=Qt.AlignmentFlag.AlignRight)
 
         self.source_filter.currentIndexChanged.connect(lambda _index: self.refresh())
         self.refresh_sources_button.clicked.connect(self.refresh)
-        self._restore_remote_libraries()
+        self._restore_source_settings()
         if not defer_refresh:
             self.refresh()
 
@@ -249,17 +249,13 @@ class SourceSettingsPanel(QWidget):
     def _visible_source_names(self) -> list[str]:
         mode = self.source_filter.currentData()
 
-        def category(name: str) -> str:
-            descriptor = self.catalog.descriptor(name)
-            if descriptor.plugin_id:
-                return "plugin"
-            if descriptor.user_managed or name == ProjectReferenceSource.name:
-                return "user"
-            return "builtin"
-
-        return [name for name in self.catalog.names() if mode == "all" or mode == category(name)]
+        return [name for name in self.catalog.names() if mode == "all" or mode == source_category(self.catalog.descriptor(name))]
 
     def refresh(self) -> None:
+        try:
+            self.source_settings.sync()
+        except (OSError, ValueError, TypeError) as exc:
+            i18n.value_label(self.operation_status, str(exc), "")
         selected_name = self.selected_source_name()
         selected_packages = {
             name: card.packages.currentData() or card.preferred_package
@@ -344,7 +340,7 @@ class SourceSettingsPanel(QWidget):
         i18n.caption(toggle, "Use in search. This does not download data.", "setToolTip")
         toggle.toggled.connect(lambda checked, name=name: self._set_search_source(name, checked))
         self.source_checkboxes[name] = toggle
-        card = self._build_source_card(name, selected_package, inspect=inspect)
+        card = self._build_source_card(row, selected_package, inspect=inspect)
         card.set_busy(self._operation_running)
         self.source_action_cards[name] = card
 
@@ -386,7 +382,14 @@ class SourceSettingsPanel(QWidget):
 
     def set_catalog(self, catalog: SpectroscopySourceCatalog, *, refresh: bool = True) -> None:
         self.catalog = catalog
-        self.manager = SpectroscopySourceManager(catalog)
+        previous = self.source_settings
+        self.source_settings = SourceSettings(catalog, path=previous.path)
+        self.source_settings.connections = dict(previous.connections)
+        self.manager = self.source_settings
+        try:
+            self.source_settings.sync()
+        except (OSError, ValueError, TypeError) as exc:
+            i18n.value_label(self.operation_status, str(exc), "")
         if not refresh:
             self._populated = False
         elif self._populated:
@@ -426,63 +429,43 @@ class SourceSettingsPanel(QWidget):
         return str(item.data(Qt.ItemDataRole.UserRole) or item.text())
 
     def _build_source_card(
-        self, name: str, selected_package: str | None, *, inspect: bool = True,
+        self, status: SourceStatus, selected_package: str | None, *, inspect: bool = True,
     ) -> SourceActionCard:
+        row = self.source_settings.row(status, inspect=inspect)
+        name = row.name
         descriptor = self.catalog.descriptor(name)
-        description = descriptor.description or _SOURCE_DESCRIPTIONS.get(name) or (
-            "Remote spectroscopy library with a local cache." if descriptor.remote_url
-            else "Local reference data connected to this Finder."
-        )
-        card = SourceActionCard(name, description)
+        card = SourceActionCard(name, row.description)
         card.preferred_package = selected_package
         if name == USER_LIBRARY_NAME:
             card.add_action("add_reference", "Add reference…", self.add_reference)
             card.add_action("manage", "Manage…", self.manage_user_library)
             return card
-
-        capabilities = None
-        if inspect:
-            try:
-                capabilities = self.manager.capabilities(name)
-            except Exception:
-                # The source error is reported in its overview row.
-                pass
-        if capabilities is not None:
-            for package in capabilities.packages:
-                suffix = " (cached)" if package.cached else ""
-                card.packages.addItem(f"{package.label}{suffix}", package.key)
-            if capabilities.packages:
-                card.packages.setCurrentIndex(max(0, card.packages.findData(selected_package)))
-                card.packages.show()
-            if capabilities.can_update:
-                label = "Update…" if any(package.cached for package in capabilities.packages) else "Download…"
-                card.add_action("update", label, lambda: self.updateRequested.emit(
-                    name, str(card.packages.currentData() or ""),
-                ))
-            if capabilities.can_build_index:
-                available = not descriptor.remote_url or any(package.cached for package in capabilities.packages)
-                card.add_action("build_index", "Build index", lambda: self.buildIndexRequested.emit(name),
-                                available=available)
-                if not available:
-                    card.actions["build_index"].setToolTip("Download this catalog first.")
-            if capabilities.can_clear:
-                card.add_action("clear", "Clear cache…", lambda: self._request_clear_cache(name))
-            if capabilities.can_clear_index:
-                card.add_action("clear_index", "Clear index…", lambda: self._request_clear_index(name))
-        if descriptor.website:
-            card.add_action("website", "Source page", lambda: QDesktopServices.openUrl(QUrl(descriptor.website)))
-        if descriptor.rest_connection is not None:
-            card.add_action("edit", "Edit API…", lambda: self._configure_rest_library(descriptor.rest_connection))
-        if descriptor.remote_url:
-            card.add_action("disconnect", "Disconnect…", lambda: self._disconnect_url_library(name))
-        if not inspect or not card.actions:
-            hint = QLabel("Use Refresh to check database status and actions." if not inspect else
-                          "No local management actions.")
+        for package in row.packages:
+            suffix = i18n.tr(" (cached)") if package.cached else ""
+            card.packages.addItem(package.label + suffix, package.key)
+        if row.packages:
+            card.packages.setCurrentIndex(max(0, card.packages.findData(selected_package)))
+            card.packages.show()
+        callbacks = {
+            "update": lambda: self.updateRequested.emit(name, str(card.packages.currentData() or "")),
+            "build_index": lambda: self.buildIndexRequested.emit(name),
+            "clear": lambda: self._request_clear_cache(name),
+            "clear_index": lambda: self._request_clear_index(name),
+            "website": lambda: QDesktopServices.openUrl(QUrl(row.website)),
+            "edit": lambda: self._configure_rest_library(descriptor.rest_connection, name),
+            "disconnect": lambda: self._disconnect_library(name),
+        }
+        for operation in row.operations:
+            card.add_action(operation.id, operation.label, callbacks[operation.id], available=operation.available)
+        if not card.actions:
+            hint = i18n.label("Use Refresh to check database status and actions." if not inspect else
+                              "No local management actions.")
             hint.setWordWrap(True)
-            card.grid.addWidget(hint, 3 + (len(card.actions) + 1) // 2, 0, 1, 2)
+            card.grid.addWidget(hint, 3, 0, 1, 2)
         return card
 
     def _apply_operation_state(self) -> None:
+        self.cancel_operation_button.setVisible(self._operation_running)
         for button in (
             self.refresh_sources_button, self.source_filter, self.add_url_button, self.add_rest_button,
             self.add_user_library_button, self.add_folder_library_button,
@@ -490,6 +473,8 @@ class SourceSettingsPanel(QWidget):
             button.setEnabled(not self._operation_running)
         for card in self.source_action_cards.values():
             card.set_busy(self._operation_running)
+        for toggle in self.source_checkboxes.values():
+            toggle.setEnabled(not self._operation_running)
 
     def _confirm(self, title: str, message: str) -> bool:
         return QMessageBox.question(
@@ -535,22 +520,18 @@ class SourceSettingsPanel(QWidget):
         self._apply_operation_state()
 
     def _set_search_source(self, name: str, enabled: bool) -> None:
-        self.catalog.set_enabled(name, enabled)
+        self.source_settings.set_enabled(name, enabled, document=self.document)
         self.sourcesChanged.emit()
 
     def _choose_user_library(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(self, i18n.tr("Add spectroscopy library"), "", "CSV libraries (*.csv);;All files (*)")
         if path:
-            self.catalog.add_user_library(path)
-            self.refresh()
-            self.sourcesChanged.emit()
+            self._connect(SourceConnection("csv", path))
 
     def _choose_folder_library(self) -> None:
         path = QFileDialog.getExistingDirectory(self, i18n.tr("Add spectroscopy folder"))
         if path:
-            self.catalog.add_folder_library(path)
-            self.refresh()
-            self.sourcesChanged.emit()
+            self._connect(SourceConnection("folder", path))
 
     def _saved_connections(self, key: str) -> list:
         if self.settings is None:
@@ -561,60 +542,50 @@ class SourceSettingsPanel(QWidget):
             return []
         return values if isinstance(values, list) else []
 
-    def _restore_remote_libraries(self) -> None:
-        for url in self._saved_connections(_REMOTE_LIBRARIES_SETTING):
-            if isinstance(url, str):
-                try:
-                    self.catalog.add_remote_library(url)
-                except ValueError:
-                    continue
-        for config in self._saved_connections(_REST_LIBRARIES_SETTING):
-            if isinstance(config, dict):
-                try:
-                    self.catalog.add_rest_library(RestConnection(**config))
-                except (TypeError, ValueError):
-                    continue
+    def _restore_source_settings(self) -> None:
+        try:
+            urls = self._saved_connections(_REMOTE_LIBRARIES_SETTING)
+            rest = self._saved_connections(_REST_LIBRARIES_SETTING)
+            if urls or rest:
+                self.source_settings.migrate_legacy(urls, rest)
+            self.source_settings.sync()
+        except (OSError, ValueError, TypeError) as exc:
+            i18n.value_label(self.operation_status, str(exc), "")
 
-    def _save_remote_libraries(self) -> None:
-        if self.settings is not None:
-            self.settings.setValue(_REMOTE_LIBRARIES_SETTING, json.dumps(self.catalog.remote_library_urls()))
-            self.settings.setValue(
-                _REST_LIBRARIES_SETTING, json.dumps([asdict(config) for config in self.catalog.rest_connections()]),
-            )
+    def _connect(self, connection, *, replace_name=None):
+        try:
+            name = self.source_settings.connect(connection, replace_name=replace_name)
+        except (OSError, ValueError, TypeError) as exc:
+            i18n.value_label(self.operation_status, str(exc), "")
+            return
+        message = ("Catalog connected. Download it, build the index, then tick to use it in search."
+                   if connection.kind in ("json", "rest") else "Library connected.")
+        self._show_connected_library(name, message)
 
     def _choose_url_library(self) -> None:
         url, accepted = QInputDialog.getText(
             self, "Add spectroscopy catalog", "Direct HTTPS URL of a Raman JSON catalog:",
         )
-        if not accepted:
-            return
-        try:
-            name = self.catalog.add_remote_library(url)
-        except ValueError as exc:
-            i18n.value_label(self.operation_status, str(exc), "")
-            return
-        self._show_connected_library(
-            name, "Catalog connected. Download it, build the index, then tick to use it in search.",
-        )
+        if accepted:
+            self._connect(SourceConnection("json", url))
 
     def _choose_rest_library(self) -> None:
         self._configure_rest_library()
 
-    def _configure_rest_library(self, config: RestConnection | None = None) -> None:
+    def _configure_rest_library(self, config: RestConnection | None = None, name: str | None = None) -> None:
         dialog = RestConnectionDialog(self, config)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         connection = dialog.connection
         dialog.deleteLater()
         if not accepted or connection is None:
             return
-        name = self.catalog.add_rest_library(connection)
-        self._show_connected_library(
-            name,
-            "REST mapping saved. Download / update to fetch it, then build the local index.",
-        )
+        from dataclasses import asdict
+
+        fields = asdict(connection)
+        fields.pop("url")
+        self._connect(SourceConnection("rest", connection.url, tuple(fields.items())), replace_name=name)
 
     def _show_connected_library(self, name: str, message: str) -> None:
-        self._save_remote_libraries()
         group = self.source_filter.findData("user")
         if self.source_filter.currentIndex() != group:
             self.source_filter.setCurrentIndex(group)
@@ -627,13 +598,15 @@ class SourceSettingsPanel(QWidget):
         i18n.value_label(self.operation_status, message, "")
         self.sourcesChanged.emit()
 
-    def _disconnect_url_library(self, name: str) -> None:
-        if self.catalog.descriptor(name).remote_url and self._confirm(
-            "Disconnect library", "Remove this source from Finder? Downloaded cache files will be kept.",
-        ):
-            self.catalog.remove_remote_library(name)
-            self._save_remote_libraries()
+    def _disconnect_library(self, name: str) -> None:
+        if self._confirm(i18n.tr("Disconnect library"),
+                         i18n.tr("Remove this source from Finder? Downloaded cache files will be kept.")):
+            try:
+                self.source_settings.disconnect(name)
+            except (OSError, ValueError) as exc:
+                i18n.value_label(self.operation_status, str(exc), "")
+                return
             self.refresh()
-            i18n.value_label(self.operation_status, "Library disconnected. Downloaded files were kept.", "")
+            i18n.value_label(self.operation_status, "", "Library disconnected. Downloaded files were kept.")
             self.sourcesChanged.emit()
 

@@ -80,8 +80,8 @@ class AcceptedComponentsController:
     def selected(self, spectrum_id: str | None) -> tuple[list[VibrationalMatchResult], set[str]]:
         if spectrum_id is None:
             return self.project.working_references, self.project.visible_working_reference_keys
-        profile = self.profile(spectrum_id)
-        return profile.selected_results, profile.visible_selected_candidate_keys
+        profile = self.project.profile_states.get(spectrum_id)
+        return (profile.selected_results, profile.visible_selected_candidate_keys) if profile else ([], set())
 
     def set_visible(self, spectrum_id: str | None, key: str, visible: bool) -> bool:
         results, visible_keys = self.selected(spectrum_id)

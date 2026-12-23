@@ -7,7 +7,7 @@ from dataclasses import asdict
 import json
 from math import isfinite, nan
 
-from vibrational_finder.core.phase_fit import FittedBand, PhaseSubtractionFit
+from vibrational_finder.core.phase_fit import FittedBand, GAUSSIAN_ID, GAUSSIAN_VERSION, PhaseSubtractionFit
 
 
 PHASE_SUBTRACTION_METADATA = "phase_subtraction"
@@ -54,6 +54,13 @@ def _background_axis(value: object) -> tuple[float, ...] | None:
 
 
 def unpack_subtraction(value: str) -> tuple[dict[str, tuple[str, str]], tuple[FittedBand, ...], BackgroundTrace | None]:
+    phases, bands, background, _ = subtraction_details(value)
+    return phases, bands, background
+
+
+def subtraction_details(value: str):
+    """Read the recorded model alongside its curves without resolving a plugin."""
+    shape = (GAUSSIAN_ID, GAUSSIAN_VERSION)
     try:
         data = json.loads(value)
         phases = {key: (str(name), str(color)) for key, (name, color) in data["phases"].items()}
@@ -64,6 +71,8 @@ def unpack_subtraction(value: str) -> tuple[dict[str, tuple[str, str]], tuple[Fi
                     and all(map(isfinite, x)) and all(map(isfinite, y))
                     and all(right > left for left, right in zip(x, x[1:]))):
                 background = (x, y)
-        return phases, tuple(FittedBand(**band) for band in data["bands"]), background
+        if all(isinstance(data.get(key), str) and data[key] for key in ("peak_shape_id", "peak_shape_version")):
+            shape = data["peak_shape_id"], data["peak_shape_version"]
+        return phases, tuple(FittedBand(**band) for band in data["bands"]), background, shape
     except (AttributeError, KeyError, TypeError, ValueError):
-        return {}, (), None
+        return {}, (), None, shape

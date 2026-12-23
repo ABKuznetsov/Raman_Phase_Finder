@@ -11,17 +11,13 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import parse_qsl, urljoin, urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
-import certifi
-
 from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind, SignalTrace
-from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
 from vibrational_finder.models import CompoundCandidate, ReferenceSpectrum, SpectralBand
-from vibrational_finder.preprocessing import preprocess_spectrum
 from vibrational_finder.services.reference_cache import ReferenceSpectrumCache
-from vibrational_finder.services.research_raman_source import ResearchPackage
-from vibrational_finder.services.staged_search import StagedReferenceSearchService
+from vibrational_finder.services.source_packages import ResearchPackage
+from vibrational_finder.cancellation import checkpoint
 
 
 SCHEMA = "ir-raman-library/v1"
@@ -126,13 +122,20 @@ class RemoteCatalogSource:
     def download_library(self, key: str | None = None) -> Path:
         if key not in (None, "catalog"):
             raise ValueError("Unknown remote catalog package.")
-        context = ssl.create_default_context(cafile=certifi.where())
+        try:
+            import certifi
+        except ImportError:
+            context = ssl.create_default_context()
+        else:
+            context = ssl.create_default_context(cafile=certifi.where())
         remaining = MAX_DOWNLOAD_BYTES
 
         def read(url: str) -> object:
             nonlocal remaining
+            checkpoint()
             with _open_https(url, context) as response:
                 payload = response.read(remaining + 1)
+            checkpoint()
             remaining -= len(payload)
             if remaining < 0:
                 raise ValueError("Catalog and profiles exceed the 32 MiB download limit.")
@@ -191,6 +194,7 @@ class RemoteCatalogSource:
             with partial.open("w", encoding="utf-8") as handle:
                 json.dump({"title": title, "version": version, "license": license_name, "entries": normalized},
                           handle, separators=(",", ":"), allow_nan=False)
+            checkpoint()
             partial.replace(self.snapshot_path)
         finally:
             partial.unlink(missing_ok=True)
@@ -247,6 +251,8 @@ class RemoteCatalogSource:
         observed_bands: list[SpectralBand] | None = None, limit: int = 80,
     ) -> list[CompoundCandidate]:
         records = self.search_by_bands(query, observed, observed_bands=observed_bands, limit=limit)
+        from vibrational_finder.services.staged_search import StagedReferenceSearchService
+
         return StagedReferenceSearchService([self]).load_candidates(records)
 
     def load_spectrum(self, candidate: CandidateRecord) -> ReferenceSpectrum:
@@ -262,6 +268,9 @@ class RemoteCatalogSource:
                                  band_set=cache.load_band_set(candidate.key, self.band_recipe_version))
 
     def build_band_index(self) -> tuple[int, int]:
+        from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
+        from vibrational_finder.preprocessing import preprocess_spectrum
+
         if not self.snapshot_path.is_file():
             raise FileNotFoundError("Download the catalog first using Download / update.")
         mtime = self.snapshot_path.stat().st_mtime_ns
@@ -276,6 +285,7 @@ class RemoteCatalogSource:
                 db.execute("insert into catalog_revision values (?, ?, ?)", (snapshot["title"], snapshot["version"], mtime))
                 db.execute("create table catalog_profiles (key text primary key, profile text not null)")
                 for item in snapshot["entries"]:
+                    checkpoint()
                     kind = SignalKind(item["kind"])
                     record = CandidateRecord(
                         key=f"{self.name}:{item['id']}:{kind.value}", source=self.name, entry_id=item["id"],
@@ -296,6 +306,7 @@ class RemoteCatalogSource:
                         band_sets.append((record.key, bands))
             cache.upsert_records(records)
             cache.upsert_band_sets(band_sets, self.band_recipe_version)
+            checkpoint()
             cache.index_path.replace(self.index_path)
         self.refresh_index()
         return len(records), 0

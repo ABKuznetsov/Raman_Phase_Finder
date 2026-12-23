@@ -150,6 +150,13 @@ class FrozenCanvas:
             if item.visible and item.tag.exportable
         )
 
+    def write(self, options, destination) -> None:
+        from .paint_exporter import write_frozen_canvas
+
+        if not self._entered:
+            raise RuntimeError("The Qt plot must be frozen while exporting.")
+        write_frozen_canvas(self, options, destination)
+
 
 def freeze_canvas(widget) -> FrozenCanvas:
     return FrozenCanvas(widget)

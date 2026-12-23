@@ -3,14 +3,15 @@ from __future__ import annotations
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.models import SpectralBand
 from vibrational_finder.interface_model.plot_controls import PHASE_DISPLAY
-from vibrational_finder.plugins import PEAK_SHAPE, get_registry
+from vibrational_finder.interface_model.phase_editor import peak_models, phase_rows, shape_label, trace_controls
+from vibrational_finder.plugins import get_registry
 from vibrational_finder.plugins.peak_shapes import GAUSSIAN_ID, GAUSSIAN_VERSION
 
 
@@ -20,15 +21,13 @@ class PhaseDeconvolutionPanel(QWidget):
     saveRequested = Signal()
     exportRequested = Signal()
     cancelRequested = Signal()
-    layerToggled = Signal(str, str, bool)
-    backgroundToggled = Signal(bool)
-    displayChanged = Signal(str, bool)
+    displayChanged = Signal(dict)
     peakShapeChanged = Signal(str, str)
 
     def __init__(
         self, phases: dict[str, tuple[str, str, tuple[SpectralBand, ...]]],
-        layer_settings: dict, *, display_spec=PHASE_DISPLAY, background_visible: bool | None = None,
-        experiment_visible: bool | None = None, residual_visible: bool | None = None, peak_shape: tuple[str, str] = (GAUSSIAN_ID, GAUSSIAN_VERSION),
+        layer_settings: dict, *, display_spec=PHASE_DISPLAY, settings=None,
+        peak_shape: tuple[str, str] = (GAUSSIAN_ID, GAUSSIAN_VERSION),
     ) -> None:
         super().__init__()
         layout = QVBoxLayout(self)
@@ -49,30 +48,30 @@ class PhaseDeconvolutionPanel(QWidget):
         shape_row.addWidget(self.peak_shape_combo, 1)
         layout.addLayout(shape_row)
         self.DISPLAY_COLUMNS = display_spec.columns
-        overrides = {"background": background_visible, "experiment": experiment_visible, "residual": residual_visible}
-        display = QHBoxLayout()
-        for label, key, default in display_spec.traces:
-            box = i18n.caption(QCheckBox(), label)
-            setattr(self, key + "_visible", box)
-            value = overrides.get(key)
-            box.setChecked(default if value is None else value)
-            if key == "background":
-                box.toggled.connect(self.backgroundToggled)
-            else:
-                box.toggled.connect(lambda checked, field=key: self.displayChanged.emit(
-                    f"subtraction_{field}_visible", checked))
-            display.addWidget(box)
+        display = QGridLayout()
+        self.traces = display_spec.traces
+        self.trace_boxes = {}
+        for i, toggle in enumerate(trace_controls(settings or {}, self.traces)):
+            key = toggle.field
+            box = i18n.caption(QCheckBox(), toggle.label)
+            self.trace_boxes[key] = box
+            box.setChecked(toggle.checked)
+            box.toggled.connect(lambda checked, field=key: self.displayChanged.emit(
+                {"field": field, "visible": checked}))
+            display.addWidget(box, i // 2, i % 2)
         layout.addLayout(display)
         table = QTableWidget(0, len(self.DISPLAY_COLUMNS) + 1, self)
         table.setObjectName("deconvolutionPhaseTable")
         self.phase_table = table
         i18n.headers(table, ("Phase", *(label for label, _key, _default in self.DISPLAY_COLUMNS)))
-        i18n.header_tips(table, ("", "", "", "Vibration type"))
+        i18n.header_tips(table, ("", *(label for label, _, _ in self.DISPLAY_COLUMNS)))
         table.verticalHeader().hide()
         table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         header = table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        table.setColumnWidth(0, 130)
+        table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
         self.set_phases(phases, layer_settings)
         table.itemChanged.connect(self._layer_changed)
         header.geometriesChanged.connect(self._fit_table_height)
@@ -105,27 +104,14 @@ class PhaseDeconvolutionPanel(QWidget):
     def refresh_peak_shapes(self, selected: tuple[str, str] | None = None) -> None:
         combo = self.peak_shape_combo
         selected = selected or combo.currentData() or (GAUSSIAN_ID, GAUSSIAN_VERSION)
-        index = -1
-        registry = get_registry()
+        models = peak_models(selected, get_registry())
         with QSignalBlocker(combo):
             combo.clear()
-            for entry in registry.contributions(PEAK_SHAPE):
-                shape = (entry.contribution.id, entry.plugin_version)
-                if shape[0] == GAUSSIAN_ID:
-                    i18n.choice(combo, entry.contribution.label, shape)
-                else:
-                    combo.addItem(entry.contribution.label, shape)
-                if shape == selected:
-                    index = combo.count() - 1
-            if index < 0:
-                try:
-                    entry = registry.resolve(PEAK_SHAPE, selected[0], version=selected[1])
-                    label = f"{entry.contribution.label} ({selected[1]}, previous version)"
-                except KeyError:
-                    label = f"Unavailable: {selected[0]} ({selected[1]})"
-                combo.addItem(label, selected)
-                index = combo.count() - 1
-            combo.setCurrentIndex(index)
+            for model in models:
+                combo.addItem(shape_label(model), (model.id, model.version))
+                if not model.available:
+                    combo.model().item(combo.count() - 1).setEnabled(False)
+            combo.setCurrentIndex(next(i for i, m in enumerate(models) if (m.id, m.version) == selected))
 
     def set_phases(self, phases: dict[str, tuple[str, str, tuple[SpectralBand, ...]]], layer_settings: dict) -> None:
         self.phases = phases
@@ -151,7 +137,8 @@ class PhaseDeconvolutionPanel(QWidget):
     def _layer_changed(self, item: QTableWidgetItem) -> None:
         if item.column() > 0:
             field = self.DISPLAY_COLUMNS[item.column() - 1][1]
-            self.layerToggled.emit(self._phase_keys[item.row()], field, item.checkState() == Qt.CheckState.Checked)
+            self.displayChanged.emit({"phase": self._phase_keys[item.row()], "field": field,
+                                      "visible": item.checkState() == Qt.CheckState.Checked})
 
     def _fit_table_height(self, *_args) -> None:
         table = self.phase_table
@@ -164,15 +151,18 @@ class PhaseDeconvolutionPanel(QWidget):
         if table.minimumHeight() != height:
             table.setFixedHeight(height)
 
+    def sync_traces(self, settings: dict) -> None:
+        for toggle in trace_controls(settings, self.traces):
+            box = self.trace_boxes[toggle.field]
+            with QSignalBlocker(box):
+                box.setChecked(toggle.checked)
+
     def sync_layers(self, layer_settings: dict) -> None:
         with QSignalBlocker(self.phase_table):
-            for row, key in enumerate(self._phase_keys):
-                options = layer_settings.get(key, {})
-                for column, (_label, field, default) in enumerate(self.DISPLAY_COLUMNS, 1):
-                    checked = options.get("visible", True) and options.get(field, default)
+            for row, phase in enumerate(phase_rows(self.phases, layer_settings, self.DISPLAY_COLUMNS)):
+                for column, control in enumerate(phase.controls, 1):
                     self.phase_table.item(row, column).setCheckState(
-                        Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked,
-                    )
+                        Qt.CheckState.Checked if control.checked else Qt.CheckState.Unchecked)
 
     def update_fit(self, status: str, *, can_save: bool = False, can_export: bool = False) -> None:
         i18n.caption(self.status, status)

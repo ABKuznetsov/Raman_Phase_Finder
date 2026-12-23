@@ -38,23 +38,43 @@ def app_log_dir(sci: Path) -> Path:
     configured = os.environ.get("IR_RAMAN_LOG_DIR")
     if configured:
         return Path(configured)
-    return (raman_profile_root(sci) if os.name == "nt" else sci) / "logs"
+    return raman_profile_root(sci) / "logs"
 
 
-def macos_data_root() -> Path:
-    sci = sci_runtime_root()
-    raman = raman_profile_root(sci) / "data"
-    legacy = sci / "apps" / "ir_raman_analysis_toolkit" / "data"
-    # Keep both profiles intact. The standalone app's profile takes precedence.
-    return legacy if not raman.is_dir() and legacy.is_dir() else raman
+def migrate_profile(sci: Path) -> None:
+    """Adopt a legacy profile once. Never merge two independent data stores."""
+    profile = raman_profile_root(sci)
+    profile.mkdir(parents=True, exist_ok=True)
+    old = sci / "apps" / "ir_raman_analysis_toolkit" / "data"
+    if not os.environ.get("IR_RAMAN_DATA_DIR") and old.is_dir() and not old.is_symlink():
+        data = profile / "data"
+        if not data.exists():
+            try:
+                old.rename(data)
+            except OSError:
+                if not data.is_dir():
+                    raise
+    for source, target in ((sci / "updates" / "raman", profile / "updates"),
+                           (sci / "raman-components", profile / "components" / "archives")):
+        if source.is_dir() and not source.is_symlink() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                source.rename(target)
+            except OSError:
+                if not target.is_dir():
+                    raise
 
 
 def app_data_root() -> Path:
     configured = os.environ.get("IR_RAMAN_DATA_DIR")
     if configured:
         return Path(configured)
-    if os.name == "nt":
-        return raman_profile_root(sci_runtime_root()) / "data"
-    if sys.platform == "darwin":
-        return macos_data_root()
-    return sci_runtime_root() / "apps" / "ir_raman_analysis_toolkit" / "data"
+    sci = sci_runtime_root()
+    data = raman_profile_root(sci) / "data"
+    if not data.is_dir() and (sci / "apps" / "ir_raman_analysis_toolkit" / "data").is_dir():
+        migrate_profile(sci)
+    return data
+
+
+def macos_data_root() -> Path:
+    return app_data_root()

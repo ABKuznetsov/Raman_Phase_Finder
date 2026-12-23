@@ -424,7 +424,7 @@ class ReferenceEditorDialog(_ReferenceCardFileDialog):
 
     def __init__(
         self, parent: QWidget | None = None, *, default_kind: SignalKind = SignalKind.RAMAN, laser_nm: float = 0.0,
-        reference_lane: BackgroundTaskLane | None = None,
+        reference_lane: BackgroundTaskLane | None = None, profile_tools: bool = False,
     ) -> None:
         super().__init__(parent, reference_lane=reference_lane)
         i18n.caption(self, "Create reference", "setWindowTitle")
@@ -440,6 +440,7 @@ class ReferenceEditorDialog(_ReferenceCardFileDialog):
         self._profile_details: dict = {}
         self._other_profiles: list[dict] = []
         self.fields: dict[str, QLineEdit] = {}
+        self._profile_tools_only = profile_tools
         self._build_ui(default_kind, laser_nm)
 
     def _build_ui(self, default_kind: SignalKind, laser_nm: float) -> None:
@@ -555,6 +556,9 @@ class ReferenceEditorDialog(_ReferenceCardFileDialog):
         scroll.setWidget(metadata)
         scroll.setMinimumWidth(360)
         splitter.addWidget(scroll)
+        if self._profile_tools_only:
+            load_data.hide()
+            scroll.hide()
 
         work = QWidget()
         work_layout = QVBoxLayout(work)
@@ -697,7 +701,6 @@ class ReferenceEditorDialog(_ReferenceCardFileDialog):
         old_range = self.plot.viewRange() if preserve_view and self._plot_has_content else None
         self.plot.clear()
         table_bands = self._table_bands()
-        axes = [[float(band["position"]) for band in table_bands]]
         y_min = 0.0
         y_max = 1.0
         has_content = False
@@ -707,23 +710,17 @@ class ReferenceEditorDialog(_ReferenceCardFileDialog):
             y_profile = np.asarray(self.profile.y, dtype=float)
             mask = np.isfinite(x_profile) & np.isfinite(y_profile)
             if np.any(mask):
-                axes.append(x_profile[mask])
                 self.plot.plot(x_profile[mask], y_profile[mask], pen=pg.mkPen("#202124", width=1.2), name="Reference profile")
                 y_min = float(np.nanmin(y_profile[mask]))
                 y_max = float(np.nanmax(y_profile[mask]))
                 has_content = True
-        self.plot.getViewBox().set_spectrum_x_limits(axes)
         self._draw_table_band_preview(table_bands, y_min, y_max)
         has_content = has_content or bool(table_bands)
         self.plot.setLabel("bottom", "Raman shift" if table_bands else "Spectral coordinate",
                            units="cm-1" if table_bands else self.profile_x_unit.text().strip())
         self.plot.setLabel("left", "Intensity", units=self.profile_y_unit.text().strip() if plot_profile else "")
         self._plot_has_content = has_content
-        if old_range is not None:
-            self.plot.setXRange(float(old_range[0][0]), float(old_range[0][1]), padding=0.0)
-            self.plot.setYRange(float(old_range[1][0]), float(old_range[1][1]), padding=0.0)
-        elif has_content:
-            self.plot.autoRange()
+        self.plot.refresh_navigation(previous=old_range)
 
     def _remember_original_profile(self) -> None:
         if self.profile is None:

@@ -12,7 +12,8 @@ from vibrational_finder.io.xy_loader import supported_spectrum_extensions
 from vibrational_finder.plugin_api.data import IMPORTER_SLOT
 from vibrational_finder.plugin_host.data_formats import PluginDataFormat, list_data_formats
 from vibrational_finder.project_import_commands import (
-    PreparedProjectImport, ProjectImportResult, apply_project_import, import_project_spectra, prepare_project_import,
+    PreparedProjectImport, ProjectImportResult, apply_project_import, import_project_spectra, import_status,
+    prepare_project_import,
 )
 from vibrational_finder.ui.background_task import BackgroundTaskHandle
 from vibrational_finder.ui.workspace_preferences import (
@@ -228,12 +229,6 @@ class ObservedSpectrumActionsMixin:
         if imported:
             self._refresh_project_tree()
             self.set_active_spectrum(self.project.active_spectrum_key)
-        summary = tr("Imported {n} spectrum" if len(imported) == 1 else "Imported {n} spectrums").replace("{n}", str(len(imported)))
-        if self.last_import_failures:
-            summary += tr("; {n} failed").replace("{n}", str(len(self.last_import_failures)))
-            summary += f" — {self.last_import_failures[0]}"
-        elif result.warnings:
-            summary += f" — {result.warnings[0]}"
-        self.statusBar().showMessage(summary, 7000)
+        self.statusBar().showMessage(import_status(result), 7000)
         return imported
 

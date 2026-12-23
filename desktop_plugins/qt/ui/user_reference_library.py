@@ -10,14 +10,15 @@ from PySide6.QtWidgets import (
 
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.interface_model.reference_authoring import ReferenceCardDraft
 from vibrational_finder.services.reference_card_io import provenance_label, read_reference_card
+from vibrational_finder.services.local_reference_catalog import LocalReferenceCatalog
 from vibrational_finder.services.reference_formats import list_reference_file_formats
 from vibrational_finder.services.user_reference_store import UserReferenceStore
 from vibrational_finder.raman_product import is_infrared_card
 from vibrational_finder.ui.background_task import BackgroundTaskLane
-from vibrational_finder.ui.reference_editor import (
-    ReferenceEditorDialog, _ALL_FILES, _ReferenceCardFileDialog, _reference_import_option,
-)
+from vibrational_finder.ui.reference_card_editor import ReferenceCardEditorDialog
+from vibrational_finder.ui.reference_editor import ReferenceEditorDialog, _ALL_FILES, _ReferenceCardFileDialog, _reference_import_option
 
 
 class UserReferenceLibraryDialog(_ReferenceCardFileDialog):
@@ -28,6 +29,7 @@ class UserReferenceLibraryDialog(_ReferenceCardFileDialog):
     ) -> None:
         super().__init__(parent, reference_lane=reference_lane)
         self.store = store
+        self.catalog = LocalReferenceCatalog(store=store)
         self.cards: dict[str, dict] = {}
         i18n.caption(self, "Raman User Library", "setWindowTitle")
         self.resize(720, 440)
@@ -74,7 +76,7 @@ class UserReferenceLibraryDialog(_ReferenceCardFileDialog):
             editor.reference_io_busy() for editor in self.findChildren(ReferenceEditorDialog)
         )
 
-    def refresh(self, select_id: str | None = None) -> None:
+    def refresh(self, select_id: str | None = None, *, select_key=None) -> None:
         select_id = select_id or self._selected_id()
         try:
             self.cards = {key: card for key, card in self.store.cards().items() if not is_infrared_card(card)}
@@ -95,7 +97,8 @@ class UserReferenceLibraryDialog(_ReferenceCardFileDialog):
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, card_id)
                 self.table.setItem(row, column, item)
-            if card_id == select_id:
+            selected = card_id == select_id if select_key is None else self.catalog.user_key(card_id) == select_key
+            if selected:
                 self.table.selectRow(row)
         self._update_actions()
 
@@ -122,24 +125,20 @@ class UserReferenceLibraryDialog(_ReferenceCardFileDialog):
     def _open_editor(self, card_id: str | None) -> None:
         if self.reference_io_busy():
             return
-        editor = ReferenceEditorDialog(self, reference_lane=self._reference_lane)
+        original = self.cards.get(card_id) if card_id is not None else None
         try:
-            original = self.cards.get(card_id) if card_id is not None else None
-            if original is not None:
-                i18n.caption(editor, "Edit reference", "setWindowTitle")
-                editor.load_payload(original)
+            snapshot = self.catalog.open_user_edit(self.catalog.user_edit_target(card_id, original)) if original else None
+            draft = ReferenceCardDraft(snapshot)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, i18n.tr("Invalid reference"), i18n.tr(str(exc)))
+            self.refresh()
+            return
+        editor = ReferenceCardEditorDialog(self, draft, save=self.catalog.save_user_card, reference_lane=self._reference_lane)
+        try:
             if editor.exec() != QDialog.DialogCode.Accepted:
                 return
-            payload = editor.payload()
-            if original is not None:
-                # Preserve IDs and metadata not exposed by this editor.
-                other_metadata = {
-                    key: value for key, value in (original.get("metadata") or {}).items()
-                    if key not in editor.fields and key not in {"notes", "origin"}
-                }
-                payload["metadata"] = {**other_metadata, **payload["metadata"]}
-                payload = {**{key: value for key, value in original.items() if key != "profile"}, **payload}
-            self._save(payload, card_id=card_id)
+            self.refresh(select_key=editor.saved.key)
+            self.libraryChanged.emit()
         finally:
             editor.deleteLater()
 

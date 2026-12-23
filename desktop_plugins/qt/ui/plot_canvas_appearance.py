@@ -6,6 +6,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import QLineF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont
 
+from vibrational_finder.band_plot import measured_band_size
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.plot_export.metadata import CanvasLayer, canvas_item_tag, tag_canvas_item
 from vibrational_finder.plot_settings import PlotViewSettings, plot_axis_label, plot_axis_tick_spacing, plot_style_from_view_settings
@@ -59,7 +60,7 @@ class SpectrumGrid(pg.GraphicsObject):
 
 def apply_spectrum_appearance(
     plot, settings: PlotViewSettings, *, title: str, x_label: str, y_label: str, y_unit: str, all_black: bool,
-    wavelength_context: tuple[SignalKind, float] | None = None,
+    wavelength_context: tuple[SignalKind, float] | None = None, x_unit: str = "cm⁻¹",
 ) -> None:
     plot.setBackground(_color(settings.plot_background, "#ffffff"))
     plot.plotItem.layout.setContentsMargins(6, 6, 6, 6)
@@ -85,7 +86,8 @@ def apply_spectrum_appearance(
         axis.setStyle(showValues=getattr(settings, f"{name}_axis_values_visible"),
                       tickLength=-abs(settings.tick_length))
         label = plot_axis_label(
-            settings, name, x_label=x_label, y_label=y_label, y_unit=y_unit, wavelength_context=wavelength_context,
+            settings, name, x_label=x_label, y_label=y_label, y_unit=y_unit, x_unit=x_unit,
+            wavelength_context=wavelength_context,
         )
         if horizontal:
             axis.set_wavelength_context(label.wavelength_context)
@@ -137,4 +139,4 @@ def apply_spectrum_appearance(
             item.setPen(pen)
         elif tag.layer in {CanvasLayer.OBSERVED_BANDS, CanvasLayer.ASSIGNED_BANDS}:
             item.setSymbol(style.marker.symbol)
-            item.setSize(style.marker.size)
+            item.setSize(measured_band_size(style.marker.size, getattr(item, "_band_selected", False)))

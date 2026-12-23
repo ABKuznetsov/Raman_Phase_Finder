@@ -305,6 +305,25 @@ class PresentationDispatcher:
         if current.entry is not authorization.entry or current.grants != authorization.grants:
             raise ValueError("The plugin action or its permissions changed while it was running.")
 
+    @staticmethod
+    def scoped_context(authorization: PresentationAuthorization, context: UIContext) -> UIContext:
+        return UIContext(
+            has_project=context.has_project,
+            spectrum=context.spectrum if authorization.allows(SELECTED_SPECTRUM_READ) else None,
+            bands=tuple(context.bands) if context.bands is not None and authorization.allows(SELECTED_BANDS_READ) else None,
+            artifacts=tuple(context.artifacts) if authorization.allows(ARTIFACT_REFERENCES_READ) else (),
+        )
+
+    @staticmethod
+    def require_context(authorization: PresentationAuthorization, require: ActionAvailability, context: UIContext) -> UIContext:
+        scoped = PresentationDispatcher.scoped_context(authorization, context)
+        if ((require.requires_project and not scoped.has_project)
+                or (require.requires_spectrum and scoped.spectrum is None)
+                or (require.requires_bands and not scoped.bands)
+                or not set(require.required_artifact_kinds) <= {ref.kind for ref in scoped.artifacts}):
+            raise ValueError("The selected context or data permission does not satisfy this action.")
+        return scoped
+
     def invoke(
         self, method: MethodRef, request: ActionRequest, *, target: str | None = None,
         compute: HostComputeContext | None = None,
@@ -332,19 +351,8 @@ class PresentationDispatcher:
             resume = getattr(binding.handler, "resume", None)
             if not callable(resume):
                 raise ValueError("An action using runtime invocation must implement resume.")
-        require = binding.descriptor.availability
         context = request.context
-        scoped = UIContext(
-            has_project=context.has_project,
-            spectrum=context.spectrum if authorization.allows(SELECTED_SPECTRUM_READ) else None,
-            bands=tuple(context.bands) if context.bands is not None and authorization.allows(SELECTED_BANDS_READ) else None,
-            artifacts=tuple(context.artifacts) if authorization.allows(ARTIFACT_REFERENCES_READ) else (),
-        )
-        if ((require.requires_project and not scoped.has_project)
-                or (require.requires_spectrum and scoped.spectrum is None)
-                or (require.requires_bands and not scoped.bands)
-                or not set(require.required_artifact_kinds) <= {ref.kind for ref in scoped.artifacts}):
-            raise ValueError("The selected context or data permission does not satisfy this action.")
+        scoped = self.require_context(authorization, binding.descriptor.availability, context)
         arguments = ActionRequest(
             scoped, normalize_parameters(binding.descriptor.parameters, request.parameters), runtime=runtime, data=data,
         )

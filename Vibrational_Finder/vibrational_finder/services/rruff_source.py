@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
-import shutil
 import ssl
 import urllib.request
 import zipfile
@@ -13,8 +12,9 @@ from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
 from vibrational_finder.core.spectral_metadata import spectrum_geometry_metadata
 from vibrational_finder.models import CompoundCandidate, ReferenceBandSet, ReferenceSpectrum, SpectralBand
-from vibrational_finder.band_detection import BandDetectionOptions, detect_bands, extract_reference_band_set
 from vibrational_finder.services.reference_cache import ReferenceSpectrumCache
+from vibrational_finder.services.source_packages import staged_download
+from vibrational_finder.cancellation import JobCancelled, checkpoint
 
 
 RRUFF_RAMAN_ARCHIVES = {
@@ -87,11 +87,10 @@ class RruffSource:
         context = self._ssl_context()
         if context is not None:
             request_kwargs["context"] = context
-        tmp_path = target.with_suffix(target.suffix + ".part")
         with urllib.request.urlopen(info.url, **request_kwargs) as response:
-            with tmp_path.open("wb") as handle:
-                shutil.copyfileobj(response, handle)
-        tmp_path.replace(target)
+            with staged_download(target, response) as temporary, zipfile.ZipFile(temporary) as archive:
+                if not archive.namelist():
+                    raise ValueError("Downloaded RRUFF archive contains no spectra.")
         self.refresh_index(force=True)
         return target
 
@@ -293,6 +292,7 @@ class RruffSource:
 
     def build_band_index(self, *, kind: SignalKind | None = None) -> tuple[int, int]:
         self._require_writable_cache()
+        from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
         from vibrational_finder.preprocessing import PreprocessingOptions, preprocess_spectrum
 
         indexed_keys = self.reference_cache.indexed_band_keys(self.name, RRUFF_BAND_RECIPE_VERSION)
@@ -327,6 +327,7 @@ class RruffSource:
                 continue
             with archive:
                 for record in records:
+                    checkpoint()
                     try:
                         member = record.metadata.get("member", "")
                         text = archive.read(member).decode("utf-8", errors="ignore")
@@ -355,6 +356,8 @@ class RruffSource:
                             self.reference_cache.upsert_band_sets(pending, RRUFF_BAND_RECIPE_VERSION)
                             pending.clear()
                         indexed += 1
+                    except JobCancelled:
+                        raise
                     except Exception:
                         skipped += 1
         if pending:
@@ -380,6 +383,8 @@ class RruffSource:
         records: list[CandidateRecord]
         if observed is not None and self.indexed_band_count() > 0:
             if observed_bands is None:
+                from vibrational_finder.band_detection import BandDetectionOptions, detect_bands
+
                 observed_bands = detect_bands(
                     observed,
                     BandDetectionOptions(min_prominence=0.04, max_bands=60, backend="auto", fit_peaks=False),

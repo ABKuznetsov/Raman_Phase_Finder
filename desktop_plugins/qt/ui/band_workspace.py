@@ -4,14 +4,11 @@ from uuid import uuid4
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -22,10 +19,12 @@ from vibrational_finder.ui import language as i18n
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.band_controller import BandController
 from vibrational_finder.band_detection import BandDetectionOptions
+from vibrational_finder.interface_model.processing import processing_section
+from vibrational_finder.ui.processing_form import ProcessingForm
 from vibrational_finder.interface_model.bands import BAND_COLUMNS
 from vibrational_finder.models import SpectralBand
 from vibrational_finder.plugin_api.background import MethodRef
-from vibrational_finder.plugin_host.background_releases import BackgroundMethodSpec
+from vibrational_finder.plugin_api.frontend import ProcessingMethod
 from vibrational_finder.ui.numerical_method_fields import (
     NumericalMethodFields, refresh_method_choices, select_method_choice,
 )
@@ -42,57 +41,39 @@ class BandWorkspace(QWidget):
     editRequested = Signal(int, str, str)
     COLUMNS = BAND_COLUMNS
 
-    def __init__(self, controller: BandController, parent: QWidget | None = None) -> None:
+    def __init__(self, controller: BandController, parent: QWidget | None = None, *, section=None) -> None:
         super().__init__(parent)
         self.controller = controller
         self.current_spectrum_id: str | None = None
         self._row_ids: list[str] = []
         self._updating = False
-        self._external_methods: dict[MethodRef, BackgroundMethodSpec] = {}
+        self._external_methods: dict[MethodRef, ProcessingMethod] = {}
         self.method_combo = QComboBox()
         i18n.choice(self.method_combo, "Built-in band detection", "builtin")
         self._external = NumericalMethodFields()
 
-        self.prominence_spin = QDoubleSpinBox()
-        self.prominence_spin.setRange(0.0, 1.0)
-        self.prominence_spin.setDecimals(4)
-        self.prominence_spin.setValue(0.05)
-        self.distance_spin = QDoubleSpinBox()
-        self.distance_spin.setRange(0.0, 10000.0)
-        self.distance_spin.setValue(8.0)
-        self.width_spin = QDoubleSpinBox()
-        self.width_spin.setRange(0.0, 10000.0)
-        self.max_bands_spin = QSpinBox()
-        self.max_bands_spin.setRange(1, 1000)
-        self.max_bands_spin.setValue(80)
-        self.direction_combo = QComboBox()
-        for label, value in (("Auto", "auto"), ("Positive bands", "positive"), ("Negative bands", "negative")):
-            i18n.choice(self.direction_combo, label, value)
-        self.backend_combo = QComboBox()
-        for label, value in (("Auto", "auto"), ("SciPy", "scipy"), ("Ramanchada2", "ramanchada2")):
-            i18n.choice(self.backend_combo, label, value)
-        self.fit_peaks_checkbox = i18n.caption(QCheckBox(), "Fit Raman peak profiles")
+        self.controls = ProcessingForm(section or processing_section("bands"))
+        form = self._builtin_form = self.controls.layout
+        fields = self.controls.widgets
+        self.prominence_spin, self.distance_spin = fields["min_prominence"], fields["min_distance_cm1"]
+        self.width_spin, self.max_bands_spin = fields["min_width_cm1"], fields["max_bands"]
+        self.direction_combo, self.backend_combo = fields["direction"], fields["backend"]
+        self.fit_peaks_checkbox = fields["fit_peaks"]
 
-        form = self._builtin_form = QFormLayout()
-        form.addRow(i18n.label("Minimum prominence"), self.prominence_spin)
-        form.addRow(i18n.label("Minimum distance, cm⁻¹"), self.distance_spin)
-        form.addRow(i18n.label("Minimum width, cm⁻¹"), self.width_spin)
-        form.addRow(i18n.label("Maximum bands"), self.max_bands_spin)
-        form.addRow(i18n.label("Direction"), self.direction_combo)
-        form.addRow(i18n.label("Backend"), self.backend_combo)
-        form.addRow(self.fit_peaks_checkbox)
-
-        self.detect_button = i18n.caption(QPushButton(), "Detect bands")
-        self.apply_detected_button = i18n.caption(QPushButton(), "Apply detected")
+        self.detect_button = i18n.caption(QPushButton(), self.controls.section.action_label)
+        self.apply_detected_button = i18n.caption(QPushButton(), self.controls.section.apply_label)
         self.apply_detected_button.setEnabled(False)
+        self.cancel_preview_button = i18n.caption(QPushButton(), "Cancel")
+        self.cancel_preview_button.setEnabled(False)
         self.add_button = i18n.caption(QPushButton(), "Add manual band")
         self.delete_button = i18n.caption(QPushButton(), "Delete selected")
         self.detect_button.clicked.connect(self.detect_preview)
         self.apply_detected_button.clicked.connect(self.apply_detected)
+        self.cancel_preview_button.clicked.connect(self.invalidate_preview)
         self.add_button.clicked.connect(self.add_manual_band)
         self.delete_button.clicked.connect(self.delete_selected_band)
         buttons = QHBoxLayout()
-        for button in (self.detect_button, self.apply_detected_button, self.add_button, self.delete_button):
+        for button in (self.detect_button, self.apply_detected_button, self.cancel_preview_button, self.add_button, self.delete_button):
             buttons.addWidget(button)
 
         self.pending_label = QLabel()
@@ -121,13 +102,9 @@ class BandWorkspace(QWidget):
         layout.addWidget(self.table)
         self.method_combo.currentIndexChanged.connect(self._method_changed)
         self._external.changed.connect(self.invalidate_preview)
-        for field in (self.prominence_spin, self.distance_spin, self.width_spin, self.max_bands_spin):
-            field.valueChanged.connect(self.invalidate_preview)
-        for field in (self.direction_combo, self.backend_combo):
-            field.currentIndexChanged.connect(self.invalidate_preview)
-        self.fit_peaks_checkbox.toggled.connect(self.invalidate_preview)
+        self.controls.on_change(self.invalidate_preview)
 
-    def set_methods(self, methods: tuple[BackgroundMethodSpec, ...]) -> None:
+    def set_methods(self, methods: tuple[ProcessingMethod, ...]) -> None:
         previous = self.external_method()
         self._external_methods = {spec.method: spec for spec in methods}
         refresh_method_choices(self.method_combo, 1, methods)
@@ -135,7 +112,7 @@ class BandWorkspace(QWidget):
         if self.external_method() != previous:
             self.invalidate_preview()
 
-    def external_method(self) -> BackgroundMethodSpec | None:
+    def external_method(self) -> ProcessingMethod | None:
         method = self.method_combo.currentData()
         return self._external_methods.get(method) if isinstance(method, MethodRef) else None
 
@@ -151,8 +128,7 @@ class BandWorkspace(QWidget):
 
     def _show_method_fields(self) -> None:
         spec = self.external_method()
-        for field in (self.prominence_spin, self.distance_spin, self.width_spin, self.max_bands_spin,
-                      self.direction_combo, self.backend_combo, self.fit_peaks_checkbox):
+        for field in self.controls.widgets.values():
             self._builtin_form.setRowVisible(field, spec is None)
         self._external.select(spec)
 
@@ -164,6 +140,7 @@ class BandWorkspace(QWidget):
         i18n.caption(self.pending_label, "" if error else message)
         self.error_label.setText(message if error else "")
         self.apply_detected_button.setEnabled(can_apply)
+        self.cancel_preview_button.setEnabled(can_apply)
 
     def invalidate_preview(self, *_args) -> None:
         self.set_preview("")
@@ -187,15 +164,7 @@ class BandWorkspace(QWidget):
         self._render(self.controller.bands(spectrum_id))
 
     def options(self) -> BandDetectionOptions:
-        return BandDetectionOptions(
-            min_prominence=float(self.prominence_spin.value()),
-            min_distance_cm1=float(self.distance_spin.value()),
-            min_width_cm1=float(self.width_spin.value()),
-            max_bands=int(self.max_bands_spin.value()),
-            direction=str(self.direction_combo.currentData()),
-            backend=str(self.backend_combo.currentData()),
-            fit_peaks=bool(self.fit_peaks_checkbox.isChecked()),
-        )
+        return BandDetectionOptions(**self.controls.parameters())
 
     def detect_preview(self) -> None:
         if self.current_spectrum_id is not None:
@@ -204,13 +173,6 @@ class BandWorkspace(QWidget):
     def apply_detected(self) -> None:
         if self.current_spectrum_id is not None and self.apply_detected_button.isEnabled():
             self.applyDetectedRequested.emit()
-
-    def store_detected(self, spectrum_id: str, bands: list[SpectralBand]) -> None:
-        if spectrum_id != self.current_spectrum_id:
-            raise ValueError("The active spectrum changed.")
-        self.controller.replace_detected(spectrum_id, bands)
-        self.set_spectrum(spectrum_id)
-        self.bandsChanged.emit()
 
     def add_manual_band(self) -> None:
         if self.current_spectrum_id is not None:

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QFile, QIODevice, QMarginsF, QRectF, QSizeF, Qt
@@ -10,21 +8,6 @@ from PySide6.QtGui import QImage, QImageWriter, QPageLayout, QPageSize, QPainter
 from .options import PlotExportFormat, PlotExportOptions
 from .snapshot import FrozenCanvas
 from .svg_exporter import LayeredSvgExporter
-
-
-_FORMAT_SUFFIXES = {
-    PlotExportFormat.SVG: {".svg"},
-    PlotExportFormat.PDF: {".pdf"},
-    PlotExportFormat.PNG: {".png"},
-    PlotExportFormat.JPG: {".jpg", ".jpeg"},
-}
-
-_MAGIC = {
-    PlotExportFormat.SVG: (b"<?xml", b"<svg"),
-    PlotExportFormat.PDF: (b"%PDF-",),
-    PlotExportFormat.PNG: (b"\x89PNG\r\n\x1a\n",),
-    PlotExportFormat.JPG: (b"\xff\xd8\xff",),
-}
 
 
 def _paint_scene(snapshot: FrozenCanvas, painter: QPainter, target: QRectF) -> None:
@@ -133,34 +116,18 @@ def _write_pdf(snapshot: FrozenCanvas, options: PlotExportOptions, destination: 
         file.close()
 
 
-def _validate_output(destination: Path, format: PlotExportFormat) -> None:
-    if not destination.is_file() or destination.stat().st_size == 0:
-        raise RuntimeError("Exporter produced an empty file")
-    prefix = destination.read_bytes()[:16].lstrip()
-    if not any(prefix.startswith(magic) for magic in _MAGIC[format]):
-        raise RuntimeError(f"Exporter produced an invalid {format.value.upper()} file")
+def write_frozen_canvas(snapshot: FrozenCanvas, options: PlotExportOptions, destination: Path) -> None:
+    if options.format in {PlotExportFormat.PNG, PlotExportFormat.JPG}:
+        _write_raster_image(render_raster(snapshot, options), options, destination)
+    elif options.format is PlotExportFormat.PDF:
+        _write_pdf(snapshot, options, destination)
+    elif options.format is PlotExportFormat.SVG:
+        _write_svg(snapshot, options, destination)
+    else:
+        raise ValueError(f"Unsupported export format: {options.format.value}")
 
 
-def export_frozen_canvas(
-    snapshot: FrozenCanvas,
-    options: PlotExportOptions,
-    destination: str | Path,
-) -> None:
-    destination = Path(destination)
-    if destination.suffix.lower() not in _FORMAT_SUFFIXES[options.format]:
-        allowed = ", ".join(sorted(_FORMAT_SUFFIXES[options.format]))
-        raise ValueError(f"Destination suffix must be {allowed} for {options.format.value.upper()}")
-    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        if options.format in {PlotExportFormat.PNG, PlotExportFormat.JPG}:
-            _write_raster_image(render_raster(snapshot, options), options, temporary)
-        elif options.format is PlotExportFormat.PDF:
-            _write_pdf(snapshot, options, temporary)
-        elif options.format is PlotExportFormat.SVG:
-            _write_svg(snapshot, options, temporary)
-        else:  # pragma: no cover - PlotExportFormat is exhaustive
-            raise ValueError(f"Unsupported export format: {options.format}")
-        _validate_output(temporary, options.format)
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
+def export_frozen_canvas(snapshot: FrozenCanvas, options: PlotExportOptions, destination: str | Path) -> None:
+    from vibrational_finder.publication_export_controller import PublicationExportController
+
+    PublicationExportController().export(snapshot, options, destination, overwrite=True)

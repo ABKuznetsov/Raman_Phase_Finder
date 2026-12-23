@@ -1,4 +1,5 @@
 """Local plugin management. Read manifests through Finder without importing plugin code."""
+from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
@@ -13,7 +14,7 @@ from vibrational_finder.core.app_paths import app_data_root
 from vibrational_finder.interface_model.language import language_plugin, toggle_language, tr
 from vibrational_finder.interface_model import plugin_center as center
 from vibrational_finder.plugins.package_store import (
-    BACKGROUND_WORKER_RUNTIME, NUMERICAL_WORKER_RUNTIMES, PluginStore,
+    BACKGROUND_WORKER_RUNTIME, NUMERICAL_WORKER_RUNTIMES, REFRESH_PRESENTATION, PluginStore,
     inspect_package, read_installed_manifest, read_installed_package,
 )
 from vibrational_finder.plugins.permissions import TRUSTED_PYTHON, PermissionStore
@@ -255,7 +256,12 @@ def open_manager(parent):
             prompt += "\n" + tr("The files will be installed for all users. Each user manages permissions separately.")
         if not messagebox.askyesno(tr("Plugins"), prompt, parent=window, default="no"):
             return None
-        return install_reviewed(stores, path, preview, expected_id=expected_id).id
+        entry = install_reviewed(stores, path, preview, expected_id=expected_id)
+        if info.activation == REFRESH_PRESENTATION:
+            status.set(tr("Approved plugin panels and commands appear automatically."))
+        elif source:
+            status.set(tr("Restart Raman to apply the plugin change."))
+        return entry.id
 
     def action(key):
         row = selected()
@@ -273,7 +279,9 @@ def open_manager(parent):
                     github.restore(builtin)
                     status.set(tr("Restart Raman to apply the plugin change."))
             elif key == "toggle" and table.selection() == ("qt",):
-                center.toggle_qt()
+                notice = center.toggle_qt()
+                if notice:
+                    messagebox.showinfo(tr("Shell"), notice, parent=window)
             elif key == "install" or (key == "update" and row):
                 focus = install(focus if key == "update" else None) or focus
             elif row:
@@ -328,17 +336,23 @@ def open_manager(parent):
         Thread(target=run, daemon=True, name="Raman plugin catalog").start()
         window.after(75, poll)
 
-    def browse(releases):
+    def show_versions(versions):
         nonlocal latest
-        latest = center.latest_releases(releases)
-        row = selected()
-        refresh(row[1].id if row else None)
+        latest = versions
+        ids = {iid: entry.id for iid, (_, entry, _) in entries.items()}
+        ids.update(language="raman.ru", qt="raman.qt")
+        for iid, ident in ids.items():
+            current = table.set(iid, columns[3])
+            table.set(iid, columns[4], center.available_version(versions, ident, current))
+        status.set("\n".join(versions.errors))
+
+    def browse(versions):
+        show_versions(versions)
         installed = center.installed_versions(entry for _, entry, _ in entries.values())
-        choices = center.offers(latest, installed)
+        choices = center.offers(versions.latest, installed)
         if not choices:
-            status.set(center.catalog_status(catalog))
+            status.set(center.catalog_status(versions))
             return
-        status.set("\n".join(getattr(catalog, "errors", ())))
         picker = tk.Toplevel(window)
         picker.title(tr("Plugin center"))
         picker.transient(window)
@@ -375,7 +389,6 @@ def open_manager(parent):
                         if focus:
                             github.remember(release)
                             refresh(focus)
-                            status.set(tr("Restart Raman to apply the plugin change."))
 
             online_task(tr("Downloading plugin…"), download, stage)
 
@@ -416,7 +429,7 @@ def open_manager(parent):
         ttk.Button(editor, text=tr("Save"), command=save).pack(side="right", padx=12, pady=10)
         ttk.Button(editor, text=tr("Cancel"), command=editor.destroy).pack(side="right")
 
-    def check_updates():
+    def check_updates(*, automatic=False):
         nonlocal catalog
         from vibrational_finder.plugins.online_catalog import OnlineCatalog
         if online.instate(["disabled"]):
@@ -424,12 +437,14 @@ def open_manager(parent):
         try:
             catalog = catalog or OnlineCatalog.from_environment()
         except ValueError as exc:
-            status.set(str(exc))
+            show_versions(center.CatalogVersions({}, {}, (str(exc),)))
             return
         if catalog is None:
-            status.set(tr("Online catalog unavailable: no trusted catalog configured, or offline mode is active."))
+            error = tr("Online catalog unavailable: no trusted catalog configured, or offline mode is active.")
+            show_versions(center.CatalogVersions({}, {}, (error,)))
             return
-        online_task(tr("Checking plugin catalog…"), catalog.check, browse)
+        online_task(tr("Checking plugin catalog…"), partial(center.display_versions, catalog, automatic=automatic),
+                    show_versions if automatic else browse)
 
     window.check_updates = check_updates
 
@@ -488,4 +503,6 @@ def open_manager(parent):
     table.bind("<<TreeviewSelect>>", show)
     window.bind("<Escape>", lambda _: window.destroy())
     watch(window, "rows", lambda _: refresh())
+    if center.automatic_checks():
+        window.after_idle(lambda: check_updates(automatic=True))
     return window

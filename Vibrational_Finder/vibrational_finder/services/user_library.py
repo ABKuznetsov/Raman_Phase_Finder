@@ -19,10 +19,13 @@ class UserLibrarySource:
         self._records = self._load_manifest()
 
     def _load_manifest(self) -> list[CandidateRecord]:
+        from vibrational_finder.cancellation import checkpoint
+
         records: list[CandidateRecord] = []
         with self.manifest_path.open(newline="", encoding="utf-8") as handle:
             reader = csv.DictReader(handle)
             for index, row in enumerate(reader, start=1):
+                checkpoint()
                 path = (row.get("path") or "").strip()
                 source = (row.get("source") or self.name).strip()
                 entry_id = (row.get("entry_id") or row.get("id") or f"entry-{index}").strip()
@@ -46,6 +49,9 @@ class UserLibrarySource:
                     )
                 )
         return records
+
+    def refresh_index(self) -> None:
+        self._records = self._load_manifest()
 
     def search(self, query: SourceQuery) -> list[CandidateRecord]:
         text = query.text.strip().lower()

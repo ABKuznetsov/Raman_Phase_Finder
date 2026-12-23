@@ -40,10 +40,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         name = args.frontend if args.frontend is not None else os.environ.get(FRONTEND_ENV, "").strip() or None
         if args.choose_frontend or name is None:
+            choices = available_frontends()
             saved = read_frontend_preference()
-            name = None if args.choose_frontend else saved
-            if args.choose_frontend or (not args.smoke_test and (saved is None or saved not in available_frontends())):
-                shown, selected = choose_frontend(available_frontends())
+            name = saved if not args.choose_frontend and saved in choices else None
+            if args.choose_frontend or (not args.smoke_test and name is None and len(choices) > 1):
+                shown, selected = choose_frontend(choices)
                 if shown and selected is None:
                     return 0
                 if selected is not None:
@@ -52,7 +53,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 elif args.choose_frontend:
                     parser.error("No chooser is available. Use --list-frontends and --set-frontend NAME.")
             if name is None:
-                name = QT_FRONTEND
+                if not choices:
+                    parser.error("No desktop interface is installed. Use the raman-finder command for headless operation.")
+                name = choices[0]
 
         set_current_frontend(name)
         if "RAMAN_UI_LANGUAGE" not in os.environ:

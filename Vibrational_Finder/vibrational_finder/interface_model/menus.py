@@ -44,8 +44,11 @@ MENUS = (
     MenuDescriptor("file", "File", (
         MenuEntry(Command.PROJECT_NEW, "New project"),
         MenuEntry(Command.PROJECT_OPEN, "Open project…", shortcut="O"),
+        MenuEntry(Command.PROJECT_HISTORY, "Open project version…"),
         MenuEntry(Command.PROJECT_SAVE, "Save project", shortcut="S"),
+        MenuEntry(Command.PROJECT_SAVE_AS, "Save project as…"),
         MenuEntry(Command.IMPORT_SPECTRUM, "Import data…", shortcut="I"),
+        MenuEntry(Command.RAMAN_MAPS, "Raman maps (2D)…"),
         MenuEntry(Command.IMPORT_FOLDER, "Import folder…"),
         MenuEntry(Command.EXPORT_FIGURE, "Export publication figure…"),
     )),

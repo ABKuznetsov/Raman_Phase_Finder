@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-
 from PySide6.QtCore import QSignalBlocker, Signal, Qt
 from PySide6.QtGui import QActionGroup, QBrush, QColor
 from PySide6.QtWidgets import (
@@ -24,11 +22,7 @@ from vibrational_finder.core.models import CandidateRecord
 from vibrational_finder.core.spectral_metadata import excitation_wavelength_nm as _laser_nm
 from vibrational_finder.interface_model.panels import CANDIDATES, SEARCH_QUERY_PLACEHOLDER
 
-from vibrational_finder.raman_gain import (
-    GainMatch, GainWindow, RamanPeakPriority, compare_gain_bands, describe_gain_bands, gain_band_is_strong,
-    align_gain_result, priority_score, raman_priority_weights,
-)
-from vibrational_finder.models import SpectralBand, VibrationalMatchResult
+from vibrational_finder.models import VibrationalMatchResult
 from vibrational_finder.ui.managed_table import ManagedColumnTable, context_row_keys
 from vibrational_finder.ui.phase_color_delegate import PhaseColorDelegate
 from vibrational_finder.ui.reference_card_actions import ReferenceFormatProvider, add_reference_export_actions
@@ -104,18 +98,15 @@ class CandidateWorkspace(QWidget):
         self.HEADER_TOOLTIPS = tuple(column.tooltip for column in table_spec.columns)
         self.setObjectName("candidatePanel")
         self._results: dict[str, VibrationalMatchResult] = {}
-        self._provisional_gain: dict[str, GainMatch] = {}
-        self._prepared_gain: Mapping[str, GainMatch] | None = None
-        self._ranked_gain = False
         self._records: dict[str, CandidateRecord] = {}
+        self._reference_candidates = {}
+        self._phase_profile = None
+        self._phase_rows = {}
         self._excitation_by_key: dict[str, float | None] = {}
         self._excitation_filter: float | str | None = None
         self._remaining_positions: set[float] | None = None
         self._accepted_keys: set[str] = set()
         self._accepted_colors: dict[str, str] = {}
-        self._gain_bands: list[SpectralBand] | None = None
-        self._gain_window = GainWindow()
-        self._gain_priority_weights: tuple[float, ...] = ()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -228,12 +219,13 @@ class CandidateWorkspace(QWidget):
 
     def result_for_key(self, key: str, *, align_for_gain: bool = True) -> VibrationalMatchResult | None:
         result = self._results.get(key)
-        if not align_for_gain or result is None or self._ranked_gain or key in self._accepted_keys or not self._gain_bands:
+        if self._phase_profile is not None and result is not None:
+            if align_for_gain and key not in self._accepted_keys:
+                from vibrational_finder.apps.frontend_phases import aligned_candidate
+
+                return aligned_candidate(result, self._phase_profile.saved_gain)
             return result
-        gain = self._gain_match(result)
-        if gain is None:
-            return result
-        return align_gain_result(result, self._gain_bands, gain, self._gain_priority_weights)
+        return result
 
     def record_for_key(self, key: str) -> CandidateRecord | None:
         return self._records.get(key)
@@ -287,48 +279,14 @@ class CandidateWorkspace(QWidget):
         self._update_excitation_filter_button()
         self._fill_table()
 
-    def set_gain_context(
-        self, remaining_positions: Iterable[float] | None, accepted_keys: Iterable[str], *,
-        gain_bands: list[SpectralBand] | None = None,
-        gain_window: GainWindow | None = None,
-        peak_priority: RamanPeakPriority = RamanPeakPriority.OFF,
-        prepared_matches: Mapping[str, GainMatch] | None = None,
-        refresh_scores: bool = True,
-    ) -> None:
-        remaining = None if remaining_positions is None else set(remaining_positions)
+    def _set_phase_context(self, accepted_keys, remaining_positions):
         accepted = set(accepted_keys)
-        window = gain_window or GainWindow()
-        weights = raman_priority_weights(gain_bands or (), window, peak_priority)
-        if (remaining, accepted, gain_bands, window, weights, prepared_matches) == (
-            self._remaining_positions, self._accepted_keys, self._gain_bands, self._gain_window,
-            self._gain_priority_weights, self._prepared_gain,
-        ):
-            return
-        stage_changed = bool(accepted) != bool(self._accepted_keys)
-        self._remaining_positions, self._accepted_keys = remaining, accepted
-        self._gain_bands = gain_bands
-        self._gain_window = window
-        self._gain_priority_weights = weights
-        self._prepared_gain = prepared_matches
-        self._provisional_gain.clear()
-        model_rank = self._uses_model_rank()
-        self._update_match_heading(model_rank)
-        if not self._results or not refresh_scores:
-            if stage_changed:
-                self.table.horizontalHeader().setSortIndicator(
-                    _GAIN_COLUMN if accepted else _MATCH_COLUMN, Qt.SortOrder.DescendingOrder,
-                )
-            return
-        sorting = self.table.isSortingEnabled()
-        self.table.setSortingEnabled(False)
-        for row in range(self.table.rowCount()):
-            key = self.candidate_key_at(row)
-            self._set_score_items(row, key, model_rank=model_rank)
-        if stage_changed:
+        if bool(accepted) != bool(self._accepted_keys):
             self.table.horizontalHeader().setSortIndicator(
-                _GAIN_COLUMN if accepted else _MATCH_COLUMN, Qt.SortOrder.DescendingOrder
+                _GAIN_COLUMN if accepted else _MATCH_COLUMN, Qt.SortOrder.DescendingOrder,
             )
-        self.table.setSortingEnabled(sorting)
+        self._accepted_keys = accepted
+        self._remaining_positions = remaining_positions
 
     def _uses_model_rank(self) -> bool:
         return not self._accepted_keys and any(result.match_rank is not None for result in self._results.values())
@@ -346,7 +304,7 @@ class CandidateWorkspace(QWidget):
         ))
         if not self._accepted_keys:
             self.score_mode_label.setText(i18n.tr("Model rank" if model_rank else "Match"))
-        elif self._gain_bands is not None and len(self._gain_bands) == 1:
+        elif self._remaining_positions is not None and len(self._remaining_positions) == 1:
             self.score_mode_label.setText(i18n.tr("Gain · 1 band left · tentative"))
         elif self._remaining_positions is not None:
             self.score_mode_label.setText(i18n.tr("Gain · {n} bands left").replace("{n}", str(len(self._remaining_positions))))
@@ -366,6 +324,20 @@ class CandidateWorkspace(QWidget):
 
     def _set_score_items(self, row: int, key: str, *, model_rank: bool = False) -> None:
         result = self._results.get(key)
+        phase = self._phase_rows.get(key)
+        if phase is not None:
+            score, gain_label = phase.cells[4:]
+            match = (self._number(score, compact=model_rank) if score is not None else
+                     NumericTableItem(i18n.tr("Inactive")) if self._accepted_keys else self._number(None))
+            match._inactive = bool(self._accepted_keys)
+            if model_rank and result is not None:
+                match.set_tip_parts([("Standard Match", f": {result.score.combined:.1f}")])
+            gain = NumericTableItem(gain_label or "—")
+            if phase.gain_score is not None:
+                gain.setData(_NUMERIC_ROLE, phase.gain_score)
+            self._set_row_item(row, _MATCH_COLUMN, match, key)
+            self._set_row_item(row, _GAIN_COLUMN, gain, key)
+            return
         if result is None:
             match = self._number(None)
         elif self._accepted_keys:
@@ -379,105 +351,39 @@ class CandidateWorkspace(QWidget):
         else:
             match = self._number(result.score.combined)
         self._set_row_item(row, _MATCH_COLUMN, match, key)
-        self._set_row_item(row, _GAIN_COLUMN, self._gain_item(result), key)
-
-    def _gain_match(self, result: VibrationalMatchResult) -> GainMatch | None:
-        if not self._gain_bands or not result.reference_bands or result.candidate.key in self._accepted_keys:
-            return None
-        if self._ranked_gain:
-            # Reuse the worker's assignment, not a second search with different inputs.
-            index = {band.position: i for i, band in enumerate(self._gain_bands)}
-            shift = result.score.x_shift
-            pairs = tuple(
-                (index[position], j, abs(position - result.reference_bands[j].position - shift))
-                for j, position in (result.matched_peak_pairs or ())
-                if position in index and 0 <= j < len(result.reference_bands)
-            )
-            return GainMatch(
-                result.score.position, shift, pairs,
-                sum(self._gain_window.includes(band.position + shift) for band in result.reference_bands),
-                min(3, sum(gain_band_is_strong(band) for band in self._gain_bands)),
-            )
-        key = result.candidate.key
-        if self._prepared_gain is not None:
-            return self._prepared_gain.get(key)
-        if key not in self._provisional_gain:
-            self._provisional_gain[key] = compare_gain_bands(
-                self._gain_bands, result.reference_bands, window=self._gain_window, use_evidence_confidence=True,
-            )
-        return self._provisional_gain[key]
-
-    def _gain_item(self, result: VibrationalMatchResult | None) -> NumericTableItem:
-        remaining = self._remaining_positions
-        if remaining is None or result is None:
-            return self._number(None)
-        accepted = result.candidate.key in self._accepted_keys
-        if self._gain_bands is not None:
-            if not remaining or not result.reference_bands:
-                return self._number(None)
-            gain = self._gain_match(result)
-            hits = len(gain.pairs) if gain is not None else 0
-            item = NumericTableItem(f"{hits} / {len(remaining)}")
-            score = (result.score.combined if self._ranked_gain
-                     else priority_score(gain.quality, gain, self._gain_priority_weights)) if gain is not None else 0.
-            item.setData(_NUMERIC_ROLE, score)
-            if gain is not None:
-                parts = [("Positional Gain", f": {gain.quality:.1f} / 100 · {gain.eligible_reference_count} "),
-                         ("eligible reference bands", "")]
-                if score > gain.quality:
-                    parts.append(("\nGain with priority for isolated bands", f": {score:.1f} / 100"))
-                parts.append(("\nWith four or more residual bands, matches across the spectrum count more than matches in one region.", ""))
-                evidence = describe_gain_bands(self._gain_bands, result.reference_bands, gain, window=self._gain_window)
-                strong = {self._gain_bands[i].position for i, _, _ in gain.pairs if gain_band_is_strong(self._gain_bands[i])}
-                if gain.strong_target:
-                    parts.extend([("\nStrong bands matched", f": {len(strong)} · "),
-                                  ("first-pass target", f": {gain.strong_target}")])
-                for label, positions in (
-                    ("New strong bands", tuple(p for p in evidence.new_positions if p in strong)),
-                    ("New weak bands (support only)", tuple(p for p in evidence.new_positions if p not in strong)),
-                    ("In accepted or ambiguous windows (not counted)", evidence.masked_reference_positions),
-                    ("Still unexplained", evidence.unexplained_positions),
-                ):
-                    text = ", ".join(f"{p:.1f}" for p in positions[:12]) or "—"
-                    if len(positions) > 12:
-                        text += f" (+{len(positions) - 12})"
-                    parts.append(("\n" + label, f": {text} cm⁻¹" if positions else f": {text}"))
-                if len(strong) == 1:
-                    parts.append(("\nTentative: one strong matching band is not enough to confirm a phase.", ""))
-                elif hits and not strong:
-                    parts.append(("\nTentative: only weak bands match.", ""))
-                item.set_tip_parts(parts)
-            return item
-        if not result.observed_bands:
-            return self._number(None)
-        if accepted or not remaining:
-            return self._number(0.0)
-        unassigned = {round(float(band.position), 6) for band in result.unassigned_bands}
-        explained = {round(float(band.position), 6) for band in result.observed_bands} - unassigned
-        new = sum(round(float(position), 6) in explained for position in remaining)
-        return self._number(100.0 * new / len(remaining))
+        self._set_row_item(row, _GAIN_COLUMN, self._number(None), key)
 
     def set_results(self, results: list[VibrationalMatchResult]) -> None:
         self._set_results(results, prefix="")
 
-    def set_records(self, records: list[CandidateRecord]) -> None:
+    def set_phase_results(self, profile, colors) -> None:
+        from vibrational_finder.apps import frontend_phases
+
+        results = frontend_phases.candidates(profile) if profile is not None else []
+        tables = tuple(frontend_phases.tables(profile, colors)) if profile is not None else ()
+        table = next((table for table in tables if table.id == CANDIDATES.id), None)
+        saved = profile.saved_gain if profile is not None else None
+        self._set_phase_context((item.candidate.key for item in profile.selected_results) if profile else (),
+                                {band.position for band in saved.bands} if saved and saved.available else None)
+        rows = {item.candidate.key: row for item, row in zip(results, table.rows)} if table else {}
+        prefix = "Next component — " if saved and saved.ranked else ""
+        self._set_results(results, prefix=prefix, phase_profile=profile, phase_rows=rows)
+
+    def set_records(self, records: list[CandidateRecord], *, reference_candidates=None) -> None:
         self._results.clear()
-        self._provisional_gain.clear()
-        self._ranked_gain = False
+        self._phase_profile, self._phase_rows = None, {}
         self._records = {record.key: record for record in records}
+        self._reference_candidates = reference_candidates or {}
         self._refresh_table_records()
         self.status_label.set_count(len(records), "{n} reference" if len(records) == 1 else "{n} references")
         self._set_status_busy(False)
         self.match_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
 
-    def set_residual_results(self, results: list[VibrationalMatchResult], *, position_only: bool = False) -> None:
-        self._set_results(results, prefix="Next component — ", ranked_gain=position_only)
-
-    def _set_results(self, results: list[VibrationalMatchResult], *, prefix: str, ranked_gain: bool = False) -> None:
+    def _set_results(self, results: list[VibrationalMatchResult], *, prefix: str, phase_profile=None, phase_rows=None) -> None:
         self._records.clear()
-        self._provisional_gain.clear()
-        self._ranked_gain = ranked_gain
+        self._reference_candidates = {}
+        self._phase_profile, self._phase_rows = phase_profile, phase_rows or {}
         self._results = {result.candidate.key: result for result in results}
         self._refresh_table_records()
         self.status_label.set_count(len(results), "{n} candidate" if len(results) == 1 else "{n} candidates", prefix)
@@ -489,7 +395,11 @@ class CandidateWorkspace(QWidget):
         return list(self._records.values()) or [result.candidate for result in self._results.values()]
 
     def _refresh_table_records(self) -> None:
-        self._excitation_by_key = {record.key: _laser_nm(record) for record in self._table_records()}
+        self._excitation_by_key = {
+            record.key: self._reference_candidates[record.key].laser_nm
+            if record.key in self._reference_candidates else _laser_nm(record)
+            for record in self._table_records()
+        }
         self._rebuild_excitation_menu()
         self._fill_table()
 
@@ -525,7 +435,10 @@ class CandidateWorkspace(QWidget):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(records))
         for row, record in enumerate(records):
-            for column, value in enumerate((record.source, record.formula, record.name or record.entry_id)):
+            candidate = self._reference_candidates.get(record.key)
+            values = ((candidate.source_name or record.source, candidate.formula or "", candidate.name or "")
+                      if candidate is not None else (record.source, record.formula, record.name or record.entry_id))
+            for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
                 self._set_row_item(row, column, item, record.key)
@@ -571,6 +484,8 @@ class CandidateWorkspace(QWidget):
     def set_unavailable(self, message: str) -> None:
         self._results.clear()
         self._records.clear()
+        self._reference_candidates = {}
+        self._phase_profile, self._phase_rows = None, {}
         self._refresh_table_records()
         self.status_label.set_message(lambda: i18n.tr(message))
         self._set_status_busy(False)

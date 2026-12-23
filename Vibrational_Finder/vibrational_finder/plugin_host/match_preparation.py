@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.plugin_api.analysis import EvidenceBand, MatchRequest
 from vibrational_finder.plugin_api.background import BASELINE_SLOT, BackgroundResult, MethodRef, SpectrumView
 from vibrational_finder.plugin_api.common import Parameters, freeze_parameters
@@ -44,6 +45,7 @@ def prepare_match_inputs(
     parameters: Parameters | None = None,
     limit: int | None = None,
     cancelled: Callable[[], bool] | None = None,
+    generation: object = None,
 ) -> PreparedMatchInputs:
     """Provide one immutable batch to a scorer, without selecting or running that scorer."""
     check_method_cancelled(cancelled)
@@ -56,26 +58,31 @@ def prepare_match_inputs(
     analysis_trace = observed
     baseline_corrected = None
     evidence = None
+    processing = ProcessingStep(generation)
     if baseline is not None:
         step = execute_numerical_method(
             BASELINE_SLOT, baseline.method, observed, baseline.parameters, releases=releases, cancelled=cancelled,
+            processing=processing,
         )
         if not isinstance(step.result, BackgroundResult) or step.result.input != observed:
             raise ValueError("The selected background method did not return a result for this spectrum.")
-        analysis_trace = baseline_corrected = replace(observed, y=step.result.corrected)
+        analysis_trace = baseline_corrected = step.processed
+        processing = processing.then("corrected")
         chain.append(ProcessingCall(baseline.method, step.parameters))
     if smoothing is not None:
         step = execute_numerical_method(
             SMOOTHING_SLOT, smoothing.method, analysis_trace, smoothing.parameters, releases=releases, cancelled=cancelled,
+            processing=processing,
         )
         if not isinstance(step.result, SmoothingResult):
             raise ValueError("The selected smoothing method did not return a spectrum.")
-        analysis_trace = SpectrumView(observed.x, step.result.y, observed.x_unit, observed.y_unit)
+        analysis_trace = step.processed
+        processing = processing.then("smoothed")
         chain.append(ProcessingCall(smoothing.method, step.parameters))
     if band_detection is not None:
         step = execute_numerical_method(
             BAND_DETECTION_SLOT, band_detection.method, analysis_trace, band_detection.parameters,
-            releases=releases, cancelled=cancelled,
+            releases=releases, cancelled=cancelled, processing=processing,
         )
         if not isinstance(step.result, BandDetectionResult):
             raise ValueError("The selected detector did not return measured bands.")

@@ -37,8 +37,8 @@ def reference_peak_label(
     if show_mode:
         symmetry = str(getattr(band, "symmetry", "") or "").strip()
         mode = str(getattr(band, "mode", "") or "").strip()
-        mode_label = symmetry or mode
-        if mode_label and len(mode_label) <= 22:
+        mode_label = " · ".join(dict.fromkeys(value for value in (mode, symmetry) if 0 < len(value) <= 22))
+        if mode_label:
             parts.append(mode_label)
     if show_assignment:
         assignment = str(getattr(band, "assignment", "") or "").strip()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import isfinite
+from math import ceil, isclose, isfinite, log10
 
 from vibrational_finder.core.models import SignalKind
 
@@ -148,7 +148,7 @@ class PlotAxisLabel:
 
 
 def plot_axis_label(
-    settings: PlotViewSettings, axis: str, *, x_label: str, y_label: str, y_unit: str,
+    settings: PlotViewSettings, axis: str, *, x_label: str, y_label: str, y_unit: str, x_unit: str = "cm⁻¹",
     wavelength_context: tuple[SignalKind, float] | None = None,
 ) -> PlotAxisLabel:
     """Resolve the axis text and display scale without configuring a widget."""
@@ -157,7 +157,7 @@ def plot_axis_label(
         return PlotAxisLabel(configured_label or y_label, getattr(settings, f"{axis}_axis_unit") or y_unit)
     context = wavelength_context if getattr(settings, f"{axis}_axis_scale") == "nm" else None
     if context is None:
-        return PlotAxisLabel(configured_label or x_label, "cm⁻¹")
+        return PlotAxisLabel(configured_label or x_label, "cm⁻¹" if is_wavenumber_unit(x_unit) else x_unit)
     label = configured_label or ("Scattered wavelength" if context[0] == SignalKind.RAMAN else "Wavelength")
     return PlotAxisLabel(label, "nm", context)
 
@@ -168,3 +168,49 @@ def plot_axis_tick_spacing(settings: PlotViewSettings, axis: str) -> list[tuple[
                     else (settings.y_major_tick_spacing, settings.y_minor_tick_spacing))
     steps = sorted({step for step in (major, minor) if isfinite(step) and step > 0}, reverse=True)
     return [(step, 0) for step in steps] if steps else None
+
+
+def is_wavenumber_unit(unit: str) -> bool:
+    return unit.strip().lower().replace(" ", "") in {"cm-1", "cm⁻¹", "cm^-1", "1/cm"}
+
+
+def _laser_nm(metadata) -> float:
+    try:
+        value = float(str(metadata.get("laser_nm", "")).strip().lower().removesuffix("nm").strip().replace(",", "."))
+    except ValueError:
+        return 0.
+    return value if isfinite(value) and value > 0 else 0.
+
+
+def plot_wavelength_context(spectra, metadata) -> tuple[SignalKind, float] | None:
+    if not spectra or not all(is_wavenumber_unit(spectrum.x_unit) for spectrum in spectra):
+        return None
+    kind = spectra[0].kind
+    if any(spectrum.kind != kind for spectrum in spectra):
+        return None
+    if kind == SignalKind.FTIR:
+        return kind, 0.
+    if kind == SignalKind.RAMAN:
+        lasers = [_laser_nm(metadata.get(spectrum.id, {})) for spectrum in spectra]
+        if lasers[0] > 0 and all(laser > 0 and isclose(laser, lasers[0], rel_tol=0, abs_tol=.01) for laser in lasers):
+            return kind, lasers[0]
+    return None
+
+
+def plot_axis_value(value: float, context: tuple[SignalKind, float] | None = None) -> float | None:
+    if context is None:
+        return value
+    kind, laser = context
+    wavenumber = 1.e7 / laser - value if kind == SignalKind.RAMAN else value
+    if wavenumber <= 0. or not isfinite(wavenumber):
+        return None
+    wavelength = 1.e7 / wavenumber
+    return wavelength if isfinite(wavelength) else None
+
+
+def wavelength_tick_labels(values, spacing: float, context: tuple[SignalKind, float]) -> list[str]:
+    wavelengths = [plot_axis_value(value, context) for value in values]
+    adjacent = [plot_axis_value(value + abs(spacing), context) for value in values]
+    deltas = [abs(a - b) for a, b in zip(wavelengths, adjacent) if a is not None and b is not None and a != b]
+    precision = min(8, max(2, ceil(-log10(min(deltas))) + 1)) if deltas else 2
+    return [f"{value:.{precision}f}".rstrip("0").rstrip(".") if value is not None else "" for value in wavelengths]

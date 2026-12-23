@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.interface_model.commands import Command
+from vibrational_finder.interface_model.processing import CALIBRATION_SECTION
+from vibrational_finder.interface_model.project_tree_edit import delete_tree_prompt
 
 
 class DesktopBindingsMixin:
@@ -56,18 +58,7 @@ class DesktopBindingsMixin:
         bar.undoProcessingRequested.connect(partial(invoke, "processing", Command.UNDO_PROCESSING))
         bar.resetProcessingRequested.connect(partial(invoke, "processing", Command.RESET_PROCESSING))
         bar.processingSectionCollapsed.connect(partial(invoke, "processing", Command.CLOSE_SECTION))
-        self._section_views = {
-            "smooth": (bar.smoothRequested, self._open_smooth_panel),
-            "background": (bar.subtractBackgroundRequested, self._open_background_panel),
-            "phase_deconvolution": (bar.phaseDeconvolutionRequested, self._open_phase_deconvolution_panel),
-            "despike": (bar.despikeRequested, self._open_despike_panel),
-            "crop": (bar.cropRequested, self._open_crop_panel),
-            "normalize": (bar.normalizeRequested, self._open_normalization_panel),
-            "calibration": (bar.axisCalibrationRequested, self._open_axis_calibration_panel),
-            "bands": (bar.detectBandsRequested, self._open_band_workspace),
-        }
-        for key, (signal, _) in self._section_views.items():
-            signal.connect(partial(invoke, "processing", Command.OPEN_SECTION, key))
+        bar.processingSectionRequested.connect(partial(invoke, "processing", Command.OPEN_SECTION))
 
     def _dismiss_selection_menus(self) -> None:
         # These actions capture row IDs or a phase list when the popup opens.
@@ -113,19 +104,13 @@ class DesktopBindingsMixin:
             bind(panel.editRequested, Command.EDIT_BAND)
             panel.bandSelected.connect(guarded(self.select_band))
             panel.bandsChanged.connect(guarded(self._bands_changed))
-            panel.previewInvalidated.connect(guarded(self._clear_numerical_preview))
+            panel.previewInvalidated.connect(guarded(self._invalidate_numerical_preview))
             return
         if phase_output:
             bind(panel.saveRequested, Command.SAVE_PHASE_OUTPUT)
             bind(panel.exportRequested, Command.EXPORT_FIGURE)
             bind(panel.peakShapeChanged, Command.PEAK_SHAPE)
-            panel.layerToggled.connect(guarded(
-                lambda key, field, visible: self._set_subtraction_layers((key,), field, visible)
-            ))
-            panel.backgroundToggled.connect(guarded(
-                lambda visible: self._set_plot_layer_visible("subtraction_background_visible", visible)
-            ))
-            panel.displayChanged.connect(guarded(self._store_phase_display_settings))
+            bind(panel.displayChanged, Command.SET_PHASE_DISPLAY)
         else:
             bind(panel.previewRequested, Command.PREVIEW_PROCESSING)
             bind(panel.applyRequested, Command.APPLY_PROCESSING)
@@ -157,19 +142,18 @@ class DesktopBindingsMixin:
         return self.project_tree.current_object()
 
     def ask_new_name(self, current):
-        name, accepted = QInputDialog.getText(self, "Rename", "Name:", text=current)
+        name, accepted = QInputDialog.getText(self, tr("Rename"), tr("Name:"), text=current)
         return name if accepted else None
 
     def confirm_delete(self, kind, label):
-        detail = ("Its spectra will remain under No series." if kind == "series"
-                  else "This removes the spectrum and its project metadata.")
+        title, detail = delete_tree_prompt(kind, label)
         return QMessageBox.question(
-            self, tr("Delete project item"), tr("Delete '{label}'?").replace("{label}", label) + "\n\n" + tr(detail),
+            self, title, detail,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes
 
-    def refresh_tree_selection(self, kind=None, key=None) -> None:
-        self.project_tree_controller._changed(kind, key)
+    def refresh_tree_selection(self, kind=None, key=None, *, active_changed=False, removed_kind=None) -> None:
+        self.project_tree_controller._changed(kind, key, active_changed=active_changed, removed_kind=removed_kind)
 
     def set_fullscreen(self, enabled: bool) -> None:
         self._fullscreen_controller.set_fullscreen(enabled)
@@ -198,7 +182,17 @@ class DesktopBindingsMixin:
         self.candidate_workspace.set_unavailable(message)
 
     def show_processing_section(self, key: str) -> None:
-        if key == "calibration":
-            self.action_bar.reveal_processing_section(key)
-        _, show = self._section_views[key]
-        show()
+        if key == CALIBRATION_SECTION:
+            self._reveal_processing_section(key)
+            if self._active_processing_key == key:
+                return
+        renderer = {
+            "smooth": self._open_smooth_panel,
+            "background": self._open_background_panel,
+            "phase_deconvolution": self._open_phase_deconvolution_panel,
+            "bands": self._open_band_workspace,
+        }.get(key)
+        if renderer is None:
+            self._open_transform_panel(key)
+        else:
+            renderer()

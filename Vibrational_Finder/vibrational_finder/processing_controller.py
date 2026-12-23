@@ -1,22 +1,44 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import replace
-
-import numpy as np
+from dataclasses import dataclass, replace
+from math import isfinite
+from typing import TYPE_CHECKING
 
 from vibrational_finder.models import ObservedSpectrum
+from vibrational_finder.plugin_api.background import SpectrumView
 from vibrational_finder.plugin_host.background_history import background_input_digest, spectrum_view_for_background
-from vibrational_finder.processing_state import MAX_PROCESSING_OPERATIONS, ProcessingOperation, SpectrumProcessingState
+from vibrational_finder.processing_state import (
+    MAX_PROCESSING_OPERATIONS, ProcessingOperation, SpectrumProcessingState, recipe_checkpoint,
+)
 from vibrational_finder.profile_state import SpectrumProfileState
 from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.project_model import observed_by_id, original_observed_for
 from vibrational_finder.project_series import new_project_object_id
-from vibrational_finder.services.core_background import PreparedBackgroundResult
-from vibrational_finder.services.phase_deconvolution import (
-    PHASE_SUBTRACTION_METADATA, PhaseDeconvolutionFit, PhaseSubtractionFit, pack_subtraction,
-)
-from vibrational_finder.services.spectrum_processing import apply_processing_recipe, build_phase_subtraction_operation
+if TYPE_CHECKING:
+    from vibrational_finder.services.phase_deconvolution import PhaseDeconvolutionFit, PhaseSubtractionFit
+
+
+def can_replay_axis_only(operations) -> bool:
+    _, remaining = recipe_checkpoint(operations)
+    return all(operation.kind == "axis_offset" for operation in remaining)
+
+
+def _shift_axis(x, operation):
+    offset = float(operation.parameters.get("offset", 0.))
+    if not isfinite(offset):
+        raise ValueError("Invalid axis offset.")
+    return [float(value) + offset for value in x]
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedTransform:
+    generation: object
+    revision: int
+    spectrum: ObservedSpectrum
+    state: SpectrumProcessingState
+    original: ObservedSpectrum
+    needs_embed: bool
 
 
 class SpectrumProcessingController:
@@ -64,7 +86,18 @@ class SpectrumProcessingController:
     ) -> tuple[ObservedSpectrum, ObservedSpectrum, bool]:
         current = self._current(spectrum_id)
         original, needs_embed = self._original(spectrum_id)
-        result = apply_processing_recipe(original, state)
+        if can_replay_axis_only(state.operations):
+            samples, operations = recipe_checkpoint(state.operations)
+            start, y = samples if samples is not None else (original, original.y)
+            x = list(start.x)
+            for operation in operations:
+                x = _shift_axis(x, operation)
+            SpectrumView(tuple(x), tuple(y), start.x_unit, start.y_unit)
+            result = replace(original, x=x, y=list(y))
+        else:
+            from vibrational_finder.services.spectrum_processing import apply_processing_recipe
+
+            result = apply_processing_recipe(original, state, generation=self.document._generation)
         result = replace(
             result,
             id=current.id,
@@ -77,11 +110,31 @@ class SpectrumProcessingController:
         return result, original, needs_embed
 
     def preview(self, spectrum_id: str, operation: ProcessingOperation) -> ObservedSpectrum:
+        return self.prepare_transform(spectrum_id, operation).spectrum
+
+    def prepare_transform(self, spectrum_id: str, operation: ProcessingOperation) -> PreparedTransform:
         if operation.materialized is not None:
             raise ValueError("A saved result must be applied through its preview.")
+        generation, revision = self.document._generation, self.document.revision
         state = self._state_with_operation(spectrum_id, operation)
-        result, _original, _needs_embed = self._display_result(spectrum_id, state)
-        return result
+        profile = self._profile(spectrum_id)
+        if operation.kind == "axis_offset" and (
+            profile is None or len(profile.processing.operations) < MAX_PROCESSING_OPERATIONS
+        ):
+            current = self._current(spectrum_id)
+            original, needs_embed = self._original(spectrum_id)
+            x = _shift_axis(current.x, operation)
+            SpectrumView(tuple(x), tuple(current.y), current.x_unit, current.y_unit)
+            result = replace(current, x=x, y=list(current.y))
+        else:
+            result, original, needs_embed = self._display_result(spectrum_id, state)
+        return PreparedTransform(generation, revision, result, state, original, needs_embed)
+
+    def apply_transform(self, preview: PreparedTransform) -> ObservedSpectrum:
+        if preview.generation is not self.document._generation or preview.revision != self.document.revision:
+            raise ValueError("The spectrum or project changed. Preview again.")
+        return self._commit_result(preview.spectrum.id, preview.spectrum, preview.state,
+                                   preview.original, preview.needs_embed)
 
     def phase_subtraction_operation(
         self,
@@ -91,11 +144,15 @@ class SpectrumProcessingController:
         factor: float | None = None,
         fit_range: tuple[float, float] | None = None,
     ) -> ProcessingOperation:
+        from vibrational_finder.services.spectrum_processing import build_phase_subtraction_operation
+
         return build_phase_subtraction_operation(
             self._current(spectrum_id), self._current(reference_id), factor=factor, fit_range=fit_range,
         )
 
     def preview_phase_subtraction(self, spectrum_id: str, operation: ProcessingOperation) -> ObservedSpectrum:
+        from vibrational_finder.services.spectrum_processing import apply_processing_recipe
+
         if operation.kind != "phase_subtraction" or operation.parameters.get("input_id") != spectrum_id:
             raise ValueError("The subtraction does not belong to the selected spectrum.")
         return apply_processing_recipe(self._current(spectrum_id), SpectrumProcessingState([operation]))
@@ -122,6 +179,9 @@ class SpectrumProcessingController:
     def save_phase_subtraction(
         self, spectrum_id: str, fit: PhaseSubtractionFit, phases: dict[str, tuple[str, str]],
     ) -> ObservedSpectrum:
+        import numpy as np
+        from vibrational_finder.services.phase_deconvolution import PHASE_SUBTRACTION_METADATA, pack_subtraction
+
         observed = self._current(spectrum_id)
         x, y = np.asarray(observed.x), np.asarray(observed.y)
         order = np.argsort(x)
@@ -163,6 +223,8 @@ class SpectrumProcessingController:
         *,
         output: str = "component",
     ) -> ObservedSpectrum:
+        import numpy as np
+
         observed = self._current(spectrum_id)
         estimated = fit.estimated_band_counts is not None
         if estimated and not 0 <= multiplier <= 1:
@@ -226,11 +288,7 @@ class SpectrumProcessingController:
         return derived
 
     def commit(self, spectrum_id: str, operation: ProcessingOperation) -> ObservedSpectrum:
-        if operation.materialized is not None:
-            raise ValueError("A saved result must be applied through its preview.")
-        state = self._state_with_operation(spectrum_id, operation)
-        result, original, needs_embed = self._display_result(spectrum_id, state)
-        return self._commit_result(spectrum_id, result, state, original, needs_embed)
+        return self.apply_transform(self.prepare_transform(spectrum_id, operation))
 
     def commit_materialized_background(
         self,
@@ -279,6 +337,8 @@ class SpectrumProcessingController:
             raise ValueError(f"The spectrum input changed. Preview the {method} again.")
         state = self._state_with_operation(spectrum_id, operation)
         original, needs_embed = self._original(spectrum_id)
+        from vibrational_finder.services.core_background import PreparedBackgroundResult
+
         background = operation.materialized_background
         if background is not None and isinstance(background.background_result, PreparedBackgroundResult):
             accepted = background.background_result.accept(self.document._generation, spectrum_id, revision, background)

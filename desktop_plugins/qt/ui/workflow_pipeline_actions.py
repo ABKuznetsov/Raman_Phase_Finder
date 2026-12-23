@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer
@@ -13,10 +13,9 @@ from PySide6.QtWidgets import (
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.core.task_manager import TaskStatus
 from vibrational_finder.io.workflow_recipe import read_workflow_recipe
-from vibrational_finder.plugin_api.analysis import GAIN_SLOT, MATCH_SLOT
+from vibrational_finder.apps.frontend_workflows import apply_recipe_overrides, installed_workflows, recipe_methods, recipe_steps
 from vibrational_finder.plugin_api.artifacts import ScientificArtifact
 from vibrational_finder.plugin_api.common import ArtifactRef
-from vibrational_finder.plugin_api.processing import TRANSFORM_SLOT
 from vibrational_finder.plugin_api.workflow import (
     ArtifactBinding, PipelineDefinition, PipelineMethodInfo, PipelinePort, PipelineRunRequest,
 )
@@ -24,9 +23,6 @@ from vibrational_finder.plugin_host.pipeline_runtime import PipelineOutcome, Pip
 from vibrational_finder.plugins import RegisteredContribution
 from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
-
-
-_OVERRIDABLE_SLOTS = frozenset({MATCH_SLOT, GAIN_SLOT, TRANSFORM_SLOT})
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +81,7 @@ class _WorkflowInputsDialog(QDialog):
         self.setMinimumWidth(540)
         layout = QVBoxLayout(self)
         self._definition = definition
+        self._steps = recipe_steps(definition, methods)
         self._method_selection: dict[str, QComboBox] = {}
         if recipe_path is not None:
             description = QLabel(
@@ -110,16 +107,13 @@ class _WorkflowInputsDialog(QDialog):
             layout.addWidget(steps)
         form = QFormLayout()
         layout.addLayout(form)
-        for step in definition.steps:
-            if recipe_path is None or step.slot not in _OVERRIDABLE_SLOTS:
-                continue
-            alternatives = tuple(item for item in methods if item.slot == step.slot and item.method != step.method)
-            if not alternatives:
+        for step in self._steps:
+            if recipe_path is None or not step.alternatives:
                 continue
             combo = QComboBox()
             combo.setObjectName(f"workflow-method-{step.id}")
             combo.addItem("Use the recipe's method and settings", None)
-            for item in alternatives:
+            for item in step.alternatives:
                 combo.addItem(f"{item.label} · {item.method.plugin_id} {item.method.version}", item)
                 combo.setItemData(combo.count() - 1, item.method.contribution_id, Qt.ItemDataRole.ToolTipRole)
             i18n.caption(combo, "Select another method for this run with its defaults. The recipe is not changed.", "setToolTip")
@@ -165,21 +159,9 @@ class _WorkflowInputsDialog(QDialog):
         return tuple(bindings)
 
     def definition_for_run(self) -> PipelineDefinition:
-        if not self._method_selection:
-            return self._definition
-        steps = []
-        for step in self._definition.steps:
-            combo = self._method_selection.get(step.id)
-            override = combo.currentData() if combo is not None else None
-            if isinstance(override, PipelineMethodInfo):
-                parameters = dict(override.default_parameters)
-                # The limit and background state describe the inputs/run, not the scorer.
-                for key in ("result_limit", "background_corrected"):
-                    if key in parameters and key in step.parameters:
-                        parameters[key] = step.parameters[key]
-                step = replace(step, method=override.method, parameters=parameters)
-            steps.append(step)
-        return replace(self._definition, steps=tuple(steps))
+        overrides = tuple((key, combo.currentData().method) for key, combo in self._method_selection.items()
+                          if combo.currentData() is not None)
+        return apply_recipe_overrides(self._definition, self._steps, overrides)
 
 
 class WorkflowPipelineFlow(QObject):
@@ -211,10 +193,7 @@ class WorkflowPipelineFlow(QObject):
         self.job.cancelled.connect(self._cancelled)
 
     def _choices(self) -> dict[str, RegisteredContribution]:
-        return {
-            f"{entry.contribution.label} · {entry.plugin_id} / {entry.contribution.id} {entry.plugin_version}": entry
-            for entry in self.runtime.available() if entry.release is not None
-        }
+        return {item.choice.label: item.provider for item in installed_workflows(self.runtime)}
 
     def _running_changed(self, running: bool) -> None:
         self.dialog.set_workflow_running(running)
@@ -310,8 +289,7 @@ class WorkflowPipelineFlow(QObject):
             if missing:
                 self.dialog.set_status("Save a result for each missing workflow input: " + ", ".join(missing))
                 return
-            methods = (self.runtime.available_methods() if recipe_path is not None
-                       and any(step.slot in _OVERRIDABLE_SLOTS for step in definition.steps) else ())
+            methods = recipe_methods(definition, self.runtime) if recipe_path is not None else ()
             picker = _WorkflowInputsDialog(definition, artifacts, self.dialog, recipe_path=recipe_path,
                                            methods=methods)
             try:
@@ -342,6 +320,10 @@ class WorkflowPipelineFlow(QObject):
         count = len(outcome.artifacts)
         message = ("Workflow complete. One result added. Save the project to keep it."
                    if count == 1 else f"Workflow complete. {count} results added. Save the project to keep them.")
+        if outcome.reused_steps:
+            message += "\n" + i18n.tr("Scientific Core reused {count} of {total} steps.").format(
+                count=len(outcome.reused_steps), total=len(outcome.prepared.steps),
+            )
         if outcome.result.warnings:
             message += "\n" + "\n".join(outcome.result.warnings)
         self.dialog.set_status(message)

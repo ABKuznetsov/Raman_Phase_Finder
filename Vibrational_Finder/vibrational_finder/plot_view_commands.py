@@ -8,7 +8,7 @@ from dataclasses import asdict
 from math import isfinite
 from typing import TYPE_CHECKING
 
-from vibrational_finder.interface_model.plot_controls import ASPECT_RATIOS, PLOT_CONTROLS
+from vibrational_finder.interface_model.plot_controls import ASPECT_RATIOS, PHASE_DISPLAY, PLOT_CONTROLS, trace_setting
 from vibrational_finder.plot_settings import PlotViewSettings, finder_plot_defaults
 
 if TYPE_CHECKING:
@@ -26,11 +26,8 @@ _PROJECT_DEFAULTS = {
 } | {
     "aspect_mode": "Fit",
     "all_observed_black": False,
-    "subtraction_background_visible": True,
-    "subtraction_removed_markers": True,
-    "subtraction_remaining_markers": True,
-    "subtraction_experiment_visible": False,
-    "subtraction_residual_visible": True,
+    **{trace_setting(key): default for _, key, default in PHASE_DISPLAY.traces},
+    "phase_peak_shapes": {},
     "subtraction_phase_layers": {},
     "single_legend_positions": {},
     "multi_legend_positions": {},
@@ -71,11 +68,19 @@ def _compatible(value: object, default: object) -> bool:
     return type(value) is type(default)
 
 
+def plot_appearance_value(stored: Mapping[str, object], key: str):
+    if key == "aspect_mode":
+        return plot_aspect_mode(stored)
+    if key == "multi_phase_legend_mode":
+        return multi_legend_mode(stored)
+    default = _PROJECT_DEFAULTS[key]
+    value = stored.get(key, default)
+    return value if _valid_change(key, value) else default
+
+
 def resolve_plot_view_settings(stored: Mapping[str, object]) -> PlotViewSettings:
-    values = {}
-    for key, default in _VIEW_DEFAULTS.items():
-        value = stored.get(LAYER_FIELDS.get(key, key), default)
-        values[key] = value if _compatible(value, default) else default
+    values = {key: plot_appearance_value(stored, LAYER_FIELDS.get(key, key)) for key in _VIEW_DEFAULTS
+              if key != "aspect_ratio"}
     mode = plot_aspect_mode(stored)
     ratio = ASPECT_RATIOS.get(mode)
     if mode == "Custom":
@@ -86,6 +91,17 @@ def resolve_plot_view_settings(stored: Mapping[str, object]) -> PlotViewSettings
     values["aspect_ratio"] = ratio
     values["multi_phase_legend_mode"] = multi_legend_mode(stored)
     return PlotViewSettings(**values)
+
+
+def reference_plot_options(stored: Mapping[str, object]) -> dict[str, bool]:
+    return {option: plot_appearance_value(stored, key) for option, key in (
+        ("show_profiles", "layer_phase_profiles_visible"),
+        ("show_bands", "layer_phase_ticks_visible"),
+        ("show_peak_markers", "layer_reference_peak_markers_visible"),
+        ("show_reference_ticks", "layer_reference_shift_ticks_visible"),
+        ("show_mode_labels", "layer_reference_mode_labels_visible"),
+        ("show_assignment_labels", "layer_reference_assignment_labels_visible"),
+    )}
 
 
 def valid_plot_patch(changes: Mapping[str, object]) -> bool:
@@ -123,8 +139,31 @@ def _valid_change(key: str, value: object) -> bool:
     default = _PROJECT_DEFAULTS[key]
     if not _compatible(value, default) or type(default) is int and type(value) is not int:
         return False
+    if key in {"top_axis_scale", "bottom_axis_scale"}:
+        return value in {"nm", "wavenumber"}
+    if key == "marker_shape":
+        return value in {"Circle", "Triangle", "Diamond", "Square"}
+    if key == "grid_alpha":
+        return 0. <= value <= 1.
+    if type(default) in {int, float}:
+        limits = {
+            "custom_aspect_width": (0.01, 1000.), "custom_aspect_height": (0.01, 1000.),
+            "axis_width": (0.1, 20.), "grid_width": (0.1, 20.),
+            "observed_width": (0.1, 20.), "calculated_width": (0.1, 20.),
+            "tick_length": (0, 48), "plot_border_width": (0, 20), "marker_size": (1, 64),
+        }
+        if key.endswith("_font_size"):
+            return 1 <= value <= 72
+        if key.endswith("_tick_spacing"):
+            return 0. <= value <= 1.e9
+        if key in limits:
+            low, high = limits[key]
+            return low <= value <= high
     if key in {"single_legend_positions", "multi_legend_positions"}:
         return isinstance(value, dict) and all(isinstance(owner, str) and _position(pos) for owner, pos in value.items())
+    if key == "phase_peak_shapes":
+        return all(isinstance(spectrum_id, str) and isinstance(shape, list) and len(shape) == 2
+                   and all(isinstance(value, str) and value for value in shape) for spectrum_id, shape in value.items())
     if key == "subtraction_phase_layers":
         return isinstance(value, dict) and all(
             isinstance(phase, str) and isinstance(options, dict) and all(

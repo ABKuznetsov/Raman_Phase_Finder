@@ -6,6 +6,7 @@ from typing import Mapping
 import numpy as np
 
 from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.plugin_api.background import SpectrumView
@@ -13,6 +14,7 @@ from vibrational_finder.plugin_api.processing import SmoothingResult
 from vibrational_finder.preprocessing import normalize_y
 from vibrational_finder.processing_state import (
     MATERIALIZED_BACKGROUND_OPERATION, MATERIALIZED_SMOOTHING_OPERATION, ProcessingOperation, SpectrumProcessingState,
+    recipe_checkpoint,
 )
 from vibrational_finder.services.preprocessing_service import (
     estimate_background,
@@ -242,10 +244,18 @@ def _replay_operations(
     x: np.ndarray,
     y: np.ndarray,
     operations: list[ProcessingOperation],
+    trace: ObservedSpectrum,
+    generation: object,
 ) -> tuple[np.ndarray, np.ndarray]:
+    processing = ProcessingStep(generation, port="recipe")
     for operation in operations:
         checkpoint()
-        x, y = _apply_operation(x, y, operation)
+        if operation.kind in {"background", "smooth"}:
+            y = processing.array(operation.kind, operation.parameters, x, y, trace,
+                                 lambda: _apply_operation(x, y, operation)[1])
+            processing = processing.then(operation.kind)
+        else:
+            x, y = _apply_operation(x, y, operation)
         if not len(x) or len(x) != len(y) or not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
             raise ValueError(f"Processing operation {operation.kind!r} produced invalid spectrum data.")
     return x, y
@@ -254,26 +264,23 @@ def _replay_operations(
 def apply_processing_recipe(
     original: ObservedSpectrum,
     state: SpectrumProcessingState,
+    *, generation: object = None,
 ) -> ObservedSpectrum:
     """Replay from the latest stored checkpoint, or from the original measurement."""
-    first = 0
     start_x, start_y = original.x, original.y
     x_unit, y_unit = original.x_unit, original.y_unit
-    for index in range(len(state.operations) - 1, -1, -1):
-        samples = state.operations[index].materialized_samples
-        if samples is not None:
-            view, start_y = samples
-            start_x = view.x
-            x_unit, y_unit = view.x_unit, view.y_unit
-            first = index + 1
-            break
+    samples, operations = recipe_checkpoint(state.operations)
+    if samples is not None:
+        view, start_y = samples
+        start_x = view.x
+        x_unit, y_unit = view.x_unit, view.y_unit
     x = np.asarray(start_x, dtype=float).copy()
     y = np.asarray(start_y, dtype=float).copy()
     if x.ndim != 1 or y.ndim != 1 or len(x) != len(y) or not len(x):
         raise ValueError("Spectrum coordinates and intensities must be equally sized non-empty arrays.")
     if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
         raise ValueError("Spectrum coordinates and intensities must be finite.")
-    operations = state.operations[first:]
     if operations:
-        x, y = run_core_task(lambda: _replay_operations(x, y, operations))
+        trace = replace(original, x_unit=x_unit, y_unit=y_unit)
+        x, y = run_core_task(lambda: _replay_operations(x, y, operations, trace, generation))
     return replace(original, x=x.tolist(), y=y.tolist(), x_unit=x_unit, y_unit=y_unit)

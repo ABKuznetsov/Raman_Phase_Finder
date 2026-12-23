@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vibrational_finder.services.project_maps import MapLayer
 
 from vibrational_finder.core.models import CandidateRecord
 from vibrational_finder.metadata import APP_NAME
@@ -27,6 +31,7 @@ class ProjectUiState:
     plot_view_settings: dict[str, object] = field(default_factory=dict)
     tree_expansion_state: dict[str, bool] = field(default_factory=dict)
     search_mode: str = ""
+    phase_search_options: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -51,6 +56,10 @@ class VibrationalProjectState:
     working_references: list[VibrationalMatchResult] = field(default_factory=list)
     visible_working_reference_keys: set[str] = field(default_factory=set)
     artifacts: tuple[ScientificArtifact, ...] = ()
+    maps: tuple[MapLayer, ...] = ()
+    # Disk generation is runtime state, never serialized as project content.
+    _file_token: str | None = field(default=None, repr=False, compare=False)
+    _legacy_archive: bool = field(default=False, repr=False, compare=False)
 
     def normalize(self) -> "VibrationalProjectState":
         from vibrational_finder.project_model import normalize_project_state

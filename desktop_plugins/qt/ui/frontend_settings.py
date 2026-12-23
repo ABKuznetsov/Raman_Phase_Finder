@@ -110,7 +110,7 @@ class InterfaceDialog(QDialog):
 
     def save(self):
         try:
-            self.model.save(self.frontend.currentData(), self.language.currentData(), self.scale_values())
+            notice = self.model.save(self.frontend.currentData(), self.language.currentData(), self.scale_values())
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, self.windowTitle(), str(exc))
             return
@@ -119,6 +119,8 @@ class InterfaceDialog(QDialog):
             parent.interface_scale = self.model.scale
             parent._applied_density = None
             parent._update_interface_scaling()
+        if notice:
+            QMessageBox.information(self, tr("Shell"), notice)
         self.accept()
 
 

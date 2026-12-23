@@ -12,6 +12,7 @@ from vibrational_finder.metadata import APP_VERSION
 
 OPTIONS = ("qt", "scipy", "numpy", "formats", "ru")
 REQUIRES = {"qt": {"scipy", "numpy"}, "scipy": {"numpy"}, "formats": {"scipy", "numpy"}}
+QT_SETUP_NEEDED = "Qt libraries are missing or incompatible. Continue with Qt to install them, or select Tk to work without downloads."
 
 
 def system_language() -> str:
@@ -94,18 +95,18 @@ def selection(options: set[str], removed: str = "") -> set[str]:
 
 def inventory(root: Path, sci: Path):
     """Keep environments separate when checking whether a download is needed."""
-    from setup_runtime import _candidate_roots
-    from runtime_candidates import environment_info, managed_pythons, discovered_pythons
+    from setup_runtime import _candidate_roots, active_packages
+    from runtime_candidates import environment_info
 
-    common = [Path(sys.executable), *managed_pythons(sci), *discovered_pythons()]
+    common = [Path(sys.executable)]
     cache = {}
     result = {}
     for frontend in ("qt", "tkinter"):
         paths = [_python(home) for home in _candidate_roots(root, sci, frontend)]
         result[frontend] = []
-        for path in dict.fromkeys(paths + common):
+        for path in paths or common:
             if path not in cache:
-                cache[path] = environment_info(path)
+                cache[path] = environment_info(path, active_packages(sci, path))
             if cache[path].get("python"):
                 result[frontend].append(cache[path])
     return result
@@ -237,6 +238,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
     busy = False
     checks = []
     mac_package = sys.platform == "darwin" and (root / "toolkit/python-target.txt").is_file()
+    check_downloads = mac_package or (sys.platform == "win32" and (first_run or error == QT_SETUP_NEEDED))
     downloads = {}
     available = set()
     network = tk.StringVar(win)
@@ -284,8 +286,8 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         display_profile()
     if mac_package and error:
         current = current & {"ru"}
-    if error or (offline() and not mac_package):
-        label(error[:250] or t("Offline: only local files can be used."),
+    if error or (offline() and not check_downloads):
+        label(t(error)[:250] if error else t("Offline: only local files can be used."),
               foreground="#bf3450")
     auto_qt = first_run and not error
     if auto_qt and not offline():
@@ -341,14 +343,13 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
             start.configure(text=t("Continue with Qt"))
         else:
             start.configure(text=t("Start Tk"))
-        if mac_package:
+        if check_downloads:
             controls(not busy)
 
     steps = {
         "ru": t("Preparing Russian translation…"),
         "qt": t("Preparing Qt interface…"),
         "check": t("Checking environments…"),
-        "venv": t("Creating a private environment…"),
         "pip": "Подключаемся к PyPI…" if ru else "Connecting to PyPI…",
         "resolve": "Проверяем зависимости" if ru else "Resolving dependencies",
         "download": "Скачиваем" if ru else "Downloading",
@@ -381,7 +382,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
             events.put(("done", result))
 
     def waiting_for_qt():
-        return mac_package and auto_qt and not local_formats and (
+        return check_downloads and auto_qt and not local_formats and (
             checking or ("qt" not in available and environments is None)
         )
 
@@ -398,7 +399,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
     def controls(enabled):
         for widget in (*checks, start):
             widget.state(["!disabled" if enabled else "disabled"])
-        if mac_package:
+        if check_downloads:
             for key, widget in downloads.items():
                 # Previously selected options can always be switched off.
                 if key not in available and not flags[key].get() and not (
@@ -463,7 +464,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 fit()
             elif kind == "inventory":
                 environments = value
-                if mac_package:
+                if check_downloads:
                     try:
                         local_qt = has_packages(root, "qt", selection({"qt"}), environments.get("qt", []))
                         local_formats = local_qt and has_packages(
@@ -489,7 +490,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 bar.stop()
                 bar.grid_remove()
                 status.set("")
-                if mac_package:
+                if mac_package or (check_downloads and flags["qt"].get()):
                     for key in downloads:
                         flags[key].set(False)
                     refresh()
@@ -531,7 +532,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         checks.append(check)
         downloads[key] = check
         label(note, indent=26)
-    if mac_package:
+    if check_downloads:
         downloads["qt"] = desktop_choices["qt"]
         line = ttk.Frame(frame)
         line.grid(sticky="ew", pady=(6, 0))
@@ -580,7 +581,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
 
     win.minsize(min(width, 420), 260)
     refresh()
-    if mac_package:
+    if check_downloads:
         probe()
     win.after(80, fit)
     win.deiconify()

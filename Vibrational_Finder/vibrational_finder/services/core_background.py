@@ -9,10 +9,11 @@ import json
 from pathlib import Path
 
 from vibrational_finder.cancellation import checkpoint, current_runtime_checkpoint
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.scientific_core_runtime import require_scientific_core
 from vibrational_finder.core.scientific_options import ARPLS_METHOD
 from vibrational_finder.core.task_runtime import run_core_task
-from vibrational_finder.plugin_api.background import BackgroundResult, BaselineEstimate, Scalar, SpectrumView
+from vibrational_finder.plugin_api.background import BASELINE_SLOT, BackgroundResult, BaselineEstimate, Scalar, SpectrumView
 from vibrational_finder.plugin_host.background_history import MaterializedBackground, background_input_digest
 from vibrational_finder.project_series import new_project_object_id
 
@@ -45,7 +46,7 @@ def prepare_arpls_background(
     from scientific_core.runtime import ExecutionOutcome
     from scientific_core.runtime.context import current_execution
     from scientific_core.sdk import Application
-    from vibrational_finder.services import preprocessing_service
+    from vibrational_finder.plugin_host.numerical_methods import execute_numerical_method
 
     project_id = "raman.background-preview"
     requested = dict(parameters)
@@ -62,13 +63,17 @@ def prepare_arpls_background(
 
     def calculate(inputs, parameter_snapshot):
         (_, frozen), = inputs
-        view = SpectrumView(*json.loads(frozen.snapshot.payload))
+        if frozen.snapshot.payload != input_digest.encode("ascii"):
+            raise ValueError("The preview input changed before execution.")
         options = json.loads(parameter_snapshot.payload)
         # A direct Core method gets a fresh context. Reattach the Finder checkpoint to it.
         token = current_runtime_checkpoint.set(current_execution().checkpoint)
         try:
             checkpoint()
-            result = preprocessing_service.correct_background_arpls(view, log10_lambda=options.get("log10_lambda"))
+            values = {"log10_lambda": options["log10_lambda"]} if options.get("log10_lambda") is not None else {}
+            result = execute_numerical_method(
+                BASELINE_SLOT, ARPLS_METHOD, spectrum, values, processing=ProcessingStep(generation),
+            ).result
             checkpoint()
         finally:
             current_runtime_checkpoint.reset(token)
@@ -88,7 +93,7 @@ def prepare_arpls_background(
     app = Application()
     opened = app.store.create(project_id)
     source = ObjectRevision(
-        source_ref, Snapshot(input_schema, _encoded((spectrum.x, spectrum.y, spectrum.x_unit, spectrum.y_unit))),
+        source_ref, Snapshot(input_schema, input_digest.encode("ascii")),
     )
     app.commands.apply("capture-background-input", ProjectChange(opened.revision, revisions=(source,)))
     app.contracts.register(contract)

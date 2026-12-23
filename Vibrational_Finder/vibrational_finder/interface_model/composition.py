@@ -89,7 +89,7 @@ def build_plan(app, spec: DesktopInterfaceSpec, schemas):
             *(b.command for b in spec.processing_history_buttons),
             Command.OPEN_SECTION, Command.CLOSE_SECTION, Command.PLUGIN_TOOL,
             Command.PREVIEW_PROCESSING, Command.APPLY_PROCESSING, Command.CANCEL_PROCESSING,
-            Command.SAVE_PHASE_OUTPUT, Command.EXPORT_FIGURE,
+            Command.SAVE_PHASE_OUTPUT, Command.SET_PHASE_DISPLAY, Command.EXPORT_FIGURE,
             Command.ADD_BAND, Command.DELETE_BAND, Command.EDIT_BAND, Command.PEAK_SHAPE,
         )),
         "details": component("tab.details", inputs=(selected,), properties=label),

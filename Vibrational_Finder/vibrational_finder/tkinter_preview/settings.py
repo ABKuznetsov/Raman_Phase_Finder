@@ -65,10 +65,8 @@ class InterfaceDialog(tk.Toplevel):
         extra = ttk.Frame(outer)
         extra.grid(sticky="ew", pady=10)
         self.theme = tk.StringVar(self, desktop.preferences["theme"])
-        self.grid_flag = tk.BooleanVar(self, desktop.preferences["grid"])
         for key, label in (("dark", "Dark"), ("light", "Light")):
             caption(ttk.Radiobutton(extra, value=key, variable=self.theme), label).pack(side="left", padx=4)
-        caption(ttk.Checkbutton(extra, variable=self.grid_flag), "Plot grid").pack(side="right")
         actions = ttk.Frame(outer)
         actions.grid(sticky="ew", pady=(6, 0))
         caption(ttk.Button(actions, command=desktop.configure_components), "Configure components…").pack(side="left")
@@ -113,13 +111,15 @@ class InterfaceDialog(tk.Toplevel):
         except ValueError:
             messagebox.showerror(self.title(), tr("Invalid interface scale."), parent=self)
             return
-        options = {"theme": self.theme.get(), "grid": self.grid_flag.get()}
+        options = {**self.desktop.preferences, "theme": self.theme.get()}
         try:
-            self.model.save(self._shell(), self.model.languages[self.language.get()], scale)
+            notice = self.model.save(self._shell(), self.model.languages[self.language.get()], scale)
             if options != self.desktop.preferences:
                 appearance.save_preferences(**options)
         except (OSError, ValueError) as exc:
             messagebox.showerror(self.title(), str(exc), parent=self)
             return
         self.desktop.apply_settings(options, scale)
+        if notice:
+            messagebox.showinfo(tr("Shell"), notice, parent=self)
         self.destroy()

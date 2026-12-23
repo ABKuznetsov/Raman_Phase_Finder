@@ -1,33 +1,33 @@
 {
   "app_id": "ir_raman_phase_finder",
   "name": "Raman Phase Finder",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "channel": "stable",
-  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.0.4",
+  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.0.5",
   "assets": [
+    {
+      "name": "Raman_Phase_Finder_Setup_1.0.5.exe",
+      "type": "installer",
+      "platform": "windows",
+      "arch": "x86_64",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.5/Raman_Phase_Finder_Setup_1.0.5.exe",
+      "sha256": "694f57d2644eabc61a7e4548581ee632e5b561087fe4600b46db57021da18c67",
+      "size_bytes": 28889900
+    },
     {
       "name": "Raman_Phase_Finder_macOS_1.0.4.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
+      "version": "1.0.4",
       "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_macOS_1.0.4.pkg",
       "sha256": "b2f596408838ffac93cc738939d6b44a1fda974857004cb4dbf3fd173211cb12",
       "size_bytes": 28756929
-    },
-    {
-      "name": "Raman_Phase_Finder_Setup_1.0.4.exe",
-      "type": "installer",
-      "platform": "windows",
-      "arch": "x86_64",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_Setup_1.0.4.exe",
-      "sha256": "9d5baa6198f621b09ec4b4c853f442d8653625b7e05cf8b9d8fd1ea18d3e05db",
-      "size_bytes": 28789890
     }
   ],
   "summary": [
-    "Windows x64 and Apple Silicon installers include Python and Tcl/Tk for offline use.",
-    "Separate shell, Scientific Core and plugin updates.",
-    "Plugin SDK, instrument profiles and excitation wavelength at import.",
-    "Keep 1.0.2 if you need OpenSpecy, Oulu CRD, WURM or measured phase subtraction."
+    "Windows x64 update with bundled Python, Tk, Scientific Core, Qt and Russian plugins.",
+    "Shared desktop contract for Tk and Qt, single-file projects and in-place installer updates.",
+    "The Apple Silicon installer remains at version 1.0.4."
   ]
 }

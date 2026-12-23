@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from vibrational_finder.plugin_api.frontend import ALL_SELECTED, ONE_SPECTRUM
+
 from .language import Labelled
 
 from .commands import Command
@@ -22,27 +24,32 @@ PHASE_LEGEND_CHOICES = (
     ("hidden", "Hidden"),
 )
 SUBTRACTION_LAYER_OPTIONS = (
-    ("Visible", "visible", True), ("Phase profile", "profile", False), ("Gaussians", "gaussians", False),
-    ("Markers", "markers", True), ("Wavenumbers", "positions", False),
-    ("Mode labels", "modes", False), ("Vibration assignments", "assignments", False),
+    ("Profile", "profile", False), ("Modes", "modes", False),
+    ("Vibration", "assignments", False), ("Marker", "markers", True),
+    ("Wavenumbers", "positions", False), ("Components", "gaussians", False),
+    ("Visible", "visible", True),
 )
+
+
 @dataclass(frozen=True, slots=True)
 class PhaseDisplaySpec:
     columns: tuple[tuple[str, str, bool], ...]
     traces: tuple[tuple[str, str, bool], ...]
 
-    def controls(self):
-        for label, key, default in self.traces + self.columns:
-            layer = {"profile": "profiles", "markers": "lines"}.get(key, key)
-            yield "raman.phase." + layer, label, default
-
 
 PHASE_DISPLAY = PhaseDisplaySpec(
-    columns=(("Profile", "profile", False), ("Modes", "modes", False),
-             ("Vibration", "assignments", False), ("Marker", "markers", True)),
+    columns=SUBTRACTION_LAYER_OPTIONS,
     traces=(("Experiment", "experiment", False), ("Residual (dashed)", "residual", True),
-            ("Background", "background", True)),
+            ("Background", "background", True), ("Removed band markers", "removed_markers", True),
+            ("Remaining band markers", "remaining_markers", True)),
 )
+
+
+def trace_setting(field):
+    suffix = "" if field in ("removed_markers", "remaining_markers") else "_visible"
+    return f"subtraction_{field}{suffix}"
+
+
 PLOT_LAYER_TOGGLES = (
     ("Grid", "grid_visible", False, ""),
     ("Reference profile", "layer_phase_profiles_visible", True, ""),
@@ -88,7 +95,7 @@ class PlotControlSpec:
 
 
 PLOT_CONTROLS = PlotControlSpec(
-    display_modes=(("One", "One spectrum"), ("All selected", "All selected")),
+    display_modes=((ONE_SPECTRUM, "One spectrum"), (ALL_SELECTED, "All selected")),
     display_tooltip="One: show only the active spectrum.\n"
                     "All selected: show checked spectra compatible with the displayed method and units.",
     aspect_modes=("Fit", "1:1", "2:1", "4:3", "16:9", "Custom", "4:2", "Vertical 4:2", "18:6"),
@@ -96,7 +103,7 @@ PLOT_CONTROLS = PlotControlSpec(
     toggles=(
         ToggleSpec("normalize", Command.NORMALIZE_DISPLAY, "Normalize",
                    "Scale each displayed spectrum to 0–1 before stacking. Does not modify the data."),
-        ToggleSpec("calibrate", Command.CALIBRATE_AXIS, "Calibrate", "Apply axis calibration"),
+        ToggleSpec("calibrate", Command.CALIBRATE_AXIS, "Calibrate", "Preview a correction to the spectral axis"),
         ToggleSpec("all_black", Command.ALL_OBSERVED_BLACK, "All black",
                    "Show all experimental spectra in black. Turn off to restore their colors. "
                    "Phase markers and reference curves keep their colors."),
@@ -109,3 +116,16 @@ PLOT_CONTROLS = PlotControlSpec(
     layer_toggles=PLOT_LAYER_TOGGLES,
     subtraction_layers=SUBTRACTION_LAYER_OPTIONS,
 )
+
+
+DISPLAY_MODES = frozenset(mode for mode, _ in PLOT_CONTROLS.display_modes)
+DISPLAY_COMMANDS = (Command.DISPLAY_MODE, Command.DISPLAY_OFFSET, Command.NORMALIZE_DISPLAY)
+
+
+def valid_display_value(command: str, value: object) -> bool:
+    if command == Command.DISPLAY_MODE:
+        return type(value) is str and value in DISPLAY_MODES
+    if command == Command.DISPLAY_OFFSET:
+        offset = PLOT_CONTROLS.offset
+        return type(value) is int and offset.minimum <= value <= offset.maximum
+    return command == Command.NORMALIZE_DISPLAY and type(value) is bool

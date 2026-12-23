@@ -124,13 +124,15 @@ class CustomAnalysisFlow(QObject):
         self.job.cancelled.connect(self._cancelled)
 
     def start(self, ref: ArtifactRef) -> None:
+        from vibrational_finder.interface_model.scientific_results import analysis_choice
+
         if self.job.is_running():
             return
         if self.owner.document._generation is not self._generation:
             self.dialog.set_status("The project changed. Close and reopen Scientific results.")
             return
         choices = {
-            f"{spec.label} · {spec.method.plugin_id} / {spec.method.contribution_id} {spec.method.version}": spec
+            analysis_choice(spec).label: spec
             for spec in self.work.methods_for(ref.kind)
         }
         if not choices:

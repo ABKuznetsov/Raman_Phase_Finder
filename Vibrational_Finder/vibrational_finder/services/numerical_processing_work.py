@@ -1,23 +1,37 @@
-"""Detached, cancellable smoothing and measured-band preview work."""
+"""Detached, cancellable processing previews for approved methods."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 from vibrational_finder.cancellation import current_cancel_event
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.models import SignalKind
+from vibrational_finder.core.scientific_options import BandDetectionOptions, NATIVE_BAND_DETECTOR, native_smoothing_method
 from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.models import SpectralBand
-from vibrational_finder.plugin_api.background import MethodRef, Scalar, SpectrumView
+from vibrational_finder.plugin_api.background import BackgroundResult, MethodRef, Scalar, SpectrumView
+from vibrational_finder.plugin_api.common import freeze_parameters
 from vibrational_finder.plugin_api.processing import (
-    BandDetectionResult, SmoothingResult,
+    BAND_DETECTION_SLOT, SMOOTHING_SLOT, BandDetectionResult, SmoothingResult,
 )
+from vibrational_finder.plugin_host.background_history import background_input_digest, spectrum_view_for_background
 from vibrational_finder.plugin_host.numerical_methods import execute_numerical_method
+from vibrational_finder.plugin_host.smoothing_history import MaterializedSmoothing
+from vibrational_finder.processing_state import MATERIALIZED_SMOOTHING_OPERATION, ProcessingOperation
 
 if TYPE_CHECKING:
     from vibrational_finder.plugin_host.background_releases import BackgroundReleases
+
+
+def builtin_method(slot, parameters):
+    if slot == SMOOTHING_SLOT:
+        return native_smoothing_method(parameters["method"]), parameters
+    if slot == BAND_DETECTION_SLOT:
+        return NATIVE_BAND_DETECTOR, asdict(BandDetectionOptions(**parameters))
+    raise ValueError("Unknown processing method.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,11 +48,29 @@ class NumericalPreviewRequest:
     releases: BackgroundReleases | None = None
     document_revision: int | None = None
 
+    @classmethod
+    def snapshot(cls, document, spectrum, slot, method, parameters, releases=None):
+        view = spectrum_view_for_background(spectrum)
+        profile = document.state.profile_states.get(spectrum.id)
+        return cls(document._generation, spectrum.id, profile.processing.revision if profile else 0,
+                   background_input_digest(view), view, spectrum.kind, slot, method,
+                   freeze_parameters(parameters), releases,
+                   document.revision if slot == BAND_DETECTION_SLOT else None)
+
+    def materialize(self, result: SmoothingResult) -> MaterializedSmoothing:
+        return MaterializedSmoothing(self.method, self.input_digest, self.parameters, self.spectrum, result)
+
+    def commit_smoothing(self, controller, saved: MaterializedSmoothing):
+        operation = ProcessingOperation(MATERIALIZED_SMOOTHING_OPERATION, materialized_smoothing=saved)
+        return controller.commit_materialized_smoothing(
+            self.spectrum_id, operation, expected_processing_revision=self.processing_revision,
+            expected_input_digest=self.input_digest)
+
 
 @dataclass(frozen=True, slots=True)
 class NumericalPreviewOutcome:
     request: NumericalPreviewRequest
-    result: SmoothingResult | BandDetectionResult
+    result: SmoothingResult | BandDetectionResult | BackgroundResult
 
 
 def as_project_bands(result: BandDetectionResult, method: MethodRef) -> list[SpectralBand]:
@@ -64,13 +96,15 @@ class NumericalPreviewWork:
     def __init__(self, apply: Callable[[NumericalPreviewOutcome], bool]) -> None:
         self.apply_if_current = apply
 
-    def run(self, request: NumericalPreviewRequest) -> NumericalPreviewOutcome:
+    @staticmethod
+    def run(request: NumericalPreviewRequest) -> NumericalPreviewOutcome:
         event = current_cancel_event.get()
 
         def calculate():
             return execute_numerical_method(
                 request.slot, request.method, request.spectrum, request.parameters,
                 releases=request.releases, kind=request.kind, cancelled=event.is_set if event is not None else None,
+                processing=ProcessingStep(request.generation),
             )
 
         execution = run_core_task(calculate)

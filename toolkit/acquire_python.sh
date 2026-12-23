@@ -2,7 +2,7 @@
 # No Python is running yet. Print only the verified seed path to stdout.
 set -eu
 umask 077
-pool="$1/raman-python"
+pool="$1/apps/Raman Phase Finder/python"
 target="$2"
 digest=""
 while read -r name sha source; do

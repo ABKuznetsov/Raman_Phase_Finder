@@ -1,35 +1,20 @@
 """Optional Raman search settings, anchored to the Identify split button."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSettings, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
 from vibrational_finder.ui import language as i18n
-from vibrational_finder.plugins.match_ranker import local_match_rankers
-from vibrational_finder.plugins.permissions import ReleaseIdentity
-from vibrational_finder.raman_gain import RamanPeakPriority
-
-
-_SETTING = "auto_search/raman_peak_priority"
-_MATCH_RANKER_SETTING = "auto_search/match_ranker"
-_MATCH_BAND_SOURCE_SETTING = "auto_search/match_band_source"
-MATCH_BAND_SOURCE_LABELS = {
-    "automatic": "Automatic band detection",
-    "confirmed": "Confirmed bands",
-}
-PEAK_PRIORITY_LABELS = {
-    RamanPeakPriority.OFF: "Off",
-    RamanPeakPriority.POSITION: "Peak positions",
-    RamanPeakPriority.INTENSITY: "Measured intensity",
-}
+from vibrational_finder.interface_model.phase_search import MATCH_BAND_SOURCE_LABELS, PEAK_PRIORITY_LABELS, ranker_choices
 
 
 class AutoSearchSetup(QFrame):
     matchRankerChanged = Signal()
 
-    def __init__(self, settings: QSettings, parent: QWidget) -> None:
+    def __init__(self, read_options, store_options, parent: QWidget) -> None:
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        self._settings = settings
+        self._read_options = read_options
+        self._store_options = store_options
         self.setObjectName("autoSearchSetup")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumWidth(330)
@@ -71,11 +56,7 @@ class AutoSearchSetup(QFrame):
         )
         for source, label in MATCH_BAND_SOURCE_LABELS.items():
             i18n.choice(self.band_source_combo, label, source)
-        source_index = self.band_source_combo.findData(settings.value(_MATCH_BAND_SOURCE_SETTING, "automatic", type=str))
-        self.band_source_combo.setCurrentIndex(max(source_index, 0))
-        self.band_source_combo.currentIndexChanged.connect(
-            lambda _index: settings.setValue(_MATCH_BAND_SOURCE_SETTING, self.band_source_combo.currentData())
-        )
+        self.band_source_combo.currentIndexChanged.connect(self._options_selected)
         layout.addWidget(self.band_source_combo)
 
         title = i18n.label("Additional Raman search pass")
@@ -84,12 +65,8 @@ class AutoSearchSetup(QFrame):
         self.priority_combo = QComboBox()
         i18n.caption(self.priority_combo, "Raman peak priority", "setAccessibleName")
         for priority, label in PEAK_PRIORITY_LABELS.items():
-            i18n.choice(self.priority_combo, label, priority.value)
-        index = self.priority_combo.findData(settings.value(_SETTING, RamanPeakPriority.OFF.value, type=str))
-        self.priority_combo.setCurrentIndex(max(index, 0))
-        self.priority_combo.currentIndexChanged.connect(
-            lambda _index: settings.setValue(_SETTING, self.peak_priority.value)
-        )
+            i18n.choice(self.priority_combo, label, priority)
+        self.priority_combo.currentIndexChanged.connect(self._options_selected)
         layout.addWidget(self.priority_combo)
         note = i18n.label(
             "An extra pass favors isolated bands by position or by their prominence above the measured background. "
@@ -109,46 +86,33 @@ class AutoSearchSetup(QFrame):
             "Optional authorized plugin for ordering shortlisted candidates. Does not change Gain.", "setToolTip"
         )
         layout.addWidget(self.match_ranker_combo)
-        self.match_ranker_combo.currentIndexChanged.connect(self._match_ranker_selected)
+        self.match_ranker_combo.currentIndexChanged.connect(self._options_selected)
         self.refresh_match_rankers()
 
-    @property
-    def use_confirmed_bands(self) -> bool:
-        return self.band_source_combo.currentData() == "confirmed"
-
-    @property
-    def match_ranker(self) -> ReleaseIdentity | None:
-        key = self._settings.value(_MATCH_RANKER_SETTING, "", type=str)
-        try:
-            return ReleaseIdentity(*key.split(":")) if key else None
-        except (TypeError, ValueError):
-            return None
-
-    def _match_ranker_selected(self, _index: int) -> None:
-        self._settings.setValue(_MATCH_RANKER_SETTING, self.match_ranker_combo.currentData() or "")
+    def _options_selected(self, _index: int) -> None:
+        self._store_options({
+            "band_source": self.band_source_combo.currentData(),
+            "peak_priority": self.priority_combo.currentData(),
+            "match_ranker": self.match_ranker_combo.currentData() or "",
+        })
         self.matchRankerChanged.emit()
 
     def refresh_match_rankers(self) -> None:
-        selected = self.match_ranker
-        try:
-            available = local_match_rankers().available()
-        except (OSError, ValueError, RecursionError):
-            available = ()
-        with QSignalBlocker(self.match_ranker_combo):
+        options = self._read_options()
+        with QSignalBlocker(self.band_source_combo), QSignalBlocker(self.priority_combo), QSignalBlocker(self.match_ranker_combo):
+            self.band_source_combo.setCurrentIndex(self.band_source_combo.findData(options.band_source))
+            self.priority_combo.setCurrentIndex(self.priority_combo.findData(options.peak_priority))
             self.match_ranker_combo.clear()
             i18n.choice(self.match_ranker_combo, "Standard Match", "")
-            for manifest in available:
-                self.match_ranker_combo.addItem(f"{manifest.name} {manifest.version}", manifest.identity.key)
-            if selected is not None:
-                index = self.match_ranker_combo.findData(selected.key)
+            for key, label in ranker_choices():
+                self.match_ranker_combo.addItem(label, key)
+            if options.match_ranker:
+                index = self.match_ranker_combo.findData(options.match_ranker)
                 if index < 0:
-                    self.match_ranker_combo.addItem(f"Unavailable: {selected.plugin_id} {selected.version}", selected.key)
+                    plugin, version, _ = options.match_ranker.split(":")
+                    self.match_ranker_combo.addItem(f"{i18n.tr('Unavailable')}: {plugin} {version}", options.match_ranker)
                     index = self.match_ranker_combo.count() - 1
                 self.match_ranker_combo.setCurrentIndex(index)
-
-    @property
-    def peak_priority(self) -> RamanPeakPriority:
-        return RamanPeakPriority(self.priority_combo.currentData())
 
     def show_below(self, anchor: QWidget, cards: int | None) -> None:
         i18n.value_label(self.card_count, f"{cards:,}" if cards is not None else "", "Unavailable")

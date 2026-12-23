@@ -51,9 +51,9 @@ def atomic(path, data):
 
 
 @contextmanager
-def _lock():
-    folder().mkdir(parents=True, exist_ok=True)
-    with (folder() / "change.lock").open("a+b") as lock:
+def file_lock(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as lock:
         if os.name == "nt":
             import msvcrt
             lock.seek(0)
@@ -62,6 +62,10 @@ def _lock():
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
+
+
+def _lock():
+    return file_lock(folder() / "change.lock")
 
 
 @dataclass(frozen=True)

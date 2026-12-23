@@ -1,12 +1,12 @@
 """Native bindings for the shared Finder toolbar and plot control specifications."""
 from pathlib import Path
 import tkinter as tk
-from tkinter import simpledialog, ttk
+from tkinter import ttk
 
 from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model.language import tr
-from vibrational_finder.interface_model.plot_controls import ASPECT_RATIOS
 from vibrational_finder.interface_model.workspace_actions import APPEARANCE
+from vibrational_finder.plugin_api.frontend import ONE_SPECTRUM
 from .language import caption, choices, menu_label, watch
 
 
@@ -119,14 +119,14 @@ class PlotControls(ttk.Frame):
         super().__init__(parent, style="Frame.TFrame", padding=(3, 2))
         self.desktop = desktop
         spec = desktop.presentation.spec.plot_controls
+        self._default_offset = spec.offset.default
         self.modes = dict(spec.display_modes)
         self.mode = ttk.Button(self, command=self._mode)
-        self.aspects = tuple(key for key in spec.aspect_modes if key in ASPECT_RATIOS or key == "Fit")
+        self.aspects = spec.aspect_modes
         self.aspect = ttk.Combobox(self, state="readonly", width=12)
         choices(self.aspect, self.aspects)
         self.aspect.current(0)
-        self.aspect.bind("<<ComboboxSelected>>", lambda _: desktop.edit(APPEARANCE,
-                         value=self.aspects[self.aspect.current()]))
+        self.aspect.bind("<<ComboboxSelected>>", lambda _: self._choose_aspect())
         self.normalize = caption(ttk.Button(self, command=lambda: desktop.edit(Command.NORMALIZE_DISPLAY,
                                  value=not desktop.view.workspace.normalized)), spec.toggles[0].label_key)
         self.offset = ttk.Frame(self)
@@ -138,9 +138,9 @@ class PlotControls(ttk.Frame):
         self.percent = ttk.Label(self.offset, width=5)
         self.percent.pack(side="left")
         self._timer = None
-        self.calibrate = caption(ttk.Button(self, command=self._calibrate), spec.toggles[1].label_key)
+        self.calibrate = caption(ttk.Button(self, command=desktop.open_axis_calibration), spec.toggles[1].label_key)
         self.calibrate.bind("<Enter>", lambda _: desktop.status.set(
-            tr("Apply axis calibration") if Command.CALIBRATE_AXIS in desktop.active_actions
+            tr(spec.toggles[1].tooltip) if Command.CALIBRATE_AXIS in desktop.active_actions
             else tr("For Match, Gain, deconvolution and arPLS, select SciPy in Settings.")))
         self.calibrate.bind("<Leave>", lambda _: desktop.view and desktop._update_status(desktop.view))
         self.black = caption(ttk.Button(self, command=lambda: desktop.edit(Command.ALL_OBSERVED_BLACK,
@@ -168,41 +168,48 @@ class PlotControls(ttk.Frame):
         self.columnconfigure(6, weight=1)
         self.readout.grid(row=0, column=6, sticky="ew", padx=3)
 
-    def _calibrate(self):
-        unit = self.desktop.view.context.spectrum.x_unit
-        offset = simpledialog.askfloat(tr("Axis calibration"), f"{tr('Offset')} ({unit})",
-                                       parent=self, minvalue=-10000., maxvalue=10000.)
-        if offset:
-            self.desktop.edit(Command.CALIBRATE_AXIS, offset=offset)
-
     def _mode(self):
         old = self.desktop.view.workspace.mode
         self.desktop.edit(Command.DISPLAY_MODE, value=next(key for key in self.modes if key != old))
 
+    def _choose_aspect(self):
+        mode = self.aspects[self.aspect.current()]
+        if mode == "Custom":
+            self.desktop.edit_plot_appearance({"aspect_mode": mode})
+            self.desktop.plot_settings()
+        else:
+            self.desktop.edit(APPEARANCE, value=mode)
+
     def _slide(self, value):
         n = round(float(value))
         self.percent.configure(text=f"{n}%")
-        if self._timer is not None:
-            self.after_cancel(self._timer)
-        self._timer = self.after(90, lambda: self._commit(n))
+        if self._timer is None:
+            self._timer = self.after(16, self._commit)
 
-    def _commit(self, n):
+    def _commit(self):
         self._timer = None
-        if self.desktop.view.workspace and n != self.desktop.view.workspace.offset:
+        n = round(self.slider.get())
+        state = self.desktop.view.workspace if self.desktop.view else None
+        if state and state.stacked and n != state.offset:
             self.desktop.edit(Command.DISPLAY_OFFSET, value=n)
 
     def refresh(self):
         view = self.desktop.view
         state = view.workspace if view else None
         actions = self.desktop.active_actions
-        self.mode.configure(text=tr(self.modes[state.mode if state else "One"]))
+        self.mode.configure(text=tr(self.modes[state.mode if state else ONE_SPECTRUM]))
         for widget, key in ((self.mode, Command.DISPLAY_MODE), (self.normalize, Command.NORMALIZE_DISPLAY),
-                            (self.black, Command.ALL_OBSERVED_BLACK), (self.slider, Command.DISPLAY_OFFSET),
-                            (self.aspect, APPEARANCE), (self.calibrate, Command.CALIBRATE_AXIS)):
+                            (self.black, Command.ALL_OBSERVED_BLACK), (self.aspect, APPEARANCE),
+                            (self.calibrate, Command.CALIBRATE_AXIS)):
             widget.state(["!disabled" if state and key in actions else "disabled"])
+        offset_enabled = state and state.stacked and Command.DISPLAY_OFFSET in actions
+        self.slider.state(["!disabled" if offset_enabled else "disabled"])
+        if not offset_enabled and self._timer is not None:
+            self.after_cancel(self._timer)
+            self._timer = None
         self.normalize.state(["selected" if state and state.normalized else "!selected"])
         self.black.state(["selected" if state and state.black else "!selected"])
         self.aspect.current(self.aspects.index(state.aspect) if state and state.aspect in self.aspects else 0)
         if self._timer is None:
-            self.value.set(state.offset if state else 10)
+            self.value.set(state.offset if state else self._default_offset)
             self.percent.configure(text=f"{self.value.get()}%")

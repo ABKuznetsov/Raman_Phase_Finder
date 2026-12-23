@@ -35,12 +35,12 @@ class ReferenceSpectrumCache:
             self._ensure_schema()
 
     def upsert_records(self, records: list[CandidateRecord]) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             for record in records:
                 self._upsert(connection, record)
 
     def clear_source(self, source: str) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 "delete from reference_bands where reference_key in "
                 "(select key from reference_spectra where source = ?)",
@@ -49,7 +49,7 @@ class ReferenceSpectrumCache:
             connection.execute("delete from reference_spectra where source = ?", (source,))
 
     def clear_archive(self, archive: str) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 "delete from reference_bands where reference_key in "
                 "(select key from reference_spectra where json_extract(metadata_json, '$.archive') = ?)",
@@ -65,7 +65,7 @@ class ReferenceSpectrumCache:
         if not selected:
             return
         placeholders = ", ".join("?" for _ in selected)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(f"delete from reference_bands where reference_key in ({placeholders})", selected)
             connection.execute(f"delete from reference_spectra where key in ({placeholders})", selected)
 
@@ -89,7 +89,7 @@ class ReferenceSpectrumCache:
             return int(connection.execute(sql, params).fetchone()[0])
 
     def upsert_band_set(self, reference_key: str, band_set: ReferenceBandSet, recipe_version: str) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             self._upsert_band_set(connection, reference_key, band_set, recipe_version)
 
     def upsert_band_sets(
@@ -97,7 +97,7 @@ class ReferenceSpectrumCache:
         items: list[tuple[str, ReferenceBandSet]],
         recipe_version: str,
     ) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             for reference_key, band_set in items:
                 self._upsert_band_set(connection, reference_key, band_set, recipe_version)
 
@@ -145,7 +145,7 @@ class ReferenceSpectrumCache:
         if recipe_version:
             where.append("recipe_version = ?")
             params.append(recipe_version)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 f"""
                 select position, intensity, width, prominence, assignment, symmetry,
@@ -190,7 +190,7 @@ class ReferenceSpectrumCache:
         if recipe_version:
             where.append("recipe_version = ?")
             params.append(recipe_version)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 f"""
                 select reference_key, position, intensity, width, prominence, assignment,
@@ -238,7 +238,7 @@ class ReferenceSpectrumCache:
         if recipe_version:
             where.append("b.recipe_version = ?")
             params.append(recipe_version)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             row = connection.execute(
                 f"""
                 select count(distinct b.reference_key)
@@ -259,7 +259,7 @@ class ReferenceSpectrumCache:
         if recipe_version:
             where.append("b.recipe_version = ?")
             params.append(recipe_version)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             row = connection.execute(
                 f"""
                 select count(*)
@@ -280,7 +280,7 @@ class ReferenceSpectrumCache:
         if recipe_version:
             where.append("b.recipe_version = ?")
             params.append(recipe_version)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 f"""
                 select distinct b.reference_key
@@ -293,7 +293,7 @@ class ReferenceSpectrumCache:
         return {str(row[0]) for row in rows}
 
     def clear_band_index(self, source: str = "") -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             if source:
                 connection.execute(
                     "delete from reference_bands where reference_key in "
@@ -347,7 +347,7 @@ class ReferenceSpectrumCache:
         query_band_params: list[object] = []
         for index, position in enumerate(selected_positions):
             query_band_params.extend([index, position])
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 f"""
                 with query_bands as ({query_band_sql})
@@ -379,7 +379,7 @@ class ReferenceSpectrumCache:
         if source:
             where.append("source = ?")
             params.append(source)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             row = connection.execute(
                 f"select count(*) from reference_spectra where {' and '.join(where)}",
                 params,
@@ -453,7 +453,7 @@ class ReferenceSpectrumCache:
         else:
             order_clause = "updated_at desc"
             order_params = []
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 f"""
                 select key, source, entry_id, name, formula, kind, metadata_json
@@ -514,7 +514,7 @@ class ReferenceSpectrumCache:
         )
 
     def _ensure_schema(self) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 create table if not exists reference_spectra (

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from vibrational_finder.ui import language as i18n
+from vibrational_finder.interface_model.data_sources import REST_FIELDS
 from vibrational_finder.services.rest_library_source import RestConnection, RestFieldMapping
 from vibrational_finder.services.rest_mapping_preview import MappingRow, check_rest_mapping, check_rest_profile
 
@@ -54,26 +55,13 @@ class RestConnectionDialog(QDialog):
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         connection_layout.addLayout(form)
-        for key, label, placeholder in (
-            ("url", "HTTPS endpoint", "https://example.org/api/spectra?limit=100"),
-            ("title", "Library name", "Optional"),
-            ("license", "Data license", "Optional"),
-            ("records_path", "Records array", "Blank if the whole JSON response is an array"),
-            ("next_path", "Next-page URL", "Optional, e.g. links.next"),
-            ("id_path", "ID", "id"),
-            ("name_path", "Name", "material.name"),
-            ("formula_path", "Formula", "Optional"),
-            ("kind_path", "Spectrum type field", "Optional; otherwise use the fixed type below"),
-            ("profile_path", "Profile URL field", "Optional; otherwise use x/y from the record"),
-            ("x_path", "X, in cm⁻¹", "spectrum.wavenumbers"),
-            ("y_path", "Intensity", "spectrum.intensities"),
-        ):
+        for key, label, placeholder in REST_FIELDS:
             field = QLineEdit(values.get(key, ""))
-            field.setPlaceholderText(placeholder)
+            field.setPlaceholderText(i18n.tr(placeholder))
             field.setMaxLength(2048 if key == "url" else 200)
             field.setReadOnly(key == "url" and config is not None)
             self.inputs[key] = field
-            form.addRow(label, field)
+            form.addRow(i18n.label(label), field)
         self.default_kind = QComboBox()
         self.default_kind.addItem("Raman", "raman")
         form.addRow(i18n.label("Fixed type"), self.default_kind)

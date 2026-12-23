@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.plugin_api.data import ReferenceSearchRequest
-from vibrational_finder.plugin_api.frontend import FrontendCommand
+from vibrational_finder.plugin_api.frontend import EXPORT_ACCEPTED_REFERENCES, FrontendCommand
 
 if TYPE_CHECKING:
     from vibrational_finder.plugin_api.common import ArtifactRef
@@ -64,6 +64,19 @@ class ReferenceFileActions:
     def export_card(self, view: FrontendView | None) -> None:
         if view is not None and not self._dialog_pending and self._waiting is None:
             self._submit(view, LIST_FORMATS, then=self._search_library)
+
+    def export_accepted(self, view: FrontendView, targets, choose) -> None:
+        if self._dialog_pending or self._waiting is not None:
+            return
+
+        def export(current):
+            selection = choose(current, targets)
+            if selection is not None:
+                suffix, path, overwrite = selection
+                self._submit(current, EXPORT_ACCEPTED_REFERENCES, targets=targets, selected_paths=(path,),
+                             parameters={"suffix": suffix, "overwrite": overwrite})
+
+        self._submit(view, LIST_FORMATS, then=export)
 
     def observe(self, view: FrontendView) -> None:
         if self._waiting is None:

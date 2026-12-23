@@ -398,6 +398,8 @@ class SpectroscopySourceCatalog:
             else:
                 state = "empty"
             return SourceStatus(name, enabled, descriptor.kinds, state, count, detail, path, descriptor.website)
+        except JobCancelled:
+            raise
         except Exception as exc:
             self._failures[name] = f"{type(exc).__name__}: {exc}"
             return SourceStatus(
@@ -433,8 +435,25 @@ class SpectroscopySourceCatalog:
             if source is not None and hasattr(source, "refresh_index"):
                 try:
                     source.refresh_index()
+                except JobCancelled:
+                    raise
                 except Exception as exc:
                     self._failures[source_name] = f"{type(exc).__name__}: {exc}"
+
+    def connect_local(self, name: str, path: Path, *, folder: bool) -> str:
+        """Attach a persistent connection without reading its data."""
+        def open_source():
+            if folder:
+                if not path.is_dir():
+                    raise FileNotFoundError(path)
+                source = FolderLibrarySource(path, source_name=name)
+            else:
+                source = UserLibrarySource(path)
+            source.name = name
+            return source
+
+        return self._register(SourceDescriptor(name, (SignalKind.RAMAN,), open_source, str(path),
+                                               user_managed=True, default_enabled=True))
 
     def add_user_library(self, path: str | Path) -> str:
         source = UserLibrarySource(path)
@@ -497,10 +516,14 @@ class SpectroscopySourceCatalog:
     def remove_remote_library(self, name: str) -> None:
         if not self.descriptor(name).remote_url:
             raise ValueError("Only URL libraries can be disconnected here.")
-        self._descriptors.pop(name)
+        self.detach(name)
+
+    def detach(self, name: str) -> None:
+        self._descriptors.pop(name, None)
         self._instances.pop(name, None)
         self._failures.pop(name, None)
         self.ui_state.enabled_sources.pop(name, None)
+        self._refresh_revisions.pop(name, None)
 
     def _detect_kinds(self, source: Any) -> tuple[SignalKind, ...]:
         kinds = {record.kind for record in source.search(SourceQuery()) if record.kind != SignalKind.UNKNOWN}

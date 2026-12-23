@@ -25,9 +25,14 @@ class FolderLibrarySource:
         self._records = self._index_folder()
 
     def _index_folder(self) -> list[CandidateRecord]:
+        from vibrational_finder.cancellation import checkpoint
+
+        if not self.folder_path.is_dir():
+            raise FileNotFoundError(self.folder_path)
         suffixes = set(supported_spectrum_extensions())
         records: list[CandidateRecord] = []
         for path in sorted(self.folder_path.rglob("*")):
+            checkpoint()
             if not path.is_file() or path.suffix.lower() not in suffixes:
                 continue
             if has_explicit_infrared_metadata(path):
@@ -52,6 +57,9 @@ class FolderLibrarySource:
                 )
             )
         return records
+
+    def refresh_index(self) -> None:
+        self._records = self._index_folder()
 
     def _formula_from_name(self, name: str) -> str:
         formulas = _FORMULA_RE.findall(name)

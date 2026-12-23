@@ -10,16 +10,17 @@ from PySide6.QtWidgets import (
 )
 
 from vibrational_finder.ui import language as i18n
-from vibrational_finder.plugin_api.artifacts import (
-    AcceptedPhasesResult, BandsResult, ReferenceLines, ReferenceSetResult, ScalarResult,
-    ScientificArtifact, SpectrumResult, TableResult,
+from vibrational_finder.plugin_api.artifacts import ScientificArtifact, SpectrumResult
+from vibrational_finder.plugin_api.frontend import (
+    CAPTURE_BANDS, CAPTURE_PHASES, CAPTURE_REFERENCES, CAPTURE_SPECTRUM,
+    CANCEL_ANALYSIS, CANCEL_WORKFLOW, LIST_ANALYSES, LIST_WORKFLOWS, OPEN_WORKFLOW, SUMMARIZE_SPECTRUM,
+)
+from vibrational_finder.interface_model.scientific_results import (
+    RESULT_ACTIONS, RESULT_PAGE_SIZE, result_content, result_label, result_provenance,
 )
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.workflow import ArtifactBinding
 
-
-_MAX_DISPLAY_ROWS = 250
-_MAX_DISPLAY_INPUTS = 3
 
 
 def _plain_label(name: str, text: str = "") -> QLabel:
@@ -29,10 +30,6 @@ def _plain_label(name: str, text: str = "") -> QLabel:
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     label.setWordWrap(True)
     return label
-
-
-def _column_label(label: str, unit: str) -> str:
-    return f"{label} [{unit}]" if unit else label
 
 
 class ScientificResultsDialog(QDialog):
@@ -60,41 +57,41 @@ class ScientificResultsDialog(QDialog):
         self._workflow_available = False
         self._workflow_running = False
 
-        self._capture_spectrum = i18n.caption(QPushButton(), "Capture spectrum")
+        self._capture_spectrum = i18n.caption(QPushButton(), RESULT_ACTIONS[CAPTURE_SPECTRUM].label)
         self._capture_spectrum.setObjectName("captureSpectrumButton")
         self._capture_spectrum.clicked.connect(self.captureSpectrumRequested)
-        self._capture_bands = i18n.caption(QPushButton(), "Capture measured bands")
+        self._capture_bands = i18n.caption(QPushButton(), RESULT_ACTIONS[CAPTURE_BANDS].label)
         self._capture_bands.setObjectName("captureBandsButton")
         self._capture_bands.clicked.connect(self.captureBandsRequested)
-        self._capture_references = i18n.caption(QPushButton(), "Capture reference lines")
+        self._capture_references = i18n.caption(QPushButton(), RESULT_ACTIONS[CAPTURE_REFERENCES].label)
         self._capture_references.setObjectName("captureReferencesButton")
         self._capture_references.setToolTip(
             "Save lines from the current shortlist and working references, or embedded project cards "
             "when neither is present. No source search or profile fitting is run.",
         )
         self._capture_references.clicked.connect(self.captureReferencesRequested)
-        self._capture_accepted_phases = i18n.caption(QPushButton(), "Capture accepted phases")
+        self._capture_accepted_phases = i18n.caption(QPushButton(), RESULT_ACTIONS[CAPTURE_PHASES].label)
         self._capture_accepted_phases.setObjectName("captureAcceptedPhasesButton")
         self._capture_accepted_phases.setToolTip(
             "Save the current measurement's manually accepted phases and their alignment shifts.",
         )
         self._capture_accepted_phases.clicked.connect(self.captureAcceptedPhasesRequested)
-        self._summarize = i18n.caption(QPushButton(), "Summarize selected spectrum")
+        self._summarize = i18n.caption(QPushButton(), RESULT_ACTIONS[SUMMARIZE_SPECTRUM].label)
         self._summarize.setObjectName("summarizeSpectrumButton")
         self._summarize.clicked.connect(self._summarize_selected)
-        self._run_custom = i18n.caption(QPushButton(), "Run plugin method…")
+        self._run_custom = i18n.caption(QPushButton(), RESULT_ACTIONS[LIST_ANALYSES].label)
         self._run_custom.setObjectName("runCustomAnalysisButton")
         self._run_custom.clicked.connect(self._run_custom_selected)
-        self._cancel_custom = i18n.caption(QPushButton(), "Cancel calculation")
+        self._cancel_custom = i18n.caption(QPushButton(), RESULT_ACTIONS[CANCEL_ANALYSIS].label)
         self._cancel_custom.setObjectName("cancelCustomAnalysisButton")
         self._cancel_custom.clicked.connect(self.cancelCustomAnalysisRequested)
-        self._run_workflow = i18n.caption(QPushButton(), "Run workflow…")
+        self._run_workflow = i18n.caption(QPushButton(), RESULT_ACTIONS[LIST_WORKFLOWS].label)
         self._run_workflow.setObjectName("runWorkflowButton")
         self._run_workflow.clicked.connect(self.workflowRequested)
-        self._open_workflow_recipe = i18n.caption(QPushButton(), "Open workflow recipe…")
+        self._open_workflow_recipe = i18n.caption(QPushButton(), RESULT_ACTIONS[OPEN_WORKFLOW].label)
         self._open_workflow_recipe.setObjectName("openWorkflowRecipeButton")
         self._open_workflow_recipe.clicked.connect(self.workflowRecipeRequested)
-        self._cancel_workflow = i18n.caption(QPushButton(), "Cancel workflow")
+        self._cancel_workflow = i18n.caption(QPushButton(), RESULT_ACTIONS[CANCEL_WORKFLOW].label)
         self._cancel_workflow.setObjectName("cancelWorkflowButton")
         self._cancel_workflow.clicked.connect(self.cancelWorkflowRequested)
         controls_widget = QWidget(self)
@@ -237,8 +234,7 @@ class ScientificResultsDialog(QDialog):
             self._list.clear()
             row = 0
             for index, artifact in enumerate(artifacts):
-                role = f" · {artifact.output_name}" if artifact.output_name is not None else ""
-                item = QListWidgetItem(f"{artifact.title}{role} · {artifact.ref.kind}")
+                item = QListWidgetItem(result_label(artifact))
                 item.setData(Qt.ItemDataRole.UserRole, artifact.ref)
                 self._list.addItem(item)
                 if selected == artifact.ref:
@@ -303,65 +299,17 @@ class ScientificResultsDialog(QDialog):
             self._stack.setCurrentWidget(self._empty)
             return
         self._title.setText(artifact.title)
-        method = artifact.method
-        inputs = ", ".join(f"{ref.kind}: {ref.id}" for ref in artifact.inputs[:_MAX_DISPLAY_INPUTS])
-        remaining_inputs = len(artifact.inputs) - _MAX_DISPLAY_INPUTS
-        if remaining_inputs > 0:
-            inputs += f" and {remaining_inputs:,} more"
-        details = [
-            f"Producer: {method.plugin_id} / {method.contribution_id} · version {method.version}",
-            f"Release SHA-256: {method.digest or 'not recorded'}",
-        ]
-        if artifact.run_id is not None:
-            details.append(f"Calculation: {artifact.run_id}")
-            details.append(f"Output: {artifact.output_name}")
-        if artifact.input_bindings:
-            details.append("Named inputs:")
-            for name, ref in artifact.input_bindings.items():
-                linked = self._artifacts.get(ref)
-                description = f"{linked.title} · " if linked is not None else ""
-                details.append(f"  {name}: {description}{ref.kind}: {ref.id}")
-        else:
-            details.append(f"Inputs: {inputs or 'none'}")
-        if artifact.source_spectrum_id is not None:
-            details.append(f"Source spectrum: {artifact.source_spectrum_id}")
-        if artifact.input_digest is not None:
-            details.append(f"Input SHA-256: {artifact.input_digest}")
-        if artifact.effective_parameters:
-            values = ", ".join(f"{key}={value}" for key, value in artifact.effective_parameters.items())
-            details.append(f"Effective parameters: {values}")
-        if (diagnostics := artifact.diagnostics) is not None:
-            if diagnostics.backend:
-                details.append(f"Backend: {diagnostics.backend}" + (
-                    f" ({diagnostics.backend_version})" if diagnostics.backend_version else ""
-                ))
-            elif diagnostics.backend_version:
-                details.append(f"Backend version: {diagnostics.backend_version}")
-            details.extend(f"Warning: {warning}" for warning in diagnostics.warnings)
-        self._provenance.setText("\n".join(details))
-        payload = artifact.payload
-        if isinstance(payload, ScalarResult):
-            value = str(payload.value)
-            if payload.uncertainty is not None:
-                value += f" ± {payload.uncertainty}"
-            if payload.unit:
-                value += f" {payload.unit}"
-            self._scalar.setText(value)
+        self._provenance.setText(result_provenance(artifact, self._artifacts))
+        content = result_content(artifact.payload)
+        if content.scalar is not None:
+            self._scalar.setText(content.scalar)
             self._stack.setCurrentWidget(self._scalar)
-        elif isinstance(payload, SpectrumResult):
-            self._show_spectrum(payload)
-        elif isinstance(payload, BandsResult):
-            self._show_bands(payload)
-        elif isinstance(payload, ReferenceSetResult):
-            self._show_reference_lines(tuple((reference, None) for reference in payload.references))
-        elif isinstance(payload, AcceptedPhasesResult):
-            self._show_reference_lines(tuple((phase.reference, phase.shift) for phase in payload.phases), accepted=True)
-        elif isinstance(payload, TableResult):
-            headers = [_column_label(column.label, column.unit) for column in payload.columns]
-            self._show_table(headers, payload.rows)
+        elif content.spectrum is not None:
+            self._show_spectrum(content.spectrum)
+        else:
+            self._show_table(content.columns, content.rows)
 
-    def _show_spectrum(self, payload: SpectrumResult) -> None:
-        spectrum = payload.spectrum
+    def _show_spectrum(self, spectrum) -> None:
         self._plot.clear()
         # SpectrumResult has a validated point limit. Keep the full trace so
         # display-only sampling cannot hide a narrow Raman peak.
@@ -373,37 +321,7 @@ class ScientificResultsDialog(QDialog):
         )
         self._stack.setCurrentWidget(self._spectrum_page)
 
-    def _show_bands(self, payload: BandsResult) -> None:
-        headers = [
-            _column_label("Position", payload.x_unit), _column_label("Intensity", payload.y_unit),
-            _column_label("Width", payload.x_unit), "Mode", "Assignment",
-            _column_label("Uncertainty", payload.x_unit), "Prominence", "Confidence",
-        ]
-        rows = tuple(
-            (band.position, band.intensity, band.width, band.mode, band.vibration, band.uncertainty,
-             band.prominence, band.confidence)
-            for band in payload.bands
-        )
-        self._show_table(headers, rows)
-
-    def _show_reference_lines(
-        self, references: tuple[tuple[ReferenceLines, float | None], ...], *, accepted: bool = False,
-    ) -> None:
-        headers = ["Reference", "Formula", "Unshifted position [cm⁻¹]"]
-        if accepted:
-            headers.append("Saved shift [cm⁻¹]")
-        headers.extend(("Intensity [unit unknown]", "Width [cm⁻¹]", "Mode", "Assignment",
-                        "Uncertainty [cm⁻¹]", "Prominence [unit unknown]", "Confidence", "Reference key"))
-        self._show_table(headers, tuple(
-            (reference.name or "—", reference.formula or "—", band.position)
-            + ((shift,) if accepted else ())
-            + (band.intensity, band.width, band.mode, band.vibration, band.uncertainty,
-               band.prominence, band.confidence, f"{reference.key.source_id}: {reference.key.entry_id}")
-            for reference, shift in references
-            for band in reference.bands
-        ))
-
-    def _show_table(self, headers: list[str], rows: tuple[tuple, ...]) -> None:
+    def _show_table(self, headers: tuple[str, ...], rows: tuple[tuple, ...]) -> None:
         table = self._table
         table.clear()
         table.setColumnCount(len(headers))
@@ -414,7 +332,7 @@ class ScientificResultsDialog(QDialog):
         self._stack.setCurrentWidget(self._table_page)
 
     def _move_table_page(self, direction: int) -> None:
-        offset = self._table_offset + direction * _MAX_DISPLAY_ROWS
+        offset = self._table_offset + direction * RESULT_PAGE_SIZE
         if 0 <= offset < len(self._table_rows):
             self._table_offset = offset
             self._render_table_page()
@@ -423,7 +341,7 @@ class ScientificResultsDialog(QDialog):
         table = self._table
         start = self._table_offset
         total = len(self._table_rows)
-        end = min(start + _MAX_DISPLAY_ROWS, total)
+        end = min(start + RESULT_PAGE_SIZE, total)
         rows = self._table_rows[start:end]
         table.clearContents()
         table.setRowCount(len(rows))
@@ -432,7 +350,7 @@ class ScientificResultsDialog(QDialog):
                 table.setItem(row, column, QTableWidgetItem("—" if value is None else str(value)))
         table.resizeColumnsToContents()
         table.scrollToTop()
-        paginated = total > _MAX_DISPLAY_ROWS
+        paginated = total > RESULT_PAGE_SIZE
         self._previous_page.setVisible(paginated)
         self._next_page.setVisible(paginated)
         self._previous_page.setEnabled(start > 0)

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QObject, Signal
 
 from vibrational_finder.services.source_management import SpectroscopySourceManager
+from vibrational_finder.services.source_settings import SourceSettings
 from vibrational_finder.ui.background_task import BackgroundTaskHandle, BackgroundTaskLane
 
 
@@ -19,7 +20,7 @@ class SourceManagementJobController(QObject):
 
     def __init__(
         self,
-        manager: SpectroscopySourceManager,
+        manager: SpectroscopySourceManager | SourceSettings,
         parent: QObject | None = None,
         *,
         handle_factory: Callable[..., BackgroundTaskHandle] = BackgroundTaskHandle,
@@ -51,16 +52,8 @@ class SourceManagementJobController(QObject):
         return handle
 
     @staticmethod
-    def _run(manager: SpectroscopySourceManager, name: str, operation: str, package_key: str | None) -> object:
-        if operation == "update":
-            return manager.update(name, package_key)
-        if operation == "clear":
-            return manager.clear(name)
-        if operation == "build_index":
-            return manager.build_index(name)
-        if operation == "clear_index":
-            return manager.clear_index(name)
-        raise ValueError(f"Unknown source operation: {operation}")
+    def _run(manager: SpectroscopySourceManager | SourceSettings, name: str, operation: str, package_key: str | None) -> object:
+        return manager.operate(name, operation, package_key)
 
     def cancel(self) -> None:
         if self._current is None:

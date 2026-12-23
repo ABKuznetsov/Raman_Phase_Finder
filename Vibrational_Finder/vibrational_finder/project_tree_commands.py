@@ -6,8 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from vibrational_finder.models import ObservedSpectrum
+from vibrational_finder.plugin_api.common import ArtifactRef
+from vibrational_finder.plugin_api.frontend import ProjectTreeItem
 from vibrational_finder.project_document import ProjectDocument
-from vibrational_finder.project_model import observed_by_id
+from vibrational_finder.project_model import observed_by_id, observed_spectra, spectrum_identity_aliases
 from vibrational_finder.project_series import ProjectSeries, assign_spectrum_to_series
 
 
@@ -15,6 +17,16 @@ from vibrational_finder.project_series import ProjectSeries, assign_spectrum_to_
 class SpectrumSelection:
     spectrum: ObservedSpectrum | None
     changed: bool
+
+
+def project_tree_items(state, *, spectra=None) -> tuple[ProjectTreeItem, ...]:
+    """Public names and stable targets for one project revision."""
+    visible = observed_spectra(state) if spectra is None else spectra
+    return (
+        ProjectTreeItem(ArtifactRef("project", state.project_id), state.project_name),
+        *(ProjectTreeItem(ArtifactRef("series", item.id), item.name) for item in state.series),
+        *(ProjectTreeItem(ArtifactRef("spectrum", item.id), item.name) for item in visible),
+    )
 
 
 def select_spectrum(
@@ -26,8 +38,14 @@ def select_spectrum(
     An unknown ID is a stale request; explicit None opens the reference-only view.
     The adapter can cancel work for the old selection before the new one is stored.
     """
-    if spectrum_id is not None and not any(trace.id == spectrum_id for trace in document.state.raman_spectra):
-        return None
+    if spectrum_id is not None:
+        target = next((trace for trace in document.state.raman_spectra if trace.id == spectrum_id), None)
+        if target is None:
+            return None
+        if not isinstance(target.x, list) or not isinstance(target.y, list):
+            from vibrational_finder.io.project_sqlite import materialize
+
+            materialize(target)
     changed = document.state.active_spectrum_key != spectrum_id
     if changed:
         if before_change is not None:
@@ -69,7 +87,7 @@ def create_series(document: ProjectDocument, name: str) -> str:
 def rename_object(document: ProjectDocument, object_type: str, object_id: str, name: str) -> bool:
     project = document.state
     clean_name = str(name).strip()
-    if not clean_name:
+    if not clean_name or "\0" in clean_name:
         return False
     if object_type == "project" and object_id == project.project_id:
         target = project
@@ -133,6 +151,7 @@ def delete_object(document: ProjectDocument, object_type: str, object_id: str) -
         project.series = [item for item in project.series if item.id != object_id]
         if len(project.series) == before:
             return False
+        project.ui.tree_expansion_state.pop(f"series:{object_id}", None)
         _changed(document)
         return True
     if object_type != "spectrum":
@@ -148,11 +167,12 @@ def delete_object(document: ProjectDocument, object_type: str, object_id: str) -
     project.sample_bands.pop(object_id, None)
     project.profile_states.pop(object_id, None)
     project.visible_observed_keys.discard(object_id)
-    remaining_paths = {item.source_path for item in observed_by_id(project).values() if item.source_path}
+    remaining_paths = {item.source_path for item in project.raman_spectra if item.source_path}
+    unused_aliases = set(spectrum_identity_aliases(spectrum)).difference(
+        alias for item in project.raman_spectra for alias in spectrum_identity_aliases(item)
+    )
     for key, original in list(project.original_observed.items()):
-        if key == object_id or (original.id == object_id and original.source_path not in remaining_paths):
-            project.original_observed.pop(key, None)
-        elif key == spectrum.source_path and spectrum.source_path not in remaining_paths:
+        if key in unused_aliases or (original.id == object_id and original.source_path not in remaining_paths):
             project.original_observed.pop(key, None)
     _changed(document)
     return True

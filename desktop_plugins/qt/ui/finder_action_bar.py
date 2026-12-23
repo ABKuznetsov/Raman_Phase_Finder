@@ -10,14 +10,7 @@ from vibrational_finder.ui.plot_view_settings import CollapsibleSection
 
 
 class FinderActionBar(QWidget):
-    smoothRequested = Signal()
-    cropRequested = Signal()
-    subtractBackgroundRequested = Signal()
-    phaseDeconvolutionRequested = Signal()
-    despikeRequested = Signal()
-    normalizeRequested = Signal()
-    axisCalibrationRequested = Signal()
-    detectBandsRequested = Signal()
+    processingSectionRequested = Signal(str)
     undoProcessingRequested = Signal()
     resetProcessingRequested = Signal()
     processingSectionCollapsed = Signal(str)
@@ -70,6 +63,7 @@ class FinderActionBar(QWidget):
         self._preprocessing_hosts: dict[str, QWidget] = {}
         self._preprocessing_placeholders: dict[str, QLabel] = {}
         self._section_editors: dict[str, QWidget] = {}
+        self.section_specs = {p.key: p for p in interface.processing_sections}
         for spec in interface.processing_sections:
             key = spec.key
             host = QWidget()
@@ -173,14 +167,4 @@ class FinderActionBar(QWidget):
         if not checked:
             self.processingSectionCollapsed.emit(key)
             return
-        signals = {
-            "smooth": self.smoothRequested,
-            "background": self.subtractBackgroundRequested,
-            "phase_deconvolution": self.phaseDeconvolutionRequested,
-            "crop": self.cropRequested,
-            "despike": self.despikeRequested,
-            "normalize": self.normalizeRequested,
-            "calibration": self.axisCalibrationRequested,
-            "bands": self.detectBandsRequested,
-        }
-        signals[key].emit()
+        self.processingSectionRequested.emit(key)

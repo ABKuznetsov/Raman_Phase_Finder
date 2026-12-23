@@ -91,6 +91,7 @@ def apply_theme(root, name, scale=Scale()):
     style.configure("Emphasis.TButton", background="#3b1724" if dark else selected)
     style.configure("TCheckbutton", background=bg, foreground=text, indicatorbackground=panel)
     style.configure("TEntry", fieldbackground=panel, padding=(7, 5))
+    style.configure("TSpinbox", fieldbackground=panel, background=panel, arrowcolor=muted, padding=(5, 4))
     style.configure("TCombobox", arrowcolor=muted, background=panel, padding=4)
     style.configure("TScale", background="#c8324b", troughcolor=selected, sliderlength=14, sliderthickness=13)
     for widget in ("TButton", "TCheckbutton", "TRadiobutton", "Treeview.Heading"):

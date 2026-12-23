@@ -6,7 +6,9 @@ from pathlib import Path
 from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox
 
 from vibrational_finder.interface_model.language import tr
-from vibrational_finder.plot_export.options import PlotExportFormat, PlotExportOptions
+from vibrational_finder.plot_export.options import FORMAT_FILTERS, PlotExportFormat, figure_destination
+from vibrational_finder.plot_export.preferences import read_publication_preferences, save_publication_preferences
+from vibrational_finder.plot_export.snapshot import freeze_canvas
 from vibrational_finder.plugin_api.data import EXPORT_FORMAT_SLOT
 from vibrational_finder.plugin_host.data_formats import list_data_formats, snapshot_for_export
 from vibrational_finder.publication_export_controller import PublicationExportController
@@ -20,59 +22,60 @@ from vibrational_finder.ui.workspace_preferences import (
 )
 
 
-_FORMAT_DETAILS = {
-    PlotExportFormat.SVG: ("svg", "Layered SVG (*.svg)"),
-    PlotExportFormat.PDF: ("pdf", "Vector PDF (*.pdf)"),
-    PlotExportFormat.PNG: ("png", "PNG image (*.png)"),
-    PlotExportFormat.JPG: ("jpg", "JPEG image (*.jpg *.jpeg)"),
-}
-
-
 class PublicationExportActionsMixin:
     def _init_publication_export_actions(self) -> None:
         self.publication_export_controller = PublicationExportController()
-        self._last_publication_export_options: PlotExportOptions | None = None
         self._plugin_data_export_job: BackgroundTaskHandle | None = None
 
-    def _choose_publication_export_path(self, format: PlotExportFormat) -> Path | None:
-        suffix, file_filter = _FORMAT_DETAILS[format]
-        directory = self.workspace_preferences.last_directory(
+    def _choose_publication_export_path(self, format: PlotExportFormat, directory: str = "") -> Path | None:
+        label, suffixes = FORMAT_FILTERS[format]
+        globs = " ".join(f"*{suffix}" for suffix in suffixes)
+        directory = directory or self.workspace_preferences.last_directory(
             LAST_EXPORT_DIRECTORY_KEY, LAST_PROJECT_DIRECTORY_KEY, LAST_PROJECT_SAVE_DIRECTORY_KEY,
             LAST_IMPORT_DIRECTORY_KEY,
         )
         path, _selected = QFileDialog.getSaveFileName(
             self,
-            "Export publication figure",
-            str(Path(directory) / f"ir_raman_figure.{suffix}"),
-            file_filter,
+            tr("Export publication figure"),
+            str(Path(directory) / f"ir_raman_figure{suffixes[0]}"),
+            f"{tr(label)} ({globs})",
+            options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not path:
             return None
-        allowed = (".jpg", ".jpeg") if format is PlotExportFormat.JPG else (f".{suffix}",)
-        if not path.lower().endswith(allowed):
-            path += f".{suffix}"
-        return Path(path)
+        return figure_destination(path, format)
 
     def request_publication_export(self) -> None:
+        initial, directory = read_publication_preferences()
         dialog = PlotExportDialog(
             self.spectrum_plot.size(),
-            self._last_publication_export_options,
+            initial,
             self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         options = dialog.options()
-        destination = self._choose_publication_export_path(options.format)
+        destination = self._choose_publication_export_path(options.format, directory)
         if destination is None:
             return
-        try:
-            self.publication_export_controller.export(self.spectrum_plot, options, destination)
-        except Exception as exc:
-            QMessageBox.warning(self, "Export publication figure", f"Could not export the current plot:\n{exc}")
+        overwrite = lexists(destination)
+        if overwrite and QMessageBox.question(
+            self, tr("Export publication figure"), tr("Replace {name}?").format(name=destination.name),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
             return
-        self._last_publication_export_options = options
+        try:
+            with freeze_canvas(self.spectrum_plot) as figure:
+                self.publication_export_controller.export(figure, options, destination, overwrite=overwrite)
+        except Exception as exc:
+            QMessageBox.warning(self, tr("Export publication figure"), tr(str(exc)))
+            return
+        try:
+            save_publication_preferences(options, destination.parent)
+        except OSError:
+            pass
         self.workspace_preferences.remember_directory(LAST_EXPORT_DIRECTORY_KEY, destination.parent)
-        self.statusBar().showMessage(f"Exported publication figure: {destination}", 6000)
+        self.statusBar().showMessage(tr("Exported publication figure: {path}").format(path=destination), 6000)
 
     def request_plugin_data_export(self) -> None:
         if self.plugin_data_export_busy():

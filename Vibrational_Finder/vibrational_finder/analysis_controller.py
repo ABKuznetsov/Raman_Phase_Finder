@@ -209,6 +209,7 @@ class AnalysisController:
             deepcopy(request.options),
             observed_bands=list(deepcopy(request.observed_bands)),
             prefilter_bands=list(deepcopy(request.observed_bands)) or None,
+            generation=request.token.document_generation,
         )
         result.source_failures.update(unavailable)
         return AnalysisSearchOutcome(request=request, result=result)

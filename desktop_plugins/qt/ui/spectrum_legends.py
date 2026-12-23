@@ -1,22 +1,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from html import escape
 from math import isfinite
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor
 
+from vibrational_finder.interface_model.language import tr
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.plot_export.metadata import CanvasLayer, canvas_item_tag, tag_canvas_item
-from vibrational_finder.plot_model import LegendSample, PhaseLegendEntry
-from vibrational_finder.plot_view_commands import multi_legend_mode
-
-
-REFERENCE_COLOR = "#1a73e8"
+from vibrational_finder.plot_legends import LegendSpectrum, LegendTrace, LegendViewport, build_plot_legends, legend_box
+from vibrational_finder.plugin_api.common import ArtifactRef
+from vibrational_finder.plugin_api.plot_legends import PhaseLegendEntry
 
 
 class _LegendText(pg.TextItem):
@@ -102,13 +101,6 @@ class _LegendText(pg.TextItem):
             self.setTextWidth(wanted)
 
 
-@dataclass(slots=True)
-class _SpectrumBox:
-    item: _LegendText
-    manual: tuple[float, float] | None
-    baseline: float
-
-
 def _phase_html(entries: Sequence[PhaseLegendEntry], text_color: str):
     entries_html = []
     swatches = {}
@@ -123,7 +115,7 @@ def _phase_html(entries: Sequence[PhaseLegendEntry], text_color: str):
                 swatches[href] = (sample.kind, entry.color)
                 space = "&nbsp;" * (3 if sample.kind in {"marker", "tick"} else 5)
                 samples.append(f'<a href="{href}" style="text-decoration:none;">{space}</a>')
-        name = f'<span style="color:{text_color if samples else color};">{escape(entry.name)}</span>'
+        name = f'<span style="color:{text_color if samples else color};">{escape(tr(entry.name))}</span>'
         entries_html.append(" ".join((*samples, name)))
     return "&nbsp; ".join(entries_html), swatches
 
@@ -132,207 +124,101 @@ def _text_box_html(contents: str, font_size: float) -> str:
     return f'<div style="font-size:{font_size:g}pt;">{contents}</div>'
 
 
-def _saved_position(value: object) -> tuple[float, float] | None:
-    if not isinstance(value, (list, tuple)) or len(value) != 2:
-        return None
-    try:
-        x, y = map(float, value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return (x, y) if isfinite(x) and isfinite(y) else None
-
-
 class _LegendLayer:
     def __init__(self, plot: pg.PlotWidget) -> None:
         self.plot = plot
         self.view = plot.getViewBox()
-        self.boxes: dict[str, _SpectrumBox] = {}
-        self.traces: list[tuple[np.ndarray, np.ndarray, float]] = []
-        self.common: _LegendText | None = None
-        self.common_position: tuple[float, float] | None = None
+        self.items = {}
+        self.traces = {}
         self.view.sigRangeChanged.connect(self.layout)
         self.view.sigResized.connect(self.layout)
 
     def set_contents(self, spectra, phases_by_spectrum, settings, *, multi, on_move, independent_entries) -> None:
-        for item in [self.common, *(box.item for box in self.boxes.values())]:
-            if item is not None and item in self.plot.plotItem.items:
+        for item, _legend in self.items.values():
+            if item in self.plot.plotItem.items:
                 self.plot.removeItem(item)
-        self.boxes.clear()
+        self.items.clear()
         self.traces.clear()
-        self.common = None
-        key = "reference_legend_position" if independent_entries else "multi_common_legend_position"
-        self.common_position = _saved_position(settings.get(key))
-
-        names_visible = bool(settings.get("legend_visible", True))
         chosen = QColor(str(settings.get("legend_color", "#111111")))
         text_color = chosen.name() if chosen.isValid() else "#111111"
         try:
             font_size = float(settings.get("legend_font_size", 10))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             font_size = 10.0
         font_size = min(32.0, max(6.0, font_size)) if isfinite(font_size) else 10.0
-        mode = multi_legend_mode(settings) if multi else "individual"
-        if not multi and not names_visible:
-            return
-        positions = settings.get("multi_legend_positions" if multi else "single_legend_positions")
-        positions = positions if isinstance(positions, Mapping) else {}
-        traces = {}
+        observed = {}
         for item in self.plot.listDataItems():
             tag = canvas_item_tag(item)
             if tag is None or not item.isVisible():
                 continue
             if (tag.object_id or "").startswith("subtraction-experiment-"):
-                traces.setdefault(tag.owner_id, item)
+                observed.setdefault(tag.owner_id, item)
             elif tag.layer == CanvasLayer.OBSERVED or (tag.object_id or "").startswith("subtraction-residual-"):
-                traces[tag.owner_id] = item
-        common: dict[str, PhaseLegendEntry] = {
-            entry.key: entry for entry in independent_entries if names_visible
-        }
+                observed[tag.owner_id] = item
+
+        inputs = []
         for spectrum in spectra:
-            trace = traces.get(spectrum.id)
-            entries = phases_by_spectrum.get(spectrum.id, ())
-            if trace is None and not entries:
+            trace = observed.get(spectrum.id)
+            color = pg.mkPen(trace.opts["pen"]).color().name() if trace is not None else text_color
+            inputs.append(LegendSpectrum(spectrum.id, spectrum.name, color, trace is not None))
+        legends = build_plot_legends(inputs, phases_by_spectrum, settings, multi=multi,
+                                     independent_entries=independent_entries)
+        if not legends:
+            return
+
+        for spectrum in spectra:
+            trace = observed.get(spectrum.id)
+            if trace is None:
                 continue
-            x, y = (np.asarray(values, dtype=float) for values in trace.getData()) if trace is not None else (
-                np.asarray(spectrum.x, dtype=float), np.asarray(spectrum.y, dtype=float),
-            )
+            x, y = (np.asarray(values, dtype=float) for values in trace.getData())
             finite = np.isfinite(x) & np.isfinite(y)
             x, y = x[finite], y[finite]
-            baseline = float(y.min()) if y.size else 0.0
-            if trace is not None and y.size:
+            if y.size:
                 order = np.argsort(x, kind="stable")
-                self.traces.append((x[order], y[order], baseline))
-            if mode == "common":
-                for entry in entries:
-                    previous = common.get(entry.key)
-                    if previous is None:
-                        common[entry.key] = entry
-                    else:
-                        samples = {sample.kind: sample for sample in (*entry.samples, *previous.samples)}
-                        common[entry.key] = replace(previous, samples=tuple(samples.values()))
-            color = pg.mkPen(trace.opts["pen"]).color().name() if trace is not None else text_color
-            name = f'<span style="color:{color}; font-weight:600;">{escape(spectrum.name)}</span>'
-            rows = [name] if names_visible else []
-            local = entries if mode == "individual" else ()
-            if not rows and not local:
-                continue
-            item = _LegendText(
-                rows, local, color, font_size=font_size, text_color=text_color, anchor=(1, .5),
-                on_move=lambda x, y, owner=spectrum.id: self._move(owner, x, y, on_move),
-            )
-            self.boxes[spectrum.id] = _SpectrumBox(
-                item, _saved_position(positions.get(spectrum.id)), baseline,
-            )
-            tag_canvas_item(item, layer=CanvasLayer.LEGEND, owner_id=spectrum.id,
-                            object_id=f"spectrum-legend-{spectrum.id}")
+                self.traces[spectrum.id] = LegendTrace(x[order], y[order], float(y.min()))
+
+        for legend in legends:
+            rows = [f'<span style="color:{legend.color}; font-weight:600;">{escape(legend.title)}</span>'] if legend.title else []
+            drag = None if on_move is None else lambda x, y, target=legend.target: self._move(target, x, y, on_move)
+            item = _LegendText(rows, legend.phases, legend.color, font_size=font_size, text_color=text_color,
+                               anchor=legend.anchor, on_move=drag)
+            object_id = "common-phase-legend" if legend.spectrum_id is None else f"spectrum-legend-{legend.spectrum_id}"
+            tag_canvas_item(item, layer=CanvasLayer.LEGEND, owner_id=legend.spectrum_id, object_id=object_id)
+            self.items[legend.target] = (item, legend)
             self.plot.addItem(item, ignoreBounds=True)
-        if common:
-            self.common = _LegendText([], tuple(common.values()), "#c5c5c5", anchor=(0, 0),
-                                      font_size=font_size, text_color=text_color,
-                                      on_move=lambda x, y: self._move(None, x, y, on_move))
-            tag_canvas_item(self.common, layer=CanvasLayer.LEGEND, object_id="common-phase-legend")
-            self.plot.addItem(self.common, ignoreBounds=True)
         self.layout()
 
-    def _move(self, owner: str | None, x: float, y: float, callback) -> None:
-        position = _saved_position((x, y))
-        if position is not None:
-            if owner is None:
-                self.common_position = position
-            else:
-                self.boxes[owner].manual = position
-            self.layout()
-            if callback is not None:
-                callback(owner, *position)
+    def _move(self, target, x, y, callback) -> None:
+        from vibrational_finder.ui.vibrational_plot import layout_band_annotations
+
+        if target in self.items and callback(target, x, y):
+            item, legend = self.items[target]
+            self.items[target] = (item, replace(legend, position=(x, y)))
+        self.layout()
+        layout_band_annotations(self.plot)
 
     def layout(self, *_args) -> None:
-        bounds = self.view.sceneBoundingRect().adjusted(5, 5, -5, -5)
+        bounds = self.view.sceneBoundingRect()
         if bounds.isEmpty():
             return
-        occupied: list[QRectF] = []
-        if self.common is not None and self.common in self.plot.plotItem.items:
-            self._place(self.common, bounds, occupied, manual=self.common_position)
-        # Place manual boxes first, then find space for the ones that follow the curves.
-        for box in sorted(self.boxes.values(), key=lambda entry: entry.manual is None):
-            if box.item in self.plot.plotItem.items:
-                self._place(box.item, bounds, occupied, manual=box.manual, baseline=box.baseline)
-
-    def _place(self, item, bounds: QRectF, occupied: list[QRectF], *, manual, baseline=None) -> None:
-        item.wrap_to(bounds.width() * .78)
-        width, height = item.boundingRect().size().toTuple()
-        max_x, max_y = bounds.right() - width, bounds.bottom() - height
-        if max_x < bounds.left() or max_y < bounds.top():
-            item.setVisible(False)
-            return
-        common = baseline is None
-        if manual is not None:
-            point = self.view.mapViewToScene(QPointF(*manual))
-            x = point.x() - (0 if common else width)
-            y = point.y() - (0 if common else height / 2)
-            position = (float(np.clip(x, bounds.left(), max_x)), float(np.clip(y, bounds.top(), max_y)))
-        else:
-            position = self._find_space(bounds, width, height, occupied, baseline)
-            if position is None:
-                # Dense traces can leave no completely free rectangle.
-                # Keep the box reachable so it can still be dragged.
-                position = (max_x, bounds.top())
-        item.setVisible(True)
-        x, y = position
-        occupied.append(QRectF(x, y, width, height))
-        anchor = QPointF(x, y) if common else QPointF(x + width, y + height / 2)
-        item.setPos(self.view.mapSceneToView(anchor))
-
-    def _find_space(self, bounds: QRectF, width: float, height: float, occupied, baseline):
-        """Prefer the gap for this spectrum, falling back only to trace-free space."""
-        top, bottom = bounds.top(), bounds.bottom()
-        left, right = bounds.left(), bounds.right() - width
-        common = baseline is None
-        preferred_top, preferred_bottom = top, bottom
-        if not common:
-            above = min((level for _, _, level in self.traces if level > baseline), default=None)
-            if above is not None:
-                preferred_top = max(top, self.view.mapViewToScene(QPointF(0, above)).y())
-            preferred_bottom = min(bottom, self.view.mapViewToScene(QPointF(0, baseline)).y())
-        target = top if common else preferred_bottom - height
-        fallback = None
-        for x in np.linspace(left, right, 16) if common else np.linspace(right, left, 16):
-            blocked = self._trace_intervals(x, x + width)
-            blocked.extend((r.top(), r.bottom()) for r in occupied if r.left() < x + width and r.right() > x)
-            for start, stop in _free_spans(top, bottom, blocked):
-                low, high = max(start, preferred_top), min(stop, preferred_bottom)
-                if high - low >= height:
-                    return (x, low if common else high - height)
-                if stop - start >= height:
-                    y = float(np.clip(target, start, stop - height))
-                    distance = abs(y - target)
-                    if fallback is None or distance < fallback[0]:
-                        fallback = (distance, x, y)
-        return fallback[1:] if fallback is not None else None
-
-    def _trace_intervals(self, left: float, right: float) -> list[tuple[float, float]]:
-        low, high = sorted(self.view.mapSceneToView(QPointF(x, 0)).x() for x in (left, right))
-        blocked = []
-        for grid, trace, _ in self.traces:
-            if high < grid[0] or low > grid[-1]:
+        viewport = LegendViewport((bounds.left(), bounds.top(), bounds.right(), bounds.bottom()),
+                                  tuple(map(tuple, self.view.viewRange())))
+        occupied = []
+        traces = tuple(self.traces.values())
+        boxes = sorted(self.items.values(), key=lambda box: (box[1].spectrum_id is not None, box[1].position is None))
+        for item, legend in boxes:
+            if item not in self.plot.plotItem.items or item._drag_offset is not None:
                 continue
-            start = int(np.searchsorted(grid, low))
-            stop = int(np.searchsorted(grid, high, side="right"))
-            finite = trace[max(0, start - 1):stop + 1]
-            a, b = (self.view.mapViewToScene(QPointF(0, float(y))).y() for y in (finite.min(), finite.max()))
-            blocked.append((min(a, b), max(a, b)))
-        return blocked
-
-
-def _free_spans(top: float, bottom: float, blocked: list[tuple[float, float]]):
-    cursor = top
-    for start, stop in sorted(blocked):
-        if start - 5 > cursor:
-            yield cursor, min(bottom, start - 5)
-        cursor = max(cursor, stop + 5)
-        if cursor >= bottom:
-            return
-    yield cursor, bottom
-
+            item.wrap_to(bounds.width() * .78)
+            size = item.boundingRect().size().toTuple()
+            trace = self.traces.get(legend.spectrum_id)
+            rect = legend_box(viewport, legend, size, occupied, traces, trace.baseline if trace else None)
+            item.setVisible(rect is not None)
+            if rect is not None:
+                occupied.append(rect)
+                ax, ay = legend.anchor
+                x, y = viewport.data(rect[0] + size[0] * ax, rect[1] + size[1] * ay)
+                item.setPos(x, y)
 
 def show_spectrum_legends(
     plot: pg.PlotWidget,
@@ -341,7 +227,7 @@ def show_spectrum_legends(
     *,
     settings: Mapping[str, object],
     multi: bool = False,
-    on_move: Callable[[str | None, float, float], None] | None = None,
+    on_move: Callable[[ArtifactRef, float, float], bool] | None = None,
     independent_entries: Sequence[PhaseLegendEntry] = (),
 ) -> None:
     layer = getattr(plot, "_spectrum_legend_layer", None)

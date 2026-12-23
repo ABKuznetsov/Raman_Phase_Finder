@@ -28,10 +28,8 @@ for candidate in \
     "/opt/homebrew/bin/python3.14" "$(command -v python3.14 || true)" \
     "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3" \
     "/opt/homebrew/bin/python3.13" "$(command -v python3.13 || true)" \
-    "$sci_root/raman-tk-env/bin/python" \
     "/Library/Frameworks/Python.framework/Versions/3.15/bin/python3" \
     "/opt/homebrew/bin/python3.15" "$(command -v python3.15 || true)" \
-    "$sci_root/raman-core-env/bin/python" "$app_root/.venv/bin/python" \
     "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3" \
     "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3" \
     "/opt/homebrew/bin/python3.12" "/opt/homebrew/bin/python3.11" \

@@ -12,6 +12,8 @@ MIN_SCALE, MAX_SCALE = 75, 150
 SCALE_LABELS = {"text": "Font size", "buttons": "Buttons and icons", "tables": "Table font"}
 RESTART = "The desktop interface changes on the next launch."
 SETUP = "Qt needs additional components. Raman checks them at the next launch."
+SAVE_AND_RESTART = "Save your project and restart Raman to switch to {shell}."
+QT_SETUP_AFTER_RESTART = "If Qt libraries are missing, Raman will offer to install them at the next launch."
 
 
 @dataclass(frozen=True)
@@ -64,15 +66,16 @@ class InterfaceSettings:
     def note(self, frontend):
         return language.tr(SETUP if self.needs_qt and frontend == "qt" else RESTART)
 
-    def save(self, frontend: str, russian: bool, scale: Scale):
+    def save(self, frontend: str, russian: bool, scale: Scale) -> str:
         if frontend not in self.frontends or not isinstance(scale, Scale):
             raise ValueError("Invalid desktop preferences.")
+        shell_changed = frontend != self.frontend
         data = startup.desktop_preferences()
         items = data.get("components", ["qt"] if data.get("frontend") == "qt" else [])
         if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
             raise ValueError("Invalid desktop components.")
         components = set(items)
-        if frontend != self.frontend:
+        if shell_changed:
             data["frontend"] = frontend
             components.discard("qt")
             if frontend == "qt":
@@ -82,10 +85,16 @@ class InterfaceSettings:
             components.discard("ru")
             if russian:
                 components.add("ru")
-        if frontend != self.frontend or russian != self.russian:
+        if shell_changed or russian != self.russian:
             data["components"] = sorted(components)
         data["interface_scale"] = asdict(scale)
         startup._write_preferences(startup._frontend_preference_path(), data)
         if russian != self.russian:
             language._apply(messages, persist=False)
         self.frontend, self.russian, self.scale = frontend, russian, scale
+        if not shell_changed or frontend == startup.current_frontend():
+            return ""
+        notice = language.tr(SAVE_AND_RESTART).format(shell=self.frontends[frontend])
+        if frontend == startup.QT_FRONTEND:
+            notice += "\n\n" + language.tr(QT_SETUP_AFTER_RESTART)
+        return notice

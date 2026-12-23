@@ -91,3 +91,11 @@ class SpectrumProcessingState:
         self.revision = int(self.revision)
         if self.revision < 0:
             raise ValueError("Processing revision cannot be negative.")
+
+
+def recipe_checkpoint(operations):
+    """Return the last saved trace and the operations still to replay."""
+    for index in range(len(operations) - 1, -1, -1):
+        if (samples := operations[index].materialized_samples) is not None:
+            return samples, operations[index + 1:]
+    return None, operations

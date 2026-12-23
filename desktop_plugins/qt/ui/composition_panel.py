@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter, QVBoxLayout, QWidget
 
-from vibrational_finder.ui.language import caption
+from vibrational_finder.ui.language import caption, choice
+from vibrational_finder.interface_model.reference_browsing import ENABLED_REFERENCE_SOURCES, ENABLED_REFERENCE_SOURCES_LABEL
 from vibrational_finder.interface_model.panels import (
     CLEAR_SEARCH_LABEL, COMPOSITION_SEARCH_LABELS, ELEMENT_FILTERS_LABEL, SEARCH_QUERY_PLACEHOLDER,
 )
@@ -61,6 +62,10 @@ class SpectroscopyCompositionPanel(QWidget):
         self.query_edit.setObjectName("compositionQueryEdit")
         caption(self.query_edit, SEARCH_QUERY_PLACEHOLDER, "setPlaceholderText")
         controls_layout.addWidget(self.query_edit)
+        self.reference_source = QComboBox()
+        self.reference_source.setObjectName("referenceSearchSource")
+        controls_layout.addWidget(self.reference_source)
+        self.set_reference_sources(())
         actions = QHBoxLayout()
         self.search_button = caption(QPushButton(), COMPOSITION_SEARCH_LABELS["search"])
         self.search_button.setObjectName("compositionSearchButton")
@@ -87,3 +92,16 @@ class SpectroscopyCompositionPanel(QWidget):
         self.search_button.style().unpolish(self.search_button)
         self.search_button.style().polish(self.search_button)
         self.search_button.update()
+        self.reference_source.setVisible(mode == "search")
+
+    def set_reference_sources(self, sources) -> None:
+        selected = self.reference_source.currentData()
+        self.reference_source.blockSignals(True)
+        try:
+            self.reference_source.clear()
+            choice(self.reference_source, ENABLED_REFERENCE_SOURCES_LABEL, ENABLED_REFERENCE_SOURCES)
+            for source in sources:
+                choice(self.reference_source, source.name, source.id)
+            self.reference_source.setCurrentIndex(max(0, self.reference_source.findData(selected)))
+        finally:
+            self.reference_source.blockSignals(False)

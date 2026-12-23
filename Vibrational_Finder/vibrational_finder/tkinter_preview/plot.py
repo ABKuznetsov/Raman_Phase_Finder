@@ -4,22 +4,36 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from math import ceil, floor, isfinite, log10
+from tkinter import font as tkfont
 import tkinter as tk
 
+from vibrational_finder.band_plot import (
+    BAND_FILL, BAND_LINE, BAND_PREVIEW_FILL, BAND_PREVIEW_LINE, PlotBandDrag, band_plot_menu, label_priority,
+    measured_band_hit, measured_band_size, place_band_label,
+)
 from vibrational_finder.core.display import WindowRefreshRate
 from vibrational_finder.core.plot_runtime import FrameLoop, MotionWindow, ScreenSeries, frame_rate_text
 from vibrational_finder.interface_model.language import tr
-from vibrational_finder.interface_model.plot_controls import ASPECT_RATIOS
+from vibrational_finder.plot_legends import LegendViewport
+from vibrational_finder.plugin_api.plot_bands import BandLabelView, BandPlotView
+from vibrational_finder.plugin_api.frontend import MOVE_PLOT_BAND
+from vibrational_finder.plot_projection import SPECTRUM_OVERLAY_COLORS, offset_intensities
+from vibrational_finder.plot_settings import (
+    plot_axis_label, plot_axis_tick_spacing, plot_axis_value, plot_style_from_view_settings, wavelength_tick_labels,
+)
+from vibrational_finder.plot_view_commands import resolve_plot_view_settings
 from vibrational_finder.interface_model.plot_navigation import (
-    EMPTY_X, bounded_axis, full_x_range, scroll_axis, zoom_axis,
+    PanGesture, PlotNavigation, ViewRange, full_view, full_x_range, merge_limits, pointer_fraction,
 )
 from tkinter import ttk
 from typing import TYPE_CHECKING, NamedTuple
 
+from .plot_legends import CanvasLegends
+
 if TYPE_CHECKING:
     from vibrational_finder.plugin_api.background import SpectrumView
-    from vibrational_finder.plugin_api.common import BandView
     from vibrational_finder.plugin_api.frontend import FrontendLayer
     from vibrational_finder.plugin_api.ui import ColorRGB
 
@@ -29,10 +43,19 @@ _AXIS = "#111111"
 _TRACE = "#d81b60"
 _OVERLAY = "#1a73e8"
 _REFERENCE_COLORS = (_OVERLAY, "#a03384", "#008364", "#c45c00", "#6152bb")
-_BAND = "#b71c1c"
 _DEFAULT_TITLE = "Raman Phase Finder: spectrum and candidate markers"
-_Axis = tuple[float, float]
-_View = tuple[_Axis, _Axis]
+_LAYER_VISIBILITY = {
+    "spectrum-trace": "layer_observed_visible",
+    "processed-spectrum": "layer_total_profile_visible",
+    "background-profile": "layer_background_visible",
+    "reference-profile": "layer_phase_profiles_visible",
+    "reference": "layer_phase_ticks_visible",
+    "reference-ticks": "layer_reference_bottom_ticks_visible",
+    "reference-marker": "layer_coverage_markers_visible",
+    "reference-modes": "layer_reference_mode_labels_visible",
+    "reference-assignments": "layer_reference_assignment_labels_visible",
+    "unassigned-bands": "layer_unknown_peaks_visible",
+}
 
 
 class _Mark(NamedTuple):
@@ -41,20 +64,25 @@ class _Mark(NamedTuple):
     color: str
     label: str = ""
     label_only: bool = False
+    layer: str = "spectrum-mark"
 
 
 class _Series:
-    def __init__(self, x: tuple[float, ...], y: tuple[float, ...], color: str):
+    def __init__(self, x: tuple[float, ...], y: tuple[float, ...], color: str, *, layer="spectrum-trace"):
         self.dashed = False
+        self.layer = layer
         self.ascends = all(x[i - 1] <= x[i] for i in range(1, len(x)))
         if not self.ascends and all(x[i - 1] >= x[i] for i in range(1, len(x))):
             x, y = x[::-1], y[::-1]
             self.ascends = True
         self.x, self.y, self.color = x, y, color
+        self.x_extent = ((x[0], x[-1]) if self.ascends else (min(x), max(x))) if len(x) else None
+        self.y_extent = (min(y), max(y)) if len(y) else None
         self._screen: ScreenSeries | None = None
         self._can_sample = self.ascends
+        self.label = ""
 
-    def visible_points(self, lo: float, hi: float, pixels: int) -> Iterator[tuple[float, float]]:
+    def visible_points(self, lo: float, hi: float, pixels: int, *, full: bool = False) -> Iterator[tuple[float, float]]:
         x, y = self.x, self.y
         if not x:
             return
@@ -67,7 +95,7 @@ class _Series:
         else:
             start, end = 0, len(x)
         bins = max(1, pixels)
-        if end - start <= 4 * bins:
+        if full or end - start <= 4 * bins:
             for i in range(start, end):
                 yield x[i], y[i]
             return
@@ -92,18 +120,6 @@ class _Series:
             for i in sorted({first, low, high, last}):
                 yield x[i], y[i]
 
-    def nearest_y(self, position: float) -> float:
-        if self.ascends:
-            i = bisect_left(self.x, position)
-            candidates = range(max(0, i - 1), min(len(self.x), i + 1))
-        else:
-            candidates = range(len(self.x))
-        return self.y[min(candidates, key=lambda i: abs(self.x[i] - position))]
-
-
-def _padded(lo: float, hi: float) -> _Axis:
-    pad = (hi - lo) * 0.04 if hi > lo else max(abs(lo), 1.0) * 0.05
-    return lo - pad, hi + pad
 
 
 def _ticks(lo: float, hi: float, target: int) -> Iterator[float]:
@@ -118,6 +134,24 @@ def _ticks(lo: float, hi: float, target: int) -> Iterator[float]:
         yield i * interval
 
 
+def _tick_levels(settings, axis, low, high, pixels):
+    steps = plot_axis_tick_spacing(settings, axis)
+    if not steps:
+        yield from ((value, True) for value in _ticks(low, high, pixels // 76))
+        return
+    used = set()
+    for index, (step, _) in enumerate(steps):
+        # Drawing ticks denser than physical pixels can dominate panning time.
+        if high - low > step * max(2, pixels // 2):
+            continue
+        for n in range(ceil(low / step), floor(high / step) + 1):
+            value = n * step
+            key = round(value, 10)
+            if key not in used:
+                used.add(key)
+                yield value, index == 0
+
+
 def _color(color: ColorRGB | None) -> str:
     return _OVERLAY if color is None else f"#{color.red:02x}{color.green:02x}{color.blue:02x}"
 
@@ -125,23 +159,41 @@ def _color(color: ColorRGB | None) -> str:
 class SpectrumPlot(ttk.Frame):
     """Tk-only spectrum view; wheel zooms, left-drag pans, double-click fits."""
 
-    def __init__(self, parent: tk.Misc, *, on_cursor: Callable[[str], None] | None = None):
+    def __init__(self, parent: tk.Misc, *, on_cursor: Callable[[str], None] | None = None,
+                 on_legend_move=None, on_band_select=None, on_band_edit=None):
         super().__init__(parent)
         self._canvas = tk.Canvas(self, background=_PAPER, highlightthickness=0, width=520, height=350)
         self._canvas.pack(fill="both", expand=True)
         self._on_cursor = on_cursor
+        self._appearance = resolve_plot_view_settings({})
+        self._wavelength = None
+        self._kind = "raman"
+        self._cursor_x = None
+        self._set_plot_colors()
         self._title = _DEFAULT_TITLE
         self._spectrum: SpectrumView | None = None
         self._layers: tuple[FrontendLayer, ...] = ()
         self._experiment = True
-        self._bands: tuple[BandView, ...] = ()
+        self._axis_preview = False
+        self._band_plot = BandPlotView()
+        self._band_revision = 0
+        self._band_pressed = None
+        self._band_hits = ()
+        self._on_band_select = on_band_select
+        self._on_band_edit = on_band_edit
+        self._band_drag: PlotBandDrag | None = None
+        self._band_drag_x: float | None = None
+        self._annotations: list[tuple[BandLabelView, str]] = []
+        self._band_font = tkfont.Font(root=self, font=("TkDefaultFont", 9))
+        self._band_label_widths = {}
         self._series: list[_Series] = []
         self._workspace = None
-        self._legend = []
+        self.legends = CanvasLegends(self._canvas, self._queue_draw, on_legend_move)
         self._marks: list[_Mark] = []
-        self._initial: _View = (EMPTY_X, (0.0, 1.0))
-        self._view = self._initial
-        self._drag: tuple[int, int, _View] | None = None
+        self._navigation = PlotNavigation()
+        self._view = self._navigation.full
+        self._measurement_x = self._measurement_y = None
+        self._drag: PanGesture | None = None
         self._trace_cache = None
         self.frame_rate = tk.StringVar(self)
         self._frames = FrameLoop(
@@ -153,68 +205,160 @@ class SpectrumPlot(ttk.Frame):
         self._win32 = canvas.tk.call("tk", "windowingsystem") == "win32"
         canvas.bind("<Configure>", self._queue_draw)
         canvas.bind("<Motion>", self._motion)
-        canvas.bind("<Leave>", lambda _event: self._report_cursor(""))
+        canvas.bind("<Leave>", self._leave)
         canvas.bind("<ButtonPress-1>", self._start_pan)
         canvas.bind("<B1-Motion>", self._pan)
         canvas.bind("<ButtonRelease-1>", self._end_pan)
-        canvas.bind("<Double-Button-1>", lambda _event: self.fit())
+        canvas.bind("<Double-Button-1>", self._double_click)
         canvas.bind("<MouseWheel>", self._wheel)
+        canvas.bind("<Shift-MouseWheel>", self._horizontal_wheel)
         self._aqua = canvas.tk.call("tk", "windowingsystem") == "aqua"
         if self._aqua:
-            canvas.bind("<Shift-MouseWheel>", self._horizontal_wheel)
             if canvas.tk.call("info", "commands", "tk::PreciseScrollDeltas"):
                 canvas.bind("<TouchpadScroll>", self._touchpad)
         canvas.bind("<Button-4>", self._wheel)
         canvas.bind("<Button-5>", self._wheel)
+        canvas.bind("<Shift-Button-4>", self._horizontal_wheel)
+        canvas.bind("<Shift-Button-5>", self._horizontal_wheel)
 
-    show_grid = False
     reference_lines = ()
     _reference_profiles = ()
     _reference_colors = ()
 
+    def bind_context_menu(self, callback):
+        self._canvas.bind("<Button-3>", callback)
+
+    def _plot_x(self, pixel_x):
+        left, _top, right, _bottom = self._box()
+        low, high = self._view[0]
+        return low + (pixel_x - left) * (high - low) / (right - left) if right > left else low
+
+    def band_menu_at(self, x, y):
+        if pointer_fraction((x, y), self._box()) is None or self.legends.hit(x, y):
+            return None
+        return band_plot_menu(self._band_plot, measured_band_hit(self._band_hits, x, y), self._plot_x(x))
+
     def set_grid(self, visible: bool) -> None:
-        self.show_grid = visible
-        self._queue_draw()
+        self._apply_appearance(replace(self._appearance, grid_visible=visible), self._wavelength, self._kind)
+
+    def set_appearance(self, stored, *, wavelength=None, kind="raman") -> None:
+        self._apply_appearance(resolve_plot_view_settings(stored), wavelength, kind)
+
+    def _apply_appearance(self, settings, wavelength, kind):
+        if (settings, wavelength, kind) == (self._appearance, self._wavelength, self._kind):
+            return
+        self._appearance, self._wavelength, self._kind = settings, wavelength, kind
+        self._set_plot_colors()
+        self._trace_cache = None
+        self._refresh_navigation(refit=self._view == self._navigation.full)
+
+    def _setting_color(self, name, fallback):
+        value = getattr(self._appearance, name) or fallback
+        try:
+            self._canvas.winfo_rgb(value)
+        except tk.TclError:
+            return fallback
+        return value
+
+    def _set_plot_colors(self):
+        self._paper = self._setting_color("plot_background", _PAPER)
+        self._axis_color = self._setting_color("axis_color", _AXIS)
+        self._title_color = self._setting_color("title_color", _AXIS)
+        self._legend_color = self._setting_color("legend_color", _AXIS)
+        self._border_color = self._setting_color("plot_border_color", _AXIS)
+        self._observed_color = self._setting_color("observed_color", _TRACE)
+        self._processed_color = self._setting_color("calculated_color", "#0b8043")
+        self._background_color = self._setting_color("background_color", "#9aa0a6")
+        self._ref_color = self._setting_color("reference_color", _OVERLAY)
+        self._style = plot_style_from_view_settings(self._appearance)
+        paper = self._canvas.winfo_rgb(self._paper)
+        grid = self._canvas.winfo_rgb(self._setting_color("grid_color", "#8f969e"))
+        alpha = self._appearance.grid_alpha
+        self._grid_color = "#%02x%02x%02x" % tuple(
+            round(((1 - alpha) * back + alpha * front) / 257) for back, front in zip(paper, grid))
+        self._canvas.configure(background=self._paper)
 
     def set_reference_lines(self, positions=()) -> None:
+        self._reference_cards = ()
         lines = tuple(x for x in positions if isfinite(x))
         self._set_references(lines, (_OVERLAY,) * len(lines), ())
 
     def set_reference_cards(self, cards) -> None:
-        from vibrational_finder.services.reference_card_io import is_raman_shift_unit
+        cards = tuple(cards)
+        if cards == getattr(self, "_reference_cards", ()):
+            return
+        self._reference_cards = cards
+        self._render_reference_cards()
+
+    def _render_reference_cards(self) -> None:
+        from vibrational_finder.interface_model.reference_browsing import (
+            REFERENCE_PREVIEW_COLOR, reference_preview, reference_preview_y,
+        )
 
         lines, colors, profiles = [], [], []
-        for i, card in enumerate(cards):
-            color = _REFERENCE_COLORS[i % len(_REFERENCE_COLORS)]
-            for line in card.bands:
-                if isfinite(line.band.position):
-                    lines.append(line.band.position)
-                    colors.append(color)
-            for profile in card.profiles:
-                trace = profile.spectrum
-                if trace is None or not trace.x or not is_raman_shift_unit(trace.x_unit):
-                    continue
-                low = min(trace.y)
-                span = max(trace.y) - low or 1.0
-                profiles.append(_Series(trace.x, tuple((y-low)/span for y in trace.y), color))
+        measured = self._spectrum.y if self._spectrum is not None else ()
+        for i, card in enumerate(self._reference_cards):
+            color = REFERENCE_PREVIEW_COLOR if not i else _REFERENCE_COLORS[i % len(_REFERENCE_COLORS)]
+            preview = reference_preview(card)
+            lines.extend(preview.positions)
+            colors.extend((color,) * len(preview.positions))
+            profiles.extend(_Series(x, reference_preview_y(y, measured), color, layer="reference-profile")
+                            for x, y in preview.profiles)
         self._set_references(tuple(lines), tuple(colors), tuple(profiles))
 
     def _set_references(self, lines, colors, profiles):
         self.reference_lines = lines
         self._reference_colors = colors
         self._reference_profiles = profiles
-        if self._spectrum is None:
-            self._fit_reference()
-        else:
-            self._queue_draw()
+        self._refresh_navigation(refit=self._spectrum is None or self._view == self._navigation.full)
 
-    def _fit_reference(self):
-        ends = list(self.reference_lines)
-        for series in self._reference_profiles:
-            ends.extend((min(series.x), max(series.x)))
-        axis = full_x_range(min(ends), max(ends)) if ends else EMPTY_X
-        self._initial = (axis, _padded(0., 1.) if self._reference_profiles else (0., 1.))
-        self.fit()
+    def _shown_series(self):
+        preview = self._reference_profiles if not self._axis_preview and self._appearance.layer_preview_peak_positions_visible else ()
+        return tuple(series for series in (*self._series, *preview) if self._layer_visible(series.layer))
+
+    def _reference_lines_visible(self):
+        return bool(self.reference_lines and not self._axis_preview
+                    and self._appearance.layer_preview_peak_positions_visible and self._appearance.layer_phase_ticks_visible)
+
+    def _refresh_navigation(self, *, refit=False, x_only=False):
+        series = self._shown_series()
+        marks = tuple(mark for mark in self._marks if not mark.label_only and self._layer_visible(mark.layer))
+        lines = self.reference_lines if self._reference_lines_visible() else ()
+        x = self._measurement_x
+        y_ranges = [trace.y_extent for trace in series]
+        y_ranges.extend((mark.y, mark.y) for mark in marks if mark.y is not None)
+        if x is None:
+            x_ranges = [trace.x_extent for trace in series]
+            x_ranges.extend((mark.x, mark.x) for mark in marks)
+            if lines:
+                x_ranges.append((min(lines), max(lines)))
+                y_ranges.append((0., 1.))
+            limits = merge_limits(x_ranges)
+            if limits is not None:
+                x = full_x_range(*limits)
+        y = merge_limits(y_ranges) or self._measurement_y
+        navigation = PlotNavigation(full_view(x, y))
+        if navigation != self._navigation or refit:
+            self._drag = None
+            self._navigation = navigation
+        self._view = navigation.full if refit else navigation.retain(self._view, x_only=x_only)
+        self._queue_draw()
+
+    def export_eps(self, path):
+        self._canvas.update_idletasks()
+        self._draw()
+        self._canvas.postscript(file=str(path), colormode="color")
+
+    def capture_figure(self):
+        from .figure_capture import FigureCapture
+
+        self._canvas.update_idletasks()
+        width, height = self._canvas.winfo_width(), self._canvas.winfo_height()
+        if min(width, height) <= 1:
+            raise ValueError("Show the spectrum plot before exporting.")
+        capture = FigureCapture(self._canvas, width, height)
+        self._draw(capture)
+        return capture.figure
 
     def set_title(self, title: str) -> None:
         title = title or _DEFAULT_TITLE
@@ -222,80 +366,145 @@ class SpectrumPlot(ttk.Frame):
             self._title = title
             self._queue_draw()
 
-    def set_spectrum(self, spectrum: SpectrumView | None, bands: tuple[BandView, ...] | None = None,
-                     layers: tuple[FrontendLayer, ...] = (), *, experiment=True, workspace=None, original=None) -> None:
-        bands = bands or ()
+    def set_band_plot(self, model: BandPlotView, revision: int) -> None:
+        self._band_revision = revision
+        if model != self._band_plot:
+            if self._band_pressed is not None:
+                self._drag = None
+            self._band_pressed = self._band_drag = self._band_drag_x = None
+            self._band_plot = model
+            self._band_hits = ()
+            self._band_label_widths.clear()
+            self._queue_draw()
+
+    def set_spectrum(self, spectrum: SpectrumView | None, layers: tuple[FrontendLayer, ...] = (), *,
+                     experiment=True, workspace=None, original=None, axis_preview=False) -> None:
         new_trace = spectrum != self._spectrum
-        new_fit = (any(layer.id == "raman.phase.residual" for layer in layers)
-                   and not any(layer.id == "raman.phase.residual" for layer in self._layers))
-        if (not new_trace and bands == self._bands and layers == self._layers and experiment == self._experiment
-                and workspace == self._workspace):
+        phase_plot = any(layer.id == "raman.phase.components" for layer in layers)
+        new_fit = phase_plot != any(layer.id == "raman.phase.components" for layer in self._layers)
+        current = self._workspace
+        if (not new_trace and layers == self._layers and experiment == self._experiment
+                and axis_preview == self._axis_preview
+                and (workspace is current or workspace is not None and current is not None
+                     and (workspace.mode, workspace.traces, workspace.black, workspace.normalized) ==
+                         (current.mode, current.traces, current.black, current.normalized))):
+            self._workspace = workspace
             return
-        if workspace and self._workspace and workspace.traces != self._workspace.traces:
+        rescaled = False
+        if workspace and current:
+            rescaled = (workspace.mode == current.mode
+                        and (workspace.normalized, workspace.offset) != (current.normalized, current.offset)
+                        and tuple(trace.id for trace in workspace.traces) == tuple(trace.id for trace in current.traces))
+            new_fit = new_fit or workspace.mode != current.mode or workspace.traces != current.traces
+        replacing = next((layer for layer in layers if layer.replaces_trace and layer.data.curves
+                          and layer.data.curves[0].points and spectrum is not None
+                          and (layer.data.x_unit, layer.data.y_unit) == (spectrum.x_unit, spectrum.y_unit)), None)
+        if replacing or any(layer.replaces_trace for layer in self._layers):
             new_fit = True
         self._workspace = workspace
-        self._legend.clear()
+        self._axis_preview = axis_preview
+        legend_series = {}
+        was_fitted = self._view == self._navigation.full
         self._experiment = experiment
-        self._spectrum, self._bands, self._layers = spectrum, bands, layers
+        self._spectrum, self._layers = spectrum, layers
+        if new_trace and getattr(self, "_reference_cards", ()):
+            self._render_reference_cards()
         self._series.clear()
         self._marks.clear()
+        self._annotations.clear()
+        self._band_label_widths.clear()
         if spectrum is not None:
             black = workspace and workspace.black
-            main = _Series(spectrum.x, spectrum.y, "#000000" if black else _TRACE)
+            xs, ys = spectrum.x, spectrum.y
+            low, span = 0., 1.
+            if replacing:
+                xs, ys = zip(*replacing.data.curves[0].points)
+            if original and workspace and workspace.normalized:
+                source = ys if replacing else original.y
+                low = min(source)
+                span = max(source) - low or 1.
+                if replacing:
+                    ys = tuple((y - low) / span for y in ys)
+            main = _Series(xs, ys, "#000000" if black else _TRACE,
+                           layer="processed-spectrum" if replacing else "spectrum-trace")
             if experiment:
                 self._series.append(main)
-            xlo, xhi = min(main.x), max(main.x)
+            xlo, xhi = main.x_extent
+            ylo, yhi = main.y_extent
             if workspace and workspace.traces:
-                if experiment:
-                    self._legend.append((workspace.traces[0].name, main.color))
+                if experiment and not replacing:
+                    legend_series[workspace.traces[0].id] = main
                 for i, trace in enumerate(workspace.traces[1:]):
-                    color = "#000000" if black else _REFERENCE_COLORS[i % len(_REFERENCE_COLORS)]
-                    ys = tuple(y + trace.offset for y in trace.spectrum.y)
-                    self._series.append(_Series(trace.spectrum.x, ys, color))
-                    self._legend.append((trace.name, color))
-                    xlo, xhi = min(xlo, min(trace.spectrum.x)), max(xhi, max(trace.spectrum.x))
-            low, span = 0., 1.
-            if original and workspace and workspace.normalized:
-                low = min(original.y)
-                span = max(original.y) - low or 1.
+                    color = "#000000" if black else SPECTRUM_OVERLAY_COLORS[i % len(SPECTRUM_OVERLAY_COLORS)]
+                    ys = offset_intensities(trace.spectrum.y, trace.offset)
+                    series = _Series(trace.spectrum.x, ys, color)
+                    self._series.append(series)
+                    legend_series[trace.id] = series
+                    xlo, xhi = min(xlo, series.x_extent[0]), max(xhi, series.x_extent[1])
+                    ylo, yhi = min(ylo, series.y_extent[0]), max(yhi, series.y_extent[1])
 
-            def intensity(y):
-                return (y - low) / span if y is not None else None
-            for band in bands:
-                if xlo <= band.position <= xhi:
-                    self._marks.append(_Mark(band.position, main.nearest_y(band.position), _BAND))
-            for layer in layers:
-                data = layer.data
-                if (data.x_unit, data.y_unit) != (spectrum.x_unit, spectrum.y_unit):
-                    continue
-                for curve in data.curves:
-                    if curve.points:
-                        xs, ys = zip(*curve.points)
-                        baseline = 0. if layer.id == "raman.phase.residual" else low
-                        line = _Series(xs, tuple((y - baseline) / span for y in ys), _color(curve.color))
-                        line.dashed = layer.id == 'raman.phase.residual'
-                        self._series.append(line)
-                self._marks.extend(_Mark(m.x, intensity(m.y), _color(m.color), m.label) for m in data.markers)
-                self._marks.extend(_Mark(m.x, intensity(m.y), _color(m.color), m.text, True) for m in data.labels)
-        if self._series:
-            self._initial = (
-                full_x_range(xlo, xhi),
-                _padded(min(min(s.y) for s in self._series), max(max(s.y) for s in self._series)),
-            )
-        elif spectrum is not None:
-            self._initial = (full_x_range(xlo, xhi), _padded(min(main.y), max(main.y)))
         else:
-            self._fit_reference()
-            return
-        if new_trace or new_fit:
-            self.fit()
+            low, span = 0., 1.
+        self._set_layers(layers, replacing, spectrum, low, span)
+        if workspace is not None:
+            for trace in workspace.traces:
+                self._set_layers(trace.reference_layers, None, trace.spectrum, 0., 1.)
+        self.legends.set_traces(legend_series)
+        if spectrum is not None:
+            self._measurement_x, self._measurement_y = full_x_range(xlo, xhi), (ylo, yhi)
         else:
-            self._queue_draw()
+            self._measurement_x = self._measurement_y = None
+        self._refresh_navigation(refit=was_fitted or (new_trace or new_fit) and not rescaled,
+                                 x_only=phase_plot or rescaled)
+
+    def _set_layers(self, layers, replacing, spectrum, low, span):
+        def intensity(y):
+            return (y - low) / span if y is not None else None
+
+        for layer in layers:
+            if layer is replacing:
+                continue
+            data = layer.data
+            if spectrum is not None and (data.x_unit, data.y_unit) != (spectrum.x_unit, spectrum.y_unit):
+                continue
+            for curve in data.curves:
+                if curve.points:
+                    xs, ys = zip(*curve.points)
+                    tag = self._curve_layer(layer.id, curve.label)
+                    line = _Series(xs, tuple(intensity(y) for y in ys), _color(curve.color), layer=tag)
+                    line.dashed = layer.id == "raman.phase.residual"
+                    line.label = curve.label
+                    self._series.append(line)
+            tag = layer.id.removeprefix("raman.reference.") if layer.id.startswith("raman.reference.") else "plugin-mark"
+            self._marks.extend(_Mark(m.x, intensity(m.y), _color(m.color), m.label, layer=tag) for m in data.markers)
+            if layer.annotations:
+                self._annotations.extend((replace(label, y=intensity(label.y)), tag) for label in layer.annotations)
+            else:
+                labels = {}
+                for m in data.labels:
+                    labels.setdefault((m.x, intensity(m.y), _color(m.color)), []).append(m.text)
+                self._marks.extend(_Mark(*anchor, "\n".join(lines), True, tag) for anchor, lines in labels.items())
+
+    @staticmethod
+    def _curve_layer(layer_id, label):
+        if layer_id.startswith("raman.reference."):
+            return layer_id.removeprefix("raman.reference.")
+        if layer_id == "raman.background.baseline" or label == "background" or label.startswith("subtraction-background"):
+            return "background-profile"
+        if layer_id.startswith(("raman.processing.", "raman.background.")):
+            return "processed-spectrum"
+        return "plugin-curve"
 
     def fit(self) -> None:
         self._drag = None
-        self._view = self._initial
-        self._queue_draw()
+        self._navigate(self._navigation.full)
+
+    @property
+    def view_range(self):
+        return self._view
+
+    def restore_view(self, view):
+        self._navigate(self._navigation.retain(view))
 
     def destroy(self) -> None:
         self._frames.close()
@@ -304,14 +513,27 @@ class SpectrumPlot(ttk.Frame):
     def _queue_draw(self, _event: tk.Event | None = None) -> None:
         self._frames.request()
 
-    def _navigate(self, view: _View) -> None:
+    def _navigate(self, view: ViewRange) -> None:
         if view != self._view:
             self._view = view
             self._queue_draw()
 
     def _box(self) -> tuple[int, int, int, int]:
-        left, top, right, bottom = 66, 35, self._canvas.winfo_width() - 12, self._canvas.winfo_height() - 54
-        aspect = ASPECT_RATIOS.get(self._workspace.aspect) if self._workspace else None
+        settings = self._appearance
+
+        def margin(side, vertical=False):
+            if not getattr(settings, f"{side}_axis_visible"):
+                return 12
+            label = settings.label_font_size * 2 if getattr(settings, f"{side}_axis_label_visible") else 0
+            values = (settings.tick_font_size * (4 if vertical else 2)
+                      if getattr(settings, f"{side}_axis_values_visible") else 0)
+            return max(12, label + values + settings.tick_length + 11)
+
+        left = margin("left", True)
+        top = margin("top") + (settings.title_font_size * 2 + 5 if settings.title_visible else 0)
+        right = self._canvas.winfo_width() - margin("right", True)
+        bottom = self._canvas.winfo_height() - margin("bottom")
+        aspect = settings.aspect_ratio
         if aspect and right > left and bottom > top:
             dx = max(0, round((right - left - (bottom - top) * aspect) / 2))
             dy = max(0, round((bottom - top - (right - left) / aspect) / 2))
@@ -319,80 +541,131 @@ class SpectrumPlot(ttk.Frame):
         return left, top, right, bottom
 
     def _fractions(self, event: tk.Event) -> tuple[float, float] | None:
-        left, top, right, bottom = self._box()
-        if left <= event.x < right and top <= event.y < bottom:
-            return (event.x - left) / (right - left), (bottom - event.y) / (bottom - top)
-        return None
+        return pointer_fraction((event.x, event.y), self._box())
 
     def _report_cursor(self, text: str) -> None:
         if self._on_cursor is not None:
             self._on_cursor(text)
 
+    def _leave(self, _event):
+        self._report_cursor("")
+        if self._cursor_x is not None:
+            self._cursor_x = None
+            self._queue_draw()
+
     def _motion(self, event: tk.Event) -> None:
         fractions = self._fractions(event)
         if self._spectrum is None or fractions is None:
-            self._report_cursor("")
+            self._leave(event)
             return
         (xlo, xhi), (ylo, yhi) = self._view
         x = xlo + fractions[0] * (xhi - xlo)
         y = ylo + fractions[1] * (yhi - ylo)
-        self._report_cursor(f"x: {x:.7g} {self._spectrum.x_unit}   y: {y:.7g} {self._spectrum.y_unit}".rstrip())
+        context = self._wavelength if self._appearance.bottom_axis_scale == "nm" else None
+        value = plot_axis_value(x, context)
+        label = f"{value:.7g}" if value is not None else "—"
+        self._report_cursor(f"x: {label} {'nm' if context else self._spectrum.x_unit}   y: {y:.7g} {self._spectrum.y_unit}".rstrip())
+        if self._appearance.cursor_vertical_line_visible:
+            self._cursor_x = x
+            self._queue_draw()
+
+    def _double_click(self, event: tk.Event) -> None:
+        if self.legends.hit(event.x, event.y) or measured_band_hit(self._band_hits, event.x, event.y):
+            self._start_pan(event)
+        else:
+            self.fit()
 
     def _start_pan(self, event: tk.Event) -> None:
-        if self._fractions(event) is not None:
-            self._drag = event.x, event.y, self._view
+        self._band_pressed = None
+        self._band_drag = self._band_drag_x = None
+        if self.legends.start(event.x, event.y):
+            self._drag = None
+            return
+        box = self._box()
+        position = event.x, event.y
+        if pointer_fraction(position, box) is not None:
+            left, top, right, bottom = box
+            self._drag = PanGesture(self._view, position, (right - left, bottom - top))
+            target = measured_band_hit(self._band_hits, *position)
+            if target is not None and self._on_band_select is not None:
+                self._band_pressed = target, self._band_revision, position
+                if self._on_band_edit is not None:
+                    marker = next(item for item in self._band_plot.markers if item.target == target)
+                    self._band_drag = PlotBandDrag(marker, self._plot_x(event.x), self._view[0])
 
-    def _end_pan(self, _event: tk.Event) -> None:
+    def _end_pan(self, event: tk.Event) -> None:
+        if self.legends.end(event.x, event.y):
+            return
+        if self._band_pressed is not None:
+            target, revision, (x, y) = self._band_pressed
+            self._band_pressed = None
+            drag, preview = self._band_drag, self._band_drag_x
+            self._band_drag = self._band_drag_x = None
+            if preview is None and (event.x - x) ** 2 + (event.y - y) ** 2 <= 16:
+                self._drag = None
+                if measured_band_hit(self._band_hits, event.x, event.y) == target:
+                    self._on_band_select(target, revision)
+                return
+            if drag is not None:
+                self._drag = None
+                self._queue_draw()
+                destination = drag.position(self._plot_x(event.x))
+                if destination != drag.marker.x:
+                    self._on_band_edit(MOVE_PLOT_BAND, target, {"position": destination}, revision)
+                return
+        if self._drag is not None:
+            self._pan(event)
         self._drag = None
 
     def _pan(self, event: tk.Event) -> None:
+        if self.legends.move(event.x, event.y):
+            return
+        if self._band_pressed is not None:
+            _, _, (x, y) = self._band_pressed
+            if self._band_drag_x is None and (event.x - x) ** 2 + (event.y - y) ** 2 <= 16:
+                return
+            if self._band_drag is not None:
+                self._band_drag_x = self._band_drag.position(self._plot_x(event.x))
+                self._queue_draw()
+                return
+            self._band_pressed = None
         if self._drag is not None:
-            anchor_x, anchor_y, ((xlo, xhi), (ylo, yhi)) = self._drag
-            left, top, right, bottom = self._box()
-            if right > left and bottom > top:
-                dx = (anchor_x - event.x) * (xhi - xlo) / (right - left)
-                dy = (event.y - anchor_y) * (yhi - ylo) / (bottom - top)
-                self._navigate((bounded_axis(xlo + dx, xhi - xlo, self._initial[0]),
-                                bounded_axis(ylo + dy, yhi - ylo, self._initial[1])))
+            self._navigate(self._drag.range_at((event.x, event.y), self._navigation.full))
         self._motion(event)
 
     def _touchpad(self, event: tk.Event) -> str | None:
         deltas = self._canvas.tk.call("tk::PreciseScrollDeltas", event.delta)
-        return self._scroll(event, *map(int, self._canvas.tk.splitlist(deltas)))
+        dx, dy = map(float, self._canvas.tk.splitlist(deltas))
+        return self._scroll(event, pixels=(dx, dy))
 
     def _horizontal_wheel(self, event: tk.Event) -> str | None:
-        return self._scroll(event, event.delta * 8, 0)
+        amount = self._wheel_delta(event)
+        return self._scroll(event, angles=(amount * 8 if self._aqua else amount, 0.))
 
-    def _scroll(self, event: tk.Event, dx: float, dy: float) -> str | None:
-        fractions = self._fractions(event)
+    def _scroll(self, event: tk.Event, *, pixels=(0., 0.), angles=(0., 0.)) -> str | None:
+        box = self._box()
+        fractions = pointer_fraction((event.x, event.y), box)
         if fractions is None:
             return None
-        left, _, right, _ = self._box()
-        axis, y = self._view
-        scale = (axis[1] - axis[0]) / (right - left)
-        self._navigate((scroll_axis(axis, self._initial[0], fractions[0], scale, dx, dy), y))
+        self._navigate(self._navigation.wheel(self._view, fractions, box[2] - box[0], pixels=pixels, angles=angles))
         self._motion(event)
         return "break"
+
+    @staticmethod
+    def _wheel_delta(event: tk.Event):
+        if event.num == 4:
+            return 120.
+        if event.num == 5:
+            return -120.
+        return event.delta
 
     def _wheel(self, event: tk.Event) -> str | None:
         if self._aqua and event.num not in (4, 5):
-            return self._scroll(event, 0, max(-60, min(60, event.delta * 6)))
-        fractions = self._fractions(event)
-        if fractions is None:
-            return None
-        if event.num == 4 or event.delta > 0:
-            factor = 0.84
-        elif event.num == 5 or event.delta < 0:
-            factor = 1 / 0.84
-        else:
-            return None
-        self._navigate((zoom_axis(self._view[0], fractions[0], factor, self._initial[0]),
-                        zoom_axis(self._view[1], fractions[1], factor, self._initial[1])))
-        self._motion(event)
-        return "break"
+            return self._scroll(event, pixels=(0., event.delta * 6))
+        return self._scroll(event, angles=(0., self._wheel_delta(event)))
 
     def _reuse_traces(self, series, box) -> bool:
-        if self._trace_cache is None or self._view == self._initial:
+        if self._trace_cache is None or self._view == self._navigation.full:
             return False
         window, previous, old_box, old_series = self._trace_cache
         left, top, right, bottom = box
@@ -412,16 +685,111 @@ class SpectrumPlot(ttk.Frame):
         self._trace_cache = window, self._view, box, series
         return True
 
-    def _draw(self) -> None:
-        canvas = self._canvas
+
+    def _series_style(self, series, style):
+        black = self._workspace and self._workspace.black
+        if series.layer == "spectrum-trace":
+            color = self._observed_color if self._series and series is self._series[0] else series.color
+            return "#000000" if black else color, style.observed.width
+        if series.layer == "processed-spectrum":
+            return self._processed_color, style.calculated.width
+        if series.layer == "background-profile":
+            return self._background_color, style.background.width
+        if series.layer == "reference-profile":
+            color = self._ref_color if series in self._reference_profiles else series.color
+            return color, style.reference.width
+        return series.color, style.calculated.width
+
+    def _layer_visible(self, layer):
+        if self._axis_preview and layer == "processed-spectrum":
+            return True
+        field = _LAYER_VISIBILITY.get(layer)
+        return field is None or getattr(self._appearance, field)
+
+    def _draw_marker(self, canvas, x, y, color, layer, *, size=None, outline=""):
+        radius = (self._appearance.marker_size if size is None else size) / 2
+        options = {"fill": color, "outline": outline, "tags": (layer,)}
+        shape = self._appearance.marker_shape
+        if shape == "Circle":
+            canvas.create_oval(x-radius, y-radius, x+radius, y+radius, **options)
+        elif shape == "Square":
+            canvas.create_rectangle(x-radius, y-radius, x+radius, y+radius, **options)
+        elif shape == "Triangle":
+            canvas.create_polygon(x, y-radius, x+radius, y+radius, x-radius, y+radius, **options)
+        else:
+            canvas.create_polygon(x, y-radius, x+radius, y, x, y+radius, x-radius, y, **options)
+
+    def _draw_axes(self, canvas, box, sx, sy, x_ticks, y_ticks):
+        left, top, right, bottom = box
+        settings = self._appearance
+        color = self._axis_color
+        tick_font = ("TkDefaultFont", settings.tick_font_size)
+        label_font = ("TkDefaultFont", settings.label_font_size)
+        x_label = tr("Raman shift" if self._kind == "raman" else "Wavenumber")
+        relative = bool(self._workspace and self._workspace.normalized) or (
+            self._spectrum is None and (self._reference_profiles or self._layers))
+        y_label = tr("Relative intensity" if relative else "Intensity")
+        x_unit = self._spectrum.x_unit if self._spectrum else "cm⁻¹"
+        y_unit = "" if relative else self._spectrum.y_unit if self._spectrum else "a.u."
+        for side, fixed, direction, horizontal in (
+            ("bottom", bottom, 1, True), ("top", top, -1, True),
+            ("left", left, -1, False), ("right", right, 1, False),
+        ):
+            if not getattr(settings, f"{side}_axis_visible"):
+                continue
+            axis = plot_axis_label(settings, side, x_label=x_label, y_label=y_label, y_unit=y_unit,
+                                   x_unit=x_unit, wavelength_context=self._wavelength)
+            values_visible = getattr(settings, f"{side}_axis_values_visible")
+            endpoints = (left, fixed, right, fixed) if horizontal else (fixed, top, fixed, bottom)
+            canvas.create_line(*endpoints, fill=color, width=settings.axis_width)
+            ticks = x_ticks if horizontal else y_ticks
+            major_values = [value for value, major in ticks if major]
+            step = major_values[1] - major_values[0] if len(major_values) > 1 else 0.
+            strings = (wavelength_tick_labels(major_values, step, axis.wavelength_context)
+                       if axis.wavelength_context is not None else [f"{value:.6g}" for value in major_values])
+            labels = dict(zip(major_values, strings))
+            for value, major in ticks:
+                pixel = sx(value) if horizontal else sy(value)
+                length = settings.tick_length if major else settings.tick_length * .55
+                end = fixed + direction * length
+                if length:
+                    coords = (pixel, fixed, pixel, end) if horizontal else (fixed, pixel, end, pixel)
+                    canvas.create_line(*coords, fill=color, width=settings.axis_width)
+                if not (values_visible and labels.get(value)):
+                    continue
+                text = labels[value]
+                if horizontal:
+                    canvas.create_text(pixel, end + direction * 3, anchor="n" if direction > 0 else "s",
+                                       text=text, fill=color, font=tick_font)
+                else:
+                    canvas.create_text(end + direction * 3, pixel, anchor="w" if direction > 0 else "e",
+                                       text=text, fill=color, font=tick_font)
+            if getattr(settings, f"{side}_axis_label_visible"):
+                text = f"{axis.text} ({axis.units})" if axis.units else axis.text
+                offset = settings.tick_length + (settings.tick_font_size * (2 if horizontal else 4)
+                                                if values_visible else 0) + settings.label_font_size * .75 + 4
+                center = fixed + direction * offset
+                if horizontal:
+                    canvas.create_text((left + right) / 2, center, text=text, fill=color, font=label_font)
+                else:
+                    canvas.create_text(center, (top + bottom) / 2, text=text, fill=color, font=label_font, angle=90)
+
+    def _draw(self, capture=None) -> None:
+        exporting = capture is not None
+        canvas = capture if exporting else self._canvas
         box = self._box()
         left, top, right, bottom = box
-        series_to_draw = tuple(self._series) if self._spectrum is not None else self._reference_profiles
-        reuse = self._reuse_traces(series_to_draw, box)
-        if not reuse:
+        settings = self._appearance
+        style = self._style
+        series_to_draw = self._shown_series()
+        reuse = not exporting and self._reuse_traces(series_to_draw, box)
+        if not exporting and not reuse:
             canvas.delete("all")
             self._trace_cache = None
         if right <= left + 10 or bottom <= top + 10:
+            if not exporting:
+                self.legends.clear_hitboxes()
+                self._band_hits = ()
             return
         (xlo, xhi), (ylo, yhi) = self._view
         width, height = right - left, bottom - top
@@ -432,89 +800,115 @@ class SpectrumPlot(ttk.Frame):
         def sy(value: float) -> float:
             return bottom - (value - ylo) / (yhi - ylo) * height
 
-        if self.show_grid:
-            for x in _ticks(xlo, xhi, width // 76):
-                canvas.create_line(sx(x), top, sx(x), bottom, fill="#e1e4eb", tags=("grid",))
-            for y in _ticks(ylo, yhi, height // 41):
-                canvas.create_line(left, sy(y), right, sy(y), fill="#e1e4eb", tags=("grid",))
-        for position, color in zip(self.reference_lines, self._reference_colors):
-            if xlo <= position <= xhi:
-                px = max(left + 2, min(right - 1, sx(position)))
-                canvas.create_line(px, top, px, bottom, fill=color, tags=("reference",))
+        x_ticks = tuple(_tick_levels(settings, "bottom", xlo, xhi, width))
+        y_ticks = tuple(_tick_levels(settings, "left", ylo, yhi, height))
+        if settings.grid_visible:
+            for x, _ in x_ticks:
+                canvas.create_line(sx(x), top, sx(x), bottom, fill=self._grid_color, width=settings.grid_width, tags=("grid",))
+            for y, _ in y_ticks:
+                canvas.create_line(left, sy(y), right, sy(y), fill=self._grid_color, width=settings.grid_width, tags=("grid",))
+        if self._reference_lines_visible():
+            for position, color in zip(self.reference_lines, self._reference_colors):
+                if xlo <= position <= xhi:
+                    px = max(left + 2, min(right - 1, sx(position)))
+                    canvas.create_line(px, top, px, bottom, fill=self._ref_color if color == _OVERLAY else color,
+                                       tags=("reference",))
         if reuse:
             canvas.tag_raise("motion-trace")
         else:
             window = MotionWindow(xlo, xhi, width)
-            if self._view != self._initial:
+            if not exporting and self._view != self._navigation.full:
                 window = MotionWindow.around(xlo, xhi, width)
                 self._trace_cache = window, self._view, box, series_to_draw
-            for i, series in enumerate(series_to_draw):
-                points = series.visible_points(window.left, window.right, window.pixels)
+            for series in series_to_draw:
+                points = series.visible_points(window.left, window.right, window.pixels, full=exporting)
                 coords = [p for x, y in points for p in (sx(x), sy(y))]
-                tag = "reference-profile" if self._spectrum is None else ("spectrum-trace" if i == 0 else "plugin-curve")
+                tag = series.layer
+                color, weight = self._series_style(series, style)
                 if len(coords) >= 4:
-                    # Win32 stalls on long thick polylines. Share one endpoint
-                    # so round caps meet, and keep dashed paths continuous.
-                    split = self._win32 and not series.dashed
+                    # Share one endpoint across chunks to keep thick Win32 paths responsive.
+                    split = not exporting and self._win32 and not series.dashed
                     step = 2 * 128 if split else len(coords)
                     for start in range(0, len(coords) - 2, step):
-                        canvas.create_line(*coords[start:start + step + 2], fill=series.color, width=1.6,
+                        canvas.create_line(*coords[start:start + step + 2], fill=color, width=weight,
                                            capstyle=tk.ROUND if split else tk.BUTT,
                                            joinstyle=tk.BEVEL if split else tk.ROUND,
-                                           tags=(tag, "motion-trace"),
-                                           dash=(6, 3) if series.dashed else ())
+                                           tags=(tag, "motion-trace"), dash=(6, 3) if series.dashed else ())
                 elif len(coords) == 2:
-                    self._trace_cache = None  # A marker has a fixed radius in screen pixels.
+                    if not exporting:
+                        self._trace_cache = None
                     x, y = coords
-                    canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill=series.color, outline="", tags=(tag,))
+                    canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill=color, outline="", tags=(tag,))
         for mark in self._marks:
+            if not self._layer_visible(mark.layer):
+                continue
             if not xlo <= mark.x <= xhi or (mark.y is not None and not ylo <= mark.y <= yhi):
                 continue
             x = sx(mark.x)
             y = sy(mark.y) if mark.y is not None else top + 6
             if mark.y is None:
-                canvas.create_line(x, top, x, bottom, fill=mark.color, dash=(3, 3))
+                canvas.create_line(x, top, x, bottom, fill=mark.color, dash=(3, 3), tags=(mark.layer,))
             elif not mark.label_only:
-                canvas.create_oval(x - 3.5, y - 3.5, x + 3.5, y + 3.5, fill=mark.color, outline="")
-            if mark.label:
-                canvas.create_text(x + 5, y + 1, anchor="nw", text=mark.label, fill=mark.color, font=("TkDefaultFont", 9))
+                self._draw_marker(canvas, x, y, mark.color, mark.layer)
+            if mark.label and (mark.layer != "spectrum-mark" or settings.layer_peak_labels_visible):
+                upward = mark.label_only or mark.layer == "spectrum-mark"
+                canvas.create_text(x + 5, y - 2 if upward else y + 1, anchor="sw" if upward else "nw",
+                                   text=mark.label, fill=mark.color, font=("TkDefaultFont", 9), tags=("peak-label",))
 
-        # Canvas items have no per-item rectangular clip. Paint the four white
-        # margins over the data before drawing axes, labels and title.
-        full_width, full_height = canvas.winfo_width(), canvas.winfo_height()
+        hits = []
+        band_preview = self._band_plot.preview
+        fill, outline = (BAND_PREVIEW_FILL, BAND_PREVIEW_LINE) if band_preview else (BAND_FILL, BAND_LINE)
+        show_bands = not (exporting and band_preview)
+        for marker in self._band_plot.markers if show_bands else ():
+            if xlo <= marker.x <= xhi and ylo <= marker.y <= yhi:
+                x, y = sx(marker.x), sy(marker.y)
+                size = measured_band_size(settings.marker_size, marker.selected)
+                self._draw_marker(canvas, x, y, fill, "spectrum-mark", size=size, outline=outline)
+                if not band_preview:
+                    hits.append((marker.target, x, y, size))
+        if not exporting:
+            self._band_hits = tuple(hits)
+            if self._band_drag_x is not None:
+                x = sx(self._band_drag_x)
+                canvas.create_line(x, top, x, bottom, fill=BAND_LINE, dash=(4, 3))
+
+        if not exporting and settings.cursor_vertical_line_visible and self._cursor_x is not None:
+            x = sx(self._cursor_x)
+            if left <= x <= right:
+                canvas.create_line(x, top, x, bottom, fill=self._axis_color, dash=(3, 3))
+        full_width, full_height = self._canvas.winfo_width(), self._canvas.winfo_height()
         for rect in ((0, 0, full_width, top), (0, top, left, bottom),
                      (right, top, full_width, bottom), (0, bottom, full_width, full_height)):
-            canvas.create_rectangle(*rect, fill=_PAPER, outline="")
-        canvas.create_line(left, top, left, bottom, right, bottom, fill=_AXIS, width=1.2)
-        for x in _ticks(xlo, xhi, width // 76):
-            px = sx(x)
-            canvas.create_line(px, bottom, px, bottom + 5, fill=_AXIS)
-            canvas.create_text(px, bottom + 8, anchor="n", text=f"{x:.6g}", fill=_AXIS, font=("TkDefaultFont", 10))
-        for y in _ticks(ylo, yhi, height // 41):
-            py = sy(y)
-            canvas.create_line(left - 5, py, left, py, fill=_AXIS)
-            canvas.create_text(left - 8, py, anchor="e", text=f"{y:.6g}", fill=_AXIS, font=("TkDefaultFont", 10))
-        x_unit = self._spectrum.x_unit if self._spectrum else "cm⁻¹"
-        y_unit = self._spectrum.y_unit if self._spectrum else "a.u."
-        x_unit = "cm⁻¹" if x_unit == "cm-1" else x_unit
-        x_label = "Raman shift" + (f" ({x_unit})" if x_unit else "")
-        y_label = "Intensity" + (f" ({y_unit})" if y_unit else "")
-        canvas.create_text((left + right) / 2, bottom + 37, text=x_label, fill=_AXIS, font=("TkDefaultFont", 12))
-        canvas.create_text(15, (top + bottom) / 2, text=y_label, angle=90, fill=_AXIS, font=("TkDefaultFont", 12))
-        title = tr(_DEFAULT_TITLE) if self._title == _DEFAULT_TITLE else self._title
-        canvas.create_text((left + right) / 2, 17, text=title, fill=_AXIS, font=("TkDefaultFont", 13))
-        if self._legend and width > 200:
-            for index, (label, color) in enumerate(self._legend[:max(1, height // 64)]):
-                y = bottom - 14 - index * 23
-                if len(self._legend) == 1:
-                    y = max(top + 14, min(bottom - 14, sy(self._series[0].nearest_y(xhi)) - 24))
-                name = label if len(label) <= 26 else label[:25] + "…"
-                item = canvas.create_text(right - 8, y, text=name, anchor="e", fill=color,
-                                          font=("TkDefaultFont", 9))
-                bounds = canvas.bbox(item)
-                if bounds:
-                    x1, y1, x2, y2 = bounds
-                    border = canvas.create_rectangle(x1-3, y1-2, x2+3, y2+2, outline=color, fill=_PAPER)
-                    canvas.tag_lower(border, item)
-        if self._spectrum is None and not self.reference_lines and not self._reference_profiles:
-            canvas.create_text((left + right) / 2, (top + bottom) / 2, text=tr("No spectrum selected"), fill="#6b7280")
+            canvas.create_rectangle(*rect, fill=self._paper, outline="")
+        if settings.plot_border_visible and settings.plot_border_width:
+            canvas.create_rectangle(left, top, right, bottom, outline=self._border_color, width=settings.plot_border_width)
+        self._draw_axes(canvas, box, sx, sy, x_ticks, y_ticks)
+        if settings.title_visible:
+            title = settings.title_text or (tr(_DEFAULT_TITLE) if self._title == _DEFAULT_TITLE else self._title)
+            canvas.create_text((left + right) / 2, 5, anchor="n", text=title, fill=self._title_color,
+                               font=("TkDefaultFont", settings.title_font_size))
+        occupied = self.legends.draw(canvas, LegendViewport(box, self._view), settings.legend_font_size,
+                                     self._paper, self._legend_color, live=not exporting,
+                                     traces_visible=settings.layer_observed_visible)
+        self._draw_band_labels(canvas, (left + 2, top + 2, right - 2, bottom - 2), sx, sy, occupied,
+                               show_bands=show_bands)
+        if self._spectrum is None and not self.reference_lines and not self._reference_profiles and not self._series:
+            canvas.create_text((left + right) / 2, (top + bottom) / 2, text=tr("No spectrum selected"), fill=self._axis_color)
+
+    def _draw_band_labels(self, canvas, bounds, sx, sy, occupied, *, show_bands):
+        measured = self._band_plot.labels if show_bands else ()
+        annotations = (*measured, *(label for label, layer in self._annotations if self._layer_visible(layer)))
+        height = self._band_font.metrics("linespace") + 2 if annotations else 0
+        left, top, right, bottom = bounds
+        for label in sorted(annotations, key=lambda item: (not item.selected, label_priority(item.kind), item.x)):
+            x, y = sx(label.x), sy(label.y)
+            if not (left <= x <= right and top <= y <= bottom):
+                continue
+            width = self._band_label_widths.get(label.text)
+            if width is None:
+                width = self._band_label_widths[label.text] = self._band_font.measure(label.text) + 2
+            placed = place_band_label((x, y), (width, height), label.anchor_y, bounds, occupied)
+            if placed is not None:
+                rect, _ = placed
+                canvas.create_text(x, rect[1] + 1, anchor="n", text=label.text, fill=label.color,
+                                   font=("TkDefaultFont", 9), tags=("peak-label",))

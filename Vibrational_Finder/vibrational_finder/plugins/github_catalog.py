@@ -1,6 +1,7 @@
 """GitHub repository feeds. Catalog checks never download or run plugin code."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from http.client import HTTPException
 import json
 from pathlib import Path
 import re
@@ -158,9 +159,14 @@ def source_text():
     return "\n".join("https://github.com/" + repository(url) for url in sources())
 
 
-def origin(ident):
+def recorded_origin(ident):
     path = _profile() / "origins" / (ident + ".json")
-    return path.read_text(encoding="utf-8") if path.is_file() else PLUGIN_CATALOG
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def origin(ident):
+    source = recorded_origin(ident)
+    return PLUGIN_CATALOG if source is None else source
 
 
 def remember(release):
@@ -171,7 +177,7 @@ def remember(release):
             atomic(_profile() / "origins" / (release.id + ".json"), url.encode())
 
 
-def parse_catalog(data, source=PLUGIN_CATALOG):
+def parse_catalog(data, source=PLUGIN_CATALOG, *, bundled=None):
     doc = json.loads(data, object_pairs_hook=_unique_pairs)
     if not isinstance(doc, dict) or doc.get("schema") != 1 or doc.get("catalog") != source:
         raise ValueError("Invalid Raman plugin catalog.")
@@ -195,6 +201,9 @@ def parse_catalog(data, source=PLUGIN_CATALOG):
             if row["host"] != HOST_VERSION:
                 continue
             if row.get("bundled") is True:
+                # Display metadata only. Bundled rows have no downloadable ZIP.
+                if bundled is not None:
+                    bundled[ident] = row["version"]
                 continue
         url = source.rsplit("/", 1)[0] + "/" + key + "/plugin.zip"
         if row["url"] != url or row["size"] > MAX_ZIP:
@@ -207,26 +216,30 @@ def parse_catalog(data, source=PLUGIN_CATALOG):
 class GitHubCatalog:
     def __init__(self):
         self.releases = ()
+        self.bundled_versions = {}
         self.errors = []
 
     def check(self):
         from vibrational_finder.component_updates import _get
         self.releases = ()
+        self.bundled_versions = {}
         self.errors = []
         items = {}
         success = False
         with ThreadPoolExecutor(max_workers=9, thread_name_prefix="Raman feed") as pool:
             requests = {url: pool.submit(_get, url, 512 * 1024) for url in [PLUGIN_CATALOG, *sources()]}
         for source, request in requests.items():
+            bundled = {}
             try:
-                releases = tuple(parse_catalog(request.result(), source))
-            except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+                releases = tuple(parse_catalog(request.result(), source, bundled=bundled))
+            except (OSError, HTTPException, ValueError, TypeError, KeyError, RecursionError) as exc:
                 self.errors.append(f"{repository(source)} · {exc}")
                 continue
             success = True
+            self.bundled_versions.update(bundled)
             for release in releases:
-                owner = origin(release.id)
-                if owner != PLUGIN_CATALOG and owner != source:
+                owner = recorded_origin(release.id)
+                if owner is not None and owner != source:
                     continue
                 items.setdefault(release.id, release)
         if not success:

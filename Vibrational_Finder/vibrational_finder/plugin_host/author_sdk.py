@@ -91,6 +91,8 @@ def _describe(cls: type) -> list[str]:
         constructors = [f"{cls.__name__} values: " + ", ".join(repr(item.value) for item in cls)]
     else:
         constructors = [f"{cls.__name__} protocol:"]
+        constructors.extend(f"  {name}{signature(member.fget)}" for name, member in vars(cls).items()
+                            if isinstance(member, property) and member.fget and not name.startswith("_"))
         constructors.extend(f"  def {name}{signature(member)}" for name, member in vars(cls).items()
                             if isfunction(member) and (not name.startswith("_") or name == "__call__"))
     return [f"[plugin_api.{module}]", *constructors]

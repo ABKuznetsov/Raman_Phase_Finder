@@ -126,6 +126,8 @@ def discovered_pythons():
 
 _METADATA = """
 import importlib.metadata as m, json, sys
+if len(sys.argv) > 1:
+    sys.path.insert(0, sys.argv[1])
 info = {"platform": sys.platform, "python": sys.version.split()[0]}
 for name in ('numpy','scipy','pybaselines','certifi','pyside6-essentials','pyqtgraph','ramanchada2','pyarrow'):
     try:
@@ -141,10 +143,10 @@ print(json.dumps(info))
 """
 
 
-def environment_info(python: Path) -> dict:
+def environment_info(python: Path, packages=None) -> dict:
     """Cheap preference hint. The selected interpreter still has to pass full imports."""
     try:
-        raw = subprocess.check_output(native_python_command(python, "-IB", "-c", _METADATA),
+        raw = subprocess.check_output(native_python_command(python, "-IB", "-c", _METADATA, *([str(packages)] if packages else [])),
                                       stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         data = json.loads(raw)
         return data if isinstance(data, dict) else {}
@@ -167,7 +169,7 @@ def ranked(candidates, rules: RuntimePolicy, stop=None):
 
 
 def compatible_seed(seed: Path, sci: Path, rules: RuntimePolicy) -> Path:
-    """If a plugin narrows Python, create the private venv from a suitable local Python."""
+    """If a plugin narrows Python, select a suitable local interpreter."""
     def options():
         yield seed
         for path in shared_envs(sci):

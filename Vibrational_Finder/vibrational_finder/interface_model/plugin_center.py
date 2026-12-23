@@ -1,12 +1,15 @@
 """Presentation and profile actions shared by the two plugin centers."""
-from pathlib import Path
+from dataclasses import dataclass
+import os
+from time import monotonic
 
-from vibrational_finder.core.app_paths import host_root
-from vibrational_finder.apps.distribution import component
+from vibrational_finder.core.app_paths import host_root, sci_runtime_root
+from vibrational_finder.apps.distribution import component, offline
 from vibrational_finder.apps.frontend_startup import current_frontend, read_frontend_preference
 from vibrational_finder.apps.interface_settings import InterfaceSettings
-from vibrational_finder.core.app_paths import sci_runtime_root
 from vibrational_finder.metadata import HOST_VERSION
+from vibrational_finder.plugins import github_catalog as github
+from vibrational_finder.plugins.online_catalog import OnlineRelease
 from vibrational_finder.plugins.permissions import PLACEMENT_PERMISSIONS, SCIENCE_PERMISSIONS
 from .language import tr
 
@@ -27,13 +30,63 @@ def latest_releases(releases):
     return latest
 
 
-def available_version(latest, ident, current):
-    if latest is None:
+@dataclass(frozen=True)
+class CatalogVersions:
+    latest: dict[str, OnlineRelease]
+    bundled: dict[str, str]
+    errors: tuple[str, ...] = ()
+
+
+_DISPLAY_CACHE_SECONDS = 300
+_recent_check = None
+
+
+def automatic_checks():
+    return os.getenv("IR_RAMAN_CHECK_UPDATES", "1") == "1"
+
+
+def check_catalog(catalog, *, automatic=False):
+    """Run in a worker. Only display checks may reuse a recent successful result."""
+    global _recent_check
+    if offline():
+        raise ValueError(tr("Downloads unavailable."))
+    key = None
+    if isinstance(catalog, github.GitHubCatalog):
+        key = (sci_runtime_root(), HOST_VERSION, tuple(github.sources()))
+        recent = _recent_check
+        if automatic and recent and recent[0] == key and monotonic() < recent[1]:
+            return recent[2]
+        _recent_check = None
+    latest = latest_releases(catalog.check())
+    result = CatalogVersions(latest, dict(getattr(catalog, "bundled_versions", {})),
+                             tuple(getattr(catalog, "errors", ())))
+    if key and not result.errors:
+        _recent_check = key, monotonic() + _DISPLAY_CACHE_SECONDS, result
+    return result
+
+
+def display_versions(catalog, *, automatic=False):
+    """Keep a failed request distinct from a successfully checked, empty feed."""
+    try:
+        return check_catalog(catalog, automatic=automatic)
+    except (OSError, ValueError, RecursionError) as exc:
+        return CatalogVersions({}, {}, (str(exc) or tr("Unavailable"),))
+
+
+def available_version(versions, ident, current):
+    if versions is None:
         return "—"
-    item = latest.get(ident)
-    if item is not None and (current == "—" or offers({ident: item}, {ident: current})):
+    # Earlier Qt builds pass the mapping returned by latest_releases directly.
+    if isinstance(versions, dict):
+        versions = CatalogVersions(versions, {})
+    item = versions.latest.get(ident)
+    if item is not None and (not item.source or item.source == github.origin(ident)):
         return item.version
-    return tr("No updates")
+    if ident in versions.bundled:
+        return versions.bundled[ident]
+    if ident in github.DESKTOP or versions.errors or github.recorded_origin(ident) is not None:
+        return tr("Unavailable")
+    return tr("Offline plugin")
 
 
 def qt_enabled():
@@ -47,15 +100,13 @@ def qt_version():
             component(root, sci_runtime_root(), "qt", acquire=False)
         except (OSError, ValueError):
             return "—"
-    from vibrational_finder.plugins.github_catalog import desktop_version
-    return desktop_version(sci_runtime_root(), "qt")
+    return github.desktop_version(sci_runtime_root(), "qt")
 
 
 def toggle_qt():
     options = InterfaceSettings()
     target = "tkinter" if options.frontend == "qt" else "qt"
-    options.save(target, options.russian, options.scale)
-    return options.note(target)
+    return options.save(target, options.russian, options.scale)
 
 
 def requests(info):
@@ -79,25 +130,21 @@ def permissions_text(info, policy):
 
 
 def installed_versions(entries):
-    from vibrational_finder.plugins.github_catalog import DESKTOP, desktop_version
-
     versions = {item.id: item.version for item in entries}
-    versions.update({ident: desktop_version(sci_runtime_root(), key) for ident, key in DESKTOP.items()})
+    versions.update({ident: github.desktop_version(sci_runtime_root(), key) for ident, key in github.DESKTOP.items()})
     return versions
 
 
 def offers(latest, installed):
-    from vibrational_finder.plugins.github_catalog import origin
     return [item for key, item in latest.items()
             if key not in installed or (
                 stable_version(item.version) > stable_version(installed[key])
-                and (not item.source or item.source == origin(key)))]
+                and (not item.source or item.source == github.origin(key)))]
 
 
 def catalog_label(item, installed):
     version = installed.get(item.id)
-    from vibrational_finder.plugins.github_catalog import repository
-    source = repository(item.source) if item.source else item.url.split("/")[2]
+    source = github.repository(item.source) if item.source else item.url.split("/")[2]
     return f"{source} · {item.name} ({item.id})   " + (f"{version} → " if version else "") + item.version
 
 
@@ -110,7 +157,7 @@ def plugin_updates():
     catalog = OnlineCatalog.from_environment()
     if catalog is None:
         raise ValueError(tr("Downloads unavailable."))
-    latest = latest_releases(catalog.check())
+    latest = check_catalog(catalog).latest
     root = app_data_root()
     usual = PluginStore(root / "plugins")
     workers = PluginStore(root / "plugin-workers" / "background-v1", runtime=BACKGROUND_WORKER_RUNTIME)
@@ -119,8 +166,7 @@ def plugin_updates():
 
 
 def can_restore(key):
-    from vibrational_finder.plugins.github_catalog import active
-    return key is not None and active(sci_runtime_root(), key) is not None
+    return key is not None and github.active(sci_runtime_root(), key) is not None
 
 
 def catalog_status(catalog):

@@ -195,6 +195,7 @@ class MatchWorkerWork:
         cancelled = event.is_set if event is not None else None
         prepared = prepare_match_inputs(
             request.observed, cards, releases=self.releases, parameters=params, cancelled=cancelled,
+            generation=request.generation,
             baseline=ProcessingCall(baseline.method, baseline.parameters) if baseline is not None else None,
             smoothing=ProcessingCall(smooth.method, smooth.parameters) if smooth is not None else None,
             band_detection=ProcessingCall(detect.method, detect.parameters) if detect is not None else None,

@@ -1,48 +1,60 @@
 from __future__ import annotations
 
+import json
 import math
-from dataclasses import asdict, replace
+from dataclasses import replace
 
 import pyqtgraph as pg
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt
+from PySide6.QtCore import QPoint, QSettings, QSignalBlocker, Qt
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import QDialog, QInputDialog, QMenu, QVBoxLayout
 
 from vibrational_finder.ui import language as i18n
+from vibrational_finder.apps.frontend_processing import PLOT_BAND_ACTIONS
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.interface_model.commands import Command
-from vibrational_finder.interface_model.plot_controls import ASPECT_RATIOS, PLOT_CONTROLS
+from vibrational_finder.interface_model.plot_appearance import appearance_form_values
+from vibrational_finder.interface_model.plot_controls import ASPECT_RATIOS, PLOT_CONTROLS, trace_setting
 from vibrational_finder.plot_display_commands import (
     PlotDisplaySettings, apply_plot_display_command, plot_display_settings,
 )
 from vibrational_finder.plot_export.metadata import CanvasLayer, tag_canvas_item
-from vibrational_finder.plot_projection import display_spectrum, stack_spectra
+from vibrational_finder.plot_legends import move_plot_legend
+from vibrational_finder.plot_projection import display_spectrum
 from vibrational_finder.plot_view_commands import (
     LAYER_FIELDS, apply_plot_view_command, multi_legend_mode, plot_aspect_mode, resolve_plot_view_settings,
     set_subtraction_phase_layers,
 )
+from vibrational_finder.plugin_api.frontend import DELETE_PLOT_BAND, FrontendCommand
 from vibrational_finder.ui.plot_canvas_appearance import apply_spectrum_appearance
-from vibrational_finder.ui.plot_view_settings import PlotViewSettings, PlotViewSettingsWidget
+from vibrational_finder.plot_appearance_preferences import default_plot_appearance, save_plot_defaults, saved_plot_defaults
+from vibrational_finder.plot_settings import PlotViewSettings, is_wavenumber_unit, plot_wavelength_context
+from vibrational_finder.ui.app_settings import app_settings
+from vibrational_finder.ui.plot_view_settings import PlotViewSettingsWidget
 
 
 def saved_finder_plot_settings() -> dict:
-    settings = PlotViewSettingsWidget.saved_default_settings(finder_mode=True)
-    if settings is None:
-        return {}
-    values = asdict(settings)
-    ratio = values.pop("aspect_ratio")
-    values["aspect_mode"] = "Fit" if ratio is None else next(
-        (key for key, aspect in ASPECT_RATIOS.items() if aspect == ratio), "Custom",
-    )
-    return {LAYER_FIELDS.get(key, key): value for key, value in values.items()}
-
-
-def _positive_number(value, default: float) -> float:
+    if (defaults := saved_plot_defaults()) is not None:
+        return defaults
+    settings = app_settings()
+    key = "plot_view/default_settings/finder"
+    raw = settings.value(key, "", type=str) if settings.contains(key) else QSettings(
+        "IRRamanPhaseFinder", "Standalone").value(key, "", type=str)
+    if not raw:
+        return default_plot_appearance()
     try:
-        value = float(value)
-    except (ValueError, TypeError):
-        return default
-    return value if math.isfinite(value) and value > 0 else default
+        old = json.loads(raw)
+        ratio = old.pop("aspect_ratio", None)
+        old["aspect_mode"] = "Fit" if ratio is None else next(
+            (name for name, aspect in ASPECT_RATIOS.items() if aspect == ratio), "Custom")
+        defaults = appearance_form_values({LAYER_FIELDS.get(key, key): value for key, value in old.items()})
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return default_plot_appearance()
+    try:
+        save_plot_defaults(defaults)
+    except OSError:
+        pass
+    return defaults
 
 
 class PlotDisplayActionsMixin:
@@ -52,6 +64,7 @@ class PlotDisplayActionsMixin:
         self._show_candidate_profile = False
         self._plot_cursor = None
         self._plot_axis_spectra = ()
+        self.spectrum_plot.on_band_edit = self._edit_plot_band
         self.spectrum_plot.scene().sigMouseMoved.connect(self._move_plot_cursor)
         controls.normalizeSpectraChanged.connect(
             lambda enabled: self._apply_plot_display_command(Command.NORMALIZE_DISPLAY, enabled)
@@ -94,6 +107,12 @@ class PlotDisplayActionsMixin:
             old_submenu.deleteLater()
             self._subtraction_layer_menu = None
         menu.clear()
+        edit = self.spectrum_plot.band_menu_at(point)
+        if edit is not None:
+            expected = self.spectrum_plot.band_plot
+            menu.addAction(i18n.tr(PLOT_BAND_ACTIONS[edit[0]].label),
+                           lambda _checked=False: self._edit_plot_band(*edit, expected))
+            menu.addSeparator()
         invoke = self.desktop_commands.invoke
         menu.addAction(i18n.tr("Export publication figure…"), lambda: invoke("plot", Command.EXPORT_FIGURE))
         menu.addAction(i18n.tr("Plot settings…"), lambda: invoke("plot", Command.PLOT_SETTINGS))
@@ -132,6 +151,29 @@ class PlotDisplayActionsMixin:
         self._add_subtraction_layer_menu(menu)
         menu.popup(self.spectrum_plot.viewport().mapToGlobal(point))
 
+    def _edit_plot_band(self, action, target, parameters, expected):
+        if expected is not self.spectrum_plot.band_plot:
+            return
+        command = FrontendCommand(action, self.document.revision, targets=(target,), parameters=parameters)
+        try:
+            selection = self.band_controller.edit_plot(expected, command, before_focus=self._cancel_previous_spectrum_selection)
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(i18n.tr(str(exc)), 5000)
+            return
+        if selection.changed:
+            self._refresh_spectrum_selection(selection.spectrum, prepare_gain=False)
+        else:
+            self._redraw_active_spectrum(preserve_view=True)
+        self._reveal_processing_section("bands")
+        if self._active_processing_key != "bands":
+            self._open_band_workspace()
+        self._refresh_band_workspace()
+        if action != DELETE_PLOT_BAND:
+            self.band_information_card.set_view(self.band_controller.selected_card())
+            self.band_information_card.show_anchored()
+        elif self.band_controller.selected() is None:
+            self.band_information_card.set_view(None)
+
     def _active_accepted_candidate_keys(self) -> set[str]:
         spectrum = self.active_spectrum()
         profile = self.project.profile_states.get(spectrum.id) if spectrum is not None else None
@@ -156,15 +198,14 @@ class PlotDisplayActionsMixin:
         self._subtraction_phase_menus = []
         self._subtraction_layer_menu = layers
         menu.addMenu(layers)
-        layers.addAction(i18n.tr("Show all Gaussians"), lambda: self._set_subtraction_layers(phases, "gaussians", True))
-        layers.addAction(i18n.tr("Hide all Gaussians"), lambda: self._set_subtraction_layers(phases, "gaussians", False))
+        layers.addAction(i18n.tr("Show all components"), lambda: self._set_subtraction_layers(phases, "gaussians", True))
+        layers.addAction(i18n.tr("Hide all components"), lambda: self._set_subtraction_layers(phases, "gaussians", False))
         settings = self.project.ui.plot_view_settings
-        for name, key in (("Removed band markers", "subtraction_removed_markers"),
-                          ("Remaining band markers", "subtraction_remaining_markers"),
-                          ("Background", "subtraction_background_visible")):
+        for name, field, default in self.presentation.spec.phase_display.traces:
+            key = trace_setting(field)
             action = layers.addAction(i18n.tr(name))
             action.setCheckable(True)
-            action.setChecked(bool(settings.get(key, True)))
+            action.setChecked(bool(settings.get(key, default)))
             action.toggled.connect(lambda value, field=key: self._set_plot_layer_visible(field, value))
         layers.addSeparator()
         for key, name in phases.items():
@@ -185,10 +226,15 @@ class PlotDisplayActionsMixin:
     def _set_subtraction_layers(self, phase_keys, field: str, visible: bool) -> None:
         if not set_subtraction_phase_layers(self.document, phase_keys, field, visible):
             return
+        self.sync_phase_display(field, visible)
+
+    def sync_phase_display(self, field, visible):
         panel = self._active_processing_panel
         if self._active_processing_key == "phase_deconvolution" and panel is not None:
-            panel.sync_layers(self.project.ui.plot_view_settings["subtraction_phase_layers"])
-        refit_y = visible and field in {"gaussians", "profile"}
+            settings = self.project.ui.plot_view_settings
+            panel.sync_layers(settings.get("subtraction_phase_layers", {}))
+            panel.sync_traces(settings)
+        refit_y = visible and field in {"gaussians", "profile", "experiment", "residual", "background", "visible"}
         self._redraw_active_spectrum(preserve_view=not refit_y, preserve_x_range=refit_y)
 
     def _show_markers_only(self) -> None:
@@ -207,11 +253,9 @@ class PlotDisplayActionsMixin:
             return
         if key == "all_observed_black":
             self._sync_all_black_button()
-        if (key == "subtraction_background_visible" and self._active_processing_key == "phase_deconvolution"
+        if (key.startswith("subtraction_") and self._active_processing_key == "phase_deconvolution"
                 and self._active_processing_panel is not None):
-            box = self._active_processing_panel.background_visible
-            with QSignalBlocker(box):
-                box.setChecked(visible)
+            self._active_processing_panel.sync_traces(self.project.ui.plot_view_settings)
         self._redraw_active_spectrum(preserve_view=True)
         self._sync_plot_settings_dialog()
 
@@ -232,19 +276,8 @@ class PlotDisplayActionsMixin:
             self._redraw_active_spectrum(preserve_view=True)
             self._sync_plot_settings_dialog()
 
-    def _remember_spectrum_legend_position(self, spectrum_id: str | None, x: float, y: float) -> None:
-        if spectrum_id is None:
-            key = "reference_legend_position" if self.active_spectrum() is None else "multi_common_legend_position"
-            change = {key: [x, y]}
-        else:
-            multi = self._in_multi_spectra_mode() and self._phase_subtraction_preview is None
-            key = "multi_legend_positions" if multi else "single_legend_positions"
-            stored = self.project.ui.plot_view_settings.get(key)
-            positions = dict(stored) if isinstance(stored, dict) else {}
-            positions[spectrum_id] = [x, y]
-            change = {key: positions}
-        if apply_plot_view_command(self.document, change):
-            self._reposition_band_annotations()
+    def _remember_spectrum_legend_position(self, target, x: float, y: float) -> bool:
+        return move_plot_legend(self.document, target, x, y)
 
     def _set_plot_aspect_mode(self, mode: str) -> None:
         if apply_plot_view_command(self.document, {"aspect_mode": mode}):
@@ -274,7 +307,7 @@ class PlotDisplayActionsMixin:
                 self.cancel_processing_preview()
             self._redraw_active_spectrum()
         elif command == Command.DISPLAY_OFFSET:
-            self._update_selected_plot(preserve_view=True)
+            self._update_selected_plot(preserve_x_range=True)
         elif command == Command.NORMALIZE_DISPLAY:
             if self._active_processing_key not in {None, "bands", "phase_deconvolution"}:
                 self.cancel_processing_preview()
@@ -294,19 +327,9 @@ class PlotDisplayActionsMixin:
             controls.offset_value.setText(f"{settings.offset_percent}%")
             controls.offset_slider.setEnabled(settings.stacked)
 
-    def _update_selected_plot(self, *, preserve_view: bool = False) -> None:
-        if (self._in_multi_spectra_mode()
-                and self._active_processing_key in {None, "bands"}):
-            self._redraw_active_spectrum(preserve_view=preserve_view)
-
-    def _spectra_for_plot(self, active):
-        settings = self._plot_display_settings()
-        if not settings.stacked:
-            return display_spectrum(active, normalized=settings.normalized), ()
-        return stack_spectra(
-            self._ordered_spectra(), active, self.project.visible_observed_keys,
-            normalized=settings.normalized, offset_percent=settings.offset_percent,
-        )
+    def _update_selected_plot(self, *, preserve_x_range: bool = False) -> None:
+        if self._in_multi_spectra_mode():
+            self._redraw_active_spectrum(preserve_x_range=preserve_x_range)
 
     def _show_plot_settings(self) -> None:
         if self._plot_settings_dialog is None:
@@ -314,7 +337,7 @@ class PlotDisplayActionsMixin:
             dialog.setObjectName("spectroscopyPlotSettings")
             i18n.caption(dialog, "Plot settings", "setWindowTitle")
             dialog.resize(780, 680)
-            panel = PlotViewSettingsWidget(dialog, finder_mode=True)
+            panel = PlotViewSettingsWidget(self.presentation.spec.plot_appearance, dialog)
             layout = QVBoxLayout(dialog)
             layout.addWidget(panel)
             self._plot_settings_dialog = dialog
@@ -333,22 +356,23 @@ class PlotDisplayActionsMixin:
     def _sync_plot_settings_dialog(self, *, force: bool = False) -> None:
         dialog = getattr(self, "_plot_settings_dialog", None)
         if dialog is not None and (force or dialog.isVisible()):
-            panel = self._plot_settings_panel
-            with QSignalBlocker(panel):
-                panel.set_settings(self._effective_plot_settings())
-                panel.aspect_combo.setCurrentIndex(panel.aspect_combo.findData(self._plot_aspect_mode()))
+            self._plot_settings_panel.set_settings(self.project.ui.plot_view_settings)
 
-    def _store_live_plot_settings(self, value: PlotViewSettings) -> None:
-        previous = asdict(self._effective_plot_settings())
-        requests_nm = any(getattr(value, field) == "nm" and previous[field] != "nm"
-                          for field in ("bottom_axis_scale", "top_axis_scale"))
-        if requests_nm and self._wavelength_context() is None and not self._request_measured_laser():
-            self._sync_plot_settings_dialog(force=True)
-            return
-        updated = {LAYER_FIELDS.get(key, key): val for key, val in asdict(value).items()
-                   if val != previous[key] and key != "aspect_ratio"}
-        updated["aspect_mode"] = self._plot_settings_panel.aspect_combo.currentData()
-        if not apply_plot_view_command(self.document, updated):
+    def _store_live_plot_settings(self, changes: dict) -> None:
+        stored = self.project.ui.plot_view_settings
+        if any(changes.get(key) == "nm" and stored.get(key) != "nm"
+               for key in ("bottom_axis_scale", "top_axis_scale")) and self._wavelength_context() is None:
+            spectra = self._plot_axis_spectra
+            if len(spectra) == 1 and spectra[0].kind == SignalKind.RAMAN and is_wavenumber_unit(spectra[0].x_unit):
+                if not self._request_measured_laser():
+                    self._sync_plot_settings_dialog(force=True)
+                    return
+            else:
+                self.statusBar().showMessage(i18n.tr(
+                    "Wavelength labels appear when the plotted spectra have compatible measurement settings."), 8000)
+        changed = apply_plot_view_command(self.document, changes)
+        self._sync_plot_settings_dialog(force=True)
+        if not changed:
             return
         self._sync_plot_aspect(self._plot_settings_model().aspect_ratio)
         if self._processing_preview_operation is not None:
@@ -356,37 +380,12 @@ class PlotDisplayActionsMixin:
         else:
             self._redraw_active_spectrum(preserve_view=True)
 
-    @staticmethod
-    def _is_wavenumber_spectrum(spectrum) -> bool:
-        return spectrum.x_unit.strip().lower().replace(" ", "") in {"cm-1", "cm⁻¹", "cm^-1", "1/cm"}
-
-    def _measured_laser_nm(self, spectrum) -> float:
-        metadata = self.project.sample_metadata.get(spectrum.id, {})
-        value = str(metadata.get("laser_nm", "")).lower().strip().removesuffix("nm").strip().replace(",", ".")
-        return _positive_number(value, 0.0)
-
     def _wavelength_context(self) -> tuple[SignalKind, float] | None:
-        spectra = self._plot_axis_spectra
-        if not spectra or not all(self._is_wavenumber_spectrum(spectrum) for spectrum in spectra):
-            return None
-        if spectra[0].kind == SignalKind.FTIR:
-            return SignalKind.FTIR, 0.0
-        if spectra[0].kind != SignalKind.RAMAN:
-            return None
-        lasers = [self._measured_laser_nm(spectrum) for spectrum in spectra]
-        if all(laser > 0 and math.isclose(laser, lasers[0], rel_tol=0, abs_tol=0.01) for laser in lasers):
-            return SignalKind.RAMAN, lasers[0]
-        return None
-
-    def _effective_plot_settings(self) -> PlotViewSettings:
-        settings = self._plot_settings_model()
-        if self._wavelength_context() is None:
-            return replace(settings, bottom_axis_scale="wavenumber", top_axis_scale="wavenumber", x_display_unit="cm-1")
-        return settings
+        return plot_wavelength_context(self._plot_axis_spectra, self.project.sample_metadata)
 
     def _request_measured_laser(self) -> bool:
         spectra = self._plot_axis_spectra
-        if len(spectra) != 1 or spectra[0].kind != SignalKind.RAMAN or not self._is_wavenumber_spectrum(spectra[0]):
+        if len(spectra) != 1 or spectra[0].kind != SignalKind.RAMAN or not is_wavenumber_unit(spectra[0].x_unit):
             self.statusBar().showMessage(
                 i18n.tr("Wavelength needs a spectrum in cm⁻¹. For stacked Raman spectra, set the same laser in Compound details."),
                 8000,
@@ -397,8 +396,8 @@ class PlotDisplayActionsMixin:
         generation, revision = document._generation, document.revision
         focus = document.state.active_spectrum_key
         laser, accepted = QInputDialog.getDouble(
-            self._plot_settings_dialog, "Raman excitation",
-            f"{spectrum.name or 'Raman spectrum'} — measured laser wavelength (nm):", 0.0, 0.0, 100000.0, 3,
+            self._plot_settings_dialog, i18n.tr("Raman excitation"),
+            i18n.tr("Laser wavelength (nm)"), 0.0, 0.0, 100000.0, 3,
         )
         # A pending open can finish inside the native dialog's nested event loop.
         if (self.document is not document or document._generation is not generation
@@ -409,8 +408,10 @@ class PlotDisplayActionsMixin:
             if accepted:
                 self.statusBar().showMessage(i18n.tr("Enter a positive laser wavelength to use nm."), 5000)
             return False
-        metadata = self.project.sample_metadata.setdefault(spectrum.id, {})
-        metadata["laser_nm"] = f"{laser:g}"
+        from vibrational_finder.interface_model.measurement import edit_measurement
+
+        edit_measurement(document, spectrum.id, {"laser_nm": f"{laser:g}"})
+        metadata = self.project.sample_metadata[spectrum.id]
         active = self.active_spectrum()
         if active is not None and active.id == spectrum.id:
             self.sample_metadata_panel.set_metadata(
@@ -466,11 +467,14 @@ class PlotDisplayActionsMixin:
 
     def _apply_plot_appearance(self, *, spectrum=None) -> None:
         settings = self._plot_settings_model()
+        calibrating = getattr(self, "_calibration_proposal", None) is not None
+        if calibrating:
+            settings = replace(settings, layer_total_profile_visible=True)
         self._sync_plot_aspect(settings.aspect_ratio)
         if spectrum is None and getattr(self.spectrum_plot, "_vibrational_spectrum_id", None):
             spectrum = self.active_spectrum()
         reference_comparison = spectrum is None and self.active_spectrum() is None and bool(self.project.working_references)
-        relative = reference_comparison or self._plot_display_settings().normalized
+        relative = not calibrating and (reference_comparison or self._plot_display_settings().normalized)
         apply_spectrum_appearance(
             self.spectrum_plot, settings,
             title=spectrum.name if spectrum else "Raman Phase Finder: spectrum and candidate markers",
@@ -478,9 +482,11 @@ class PlotDisplayActionsMixin:
                 spectrum is not None and spectrum.kind == SignalKind.RAMAN
             ) else "Wavenumber",
             y_label="Relative intensity" if relative else "Intensity",
-            y_unit="" if relative else "a.u.",
+            y_unit="" if relative else spectrum.y_unit if spectrum else "a.u.",
+            x_unit=spectrum.x_unit if spectrum else "cm⁻¹",
             all_black=bool(self.project.ui.plot_view_settings.get("all_observed_black", False)),
-            wavelength_context=self._wavelength_context(),
+            wavelength_context=(plot_wavelength_context((spectrum,), self.project.sample_metadata)
+                                if calibrating and spectrum is not None else self._wavelength_context()),
         )
         if not settings.cursor_vertical_line_visible and self._plot_cursor is not None:
             self._plot_cursor.hide()

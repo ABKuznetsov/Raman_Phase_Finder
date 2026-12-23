@@ -7,7 +7,6 @@ from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.core.chemistry import formula_contains_elements
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
-from vibrational_finder.band_detection import BandDetectionOptions, detect_bands
 from vibrational_finder.models import (
     CompoundCandidate,
     ReferenceBandSet,
@@ -168,6 +167,8 @@ class EditableReferenceSource:
         observed_bands: list[SpectralBand] | None = None,
     ) -> list[CandidateRecord]:
         if observed_bands is None:
+            from vibrational_finder.band_detection import BandDetectionOptions, detect_bands
+
             observed_bands = detect_bands(
                 observed,
                 BandDetectionOptions(min_prominence=0.04, max_bands=60, backend="auto", fit_peaks=False),

@@ -1,15 +1,23 @@
-"""Tk controls for local reference browsing and host background commands."""
+"""Tk controls for references, shared processing panels and phase details."""
 import tkinter as tk
-from tkinter import ttk
+from tkinter import colorchooser, ttk
 
 from vibrational_finder.tkinter_preview.language import caption, choices, heading, watch
 from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model.elements import ElementFilter, actinides, lanthanides, periodic_table_positions
 from vibrational_finder.interface_model.phases import ACCEPTED, PHASE_ACTIONS
 from vibrational_finder.interface_model.language import tr
-from vibrational_finder.plugin_api.frontend import (
-    DECONVOLVE, REMOVE_PHASE, SEARCH_REFERENCES, BACKGROUND_APPLY, BACKGROUND_PREVIEW, BACKGROUND_UNDO,
+from vibrational_finder.interface_model.measurement import MEASUREMENT_ACTION
+from vibrational_finder.interface_model.reference_browsing import (
+    ENABLED_REFERENCE_SOURCES, ENABLED_REFERENCE_SOURCES_LABEL, reference_card_text,
 )
+from vibrational_finder.plugin_api.frontend import (
+    CLEAR_RESULTS, EDIT_MEASUREMENT, EXPORT_ACCEPTED_REFERENCES, REMOVE_PHASE, RESULT_COLOR, SEARCH_REFERENCES,
+    SET_RESULT_VISIBLE,
+)
+
+from .processing import ProcessingPane
+
 
 def _label(parent, text, *, title=False):
     label = ttk.Label(parent, style="Title.TLabel" if title else "TLabel",
@@ -20,13 +28,17 @@ def _label(parent, text, *, title=False):
 class AnalysisSidebar(ttk.Frame):
     """Use the host's local, read-only catalog separately from scored searches."""
 
-    sources = ("user", "project", "rruff", "rod")
+    sources = (ENABLED_REFERENCE_SOURCES, "user", "project", "rruff", "rod")
 
-    def __init__(self, parent, *, presentation, search, preview, apply, undo, setup, scientific, submit, redraw_plot):
+    def __init__(self, parent, *, presentation, search, setup, submit, export_plot, edit_measurement, export_references):
         super().__init__(parent)
         self._submit = submit
         self._accepted = None
-        self._targets = {}
+        self._phase_rows = {}
+        self._phase_colors = {}
+        self._phase_view = None
+        self._phase_actions = set()
+        self._export_references = export_references
         self.tabs = tabs = ttk.Notebook(self)
         tabs.pack(fill="both", expand=True)
         self.pages = pages = {}
@@ -39,60 +51,30 @@ class AnalysisSidebar(ttk.Frame):
         self.filter = ElementFilter({}, [], False)
         self._search = search
         self._elements_page(elements)
-        self.sections = {}
-        self.scientific = scientific
-        if not scientific:
-            _label(processing, "For Match, Gain, deconvolution and arPLS, select SciPy in Settings.").pack(fill="x", pady=6)
-        for spec in presentation.spec.processing_sections:
-            if spec.key == "background":
-                panel = self.sections[spec.key] = caption(ttk.LabelFrame(processing, padding=4), spec.title_key)
-                panel.pack(fill="x", pady=3)
-                self._background(panel, preview, apply, undo)
-            elif spec.key == "phase_deconvolution":
-                self.fit = self.sections[spec.key] = ttk.Button(processing, text=spec.title,
-                                                               command=lambda: submit(DECONVOLVE))
-                caption(self.fit, spec.title_key).pack(fill="x", pady=3)
-                self.layers = {}
-                options = ttk.Frame(processing)
-                options.pack(fill="x")
-                for i, (key, label, default) in enumerate(presentation.spec.phase_display.controls()):
-                    flag = tk.BooleanVar(self, default)
-                    self.layers[key] = flag
-                    toggle = caption(ttk.Checkbutton(options, variable=flag, command=redraw_plot), label)
-                    toggle.grid(row=i // 2, column=i % 2, sticky="w")
-            else:
-                button = self.sections[spec.key] = caption(ttk.Button(processing, state="disabled"), spec.title_key)
-                button.pack(fill="x", pady=2)
-        caption(ttk.Button(processing, command=setup), "Settings…").pack(fill="x", pady=4)
+        self.processing = ProcessingPane(processing, presentation.spec, submit, export_plot, setup)
+        self.processing.pack(fill="both", expand=True)
         self.info = _label(details, "", title=True)
         self.info.pack(fill="x", pady=(0, 10))
+        self.measurement = caption(ttk.Button(details, command=edit_measurement), MEASUREMENT_ACTION.label)
+        self.measurement.pack(fill="x", pady=(0, 8))
         self.details = _label(details, "")
         self.details.pack(fill="x")
         self._card = None
+        self._card_warnings = ()
         self._card_text = ""
         self._has_spectrum = False
         watch(self, "sidebar", lambda bar: bar._language_changed(), initial=False)
+
+    def destroy(self):
+        self._phase_colors.clear()
+        super().destroy()
 
     def _language_changed(self):
         self.redraw()
         if not self._has_spectrum:
             self.info.configure(text=tr("No active spectrum"))
         if self.details.cget("text") == self._card_text:
-            self.show_card(self._card)
-
-    def _background(self, processing, preview, apply, undo):
-        ttk.Label(processing, text="arPLS  ·  log₁₀ λ").pack(anchor="w", pady=6)
-        self.power = ttk.Combobox(processing, state="readonly", values=[tr("Auto"), *range(2, 11)])
-        self.power.current(0)
-        choices(self.power, ("Auto", *map(str, range(2, 11))))
-        self.power.pack(fill="x")
-        self.preview = ttk.Button(processing, text=tr("Preview"), command=lambda: preview(
-            {} if not self.power.current() else {"log10_lambda": int(self.power.get())}))
-        caption(self.preview, "Preview")
-        self.apply = caption(ttk.Button(processing, command=apply), "Apply preview")
-        self.undo = caption(ttk.Button(processing, command=undo), "Undo background")
-        for button in (self.preview, self.apply, self.undo):
-            button.pack(fill="x", pady=(3, 0))
+            self.show_card(self._card, self._card_warnings)
 
     def _elements_page(self, page):
         table = ttk.Frame(page, style="Frame.TFrame", padding=5)
@@ -119,7 +101,7 @@ class AnalysisSidebar(ttk.Frame):
         fields = ttk.Frame(filters)
         fields.pack(fill="x", pady=4)
         self.source = source = ttk.Combobox(fields, state="readonly", width=12)
-        choices(source, ("User Library", "Project", "RRUFF", "ROD"))
+        choices(source, (ENABLED_REFERENCE_SOURCES_LABEL, "User Library", "Project", "RRUFF", "ROD"))
         source.current(0)
         source.pack(side="right", padx=(4, 0))
         self.query = query = ttk.Entry(fields, width=12)
@@ -141,16 +123,22 @@ class AnalysisSidebar(ttk.Frame):
                 "Clear search").grid(row=0, column=1, sticky="ew", padx=(2, 0))
         self.redraw()
 
-        _label(page, self._table.label_key, title=True).pack(fill="x", pady=(6, 2))
+        self.accepted_title = _label(page, self._table.label_key, title=True)
+        self.accepted_title.pack(fill="x", pady=(6, 2))
         columns = tuple(c.label_key for c in self._table.columns)
-        self.accepted = ttk.Treeview(page, columns=columns, show="headings", height=3, selectmode="browse")
-        for i, (name, width) in enumerate(zip(columns, (72, 152, 64))):
-            heading(self.accepted, name, name)
-            self.accepted.column(name, width=width, minwidth=32, stretch=i == 1)
+        self.accepted = ttk.Treeview(page, columns=columns[1:], show="tree headings", height=3, selectmode="extended")
+        for column, label, width in zip(("#0", *columns[1:]), columns, (54, 152, 64), strict=True):
+            heading(self.accepted, column, label)
+            self.accepted.column(column, width=width, minwidth=32, stretch=label == "Compound")
+        self.accepted_menu = tk.Menu(self.accepted, tearoff=False)
         self.remove = caption(ttk.Button(page, command=self._remove), PHASE_ACTIONS[REMOVE_PHASE].label)
         self.accepted.pack(fill="both", expand=True)
         self.accepted.bind("<<TreeviewSelect>>", lambda _: self._set_remove())
         self.accepted.bind("<Delete>", lambda _: self.remove.invoke())
+        self.accepted.bind("<Double-Button-1>", self._edit_color_cell)
+        self.accepted.bind("<Button-3>", self._show_accepted_menu)
+        if self.tk.call("tk", "windowingsystem") == "aqua":
+            self.accepted.bind("<Control-Button-1>", self._show_accepted_menu)
 
     def _fit_elements(self, event):
         height = max(135, min(211, event.height - 310))
@@ -164,16 +152,97 @@ class AnalysisSidebar(ttk.Frame):
         style.configure("Elements.TButton", font=(font[0], -min(size, 13)), padding=(2, 1))
 
     def _set_remove(self):
-        if self._targets and not self.remove.winfo_manager():
+        if self._phase_rows and not self.remove.winfo_manager():
             self.remove.pack(side="bottom", fill="x", before=self.accepted, pady=3)
-        elif not self._targets:
+        elif not self._phase_rows:
             self.remove.pack_forget()
-        self.remove.state(["!disabled" if self._can_remove and self.accepted.selection() else "disabled"])
+        self.remove.state(["!disabled" if REMOVE_PHASE in self._phase_actions and self.accepted.selection() else "disabled"])
 
     def _remove(self):
         selected = self.accepted.selection()
-        if selected and selected[0] in self._targets:
-            self._submit(REMOVE_PHASE, targets=(self._targets[selected[0]],))
+        if selected and (row := self._phase_rows.get(selected[0])) is not None:
+            self._submit(REMOVE_PHASE, targets=(row.target,), expected=self._phase_view.revision)
+
+    def _edit_color_cell(self, event):
+        if self.accepted.identify_column(event.x) == "#0":
+            row = self._phase_rows.get(self.accepted.identify_row(event.y))
+            if row:
+                self._choose_phase_color(row, self._phase_view)
+
+    def _choose_phase_color(self, row, view):
+        if RESULT_COLOR not in self._phase_actions:
+            return
+        initial = row.cells[0]
+        try:
+            self.winfo_rgb(initial)
+        except tk.TclError:
+            initial = "#1a73e8"
+        _, color = colorchooser.askcolor(initialcolor=initial, parent=self, title=tr("Select reference color"))
+        if color:
+            self._submit(RESULT_COLOR, targets=(row.target,), parameters={"color": color}, expected=view.revision)
+
+    def _show_accepted_menu(self, event):
+        if not self._phase_rows:
+            return
+        view = self._phase_view
+        menu = self.accepted_menu
+        menu.delete(0, "end")
+        iid = self.accepted.identify_row(event.y)
+        selected = self.accepted.selection()
+        row = self._phase_rows.get(iid)
+        if row:
+            if iid not in selected:
+                self.accepted.selection_set(iid)
+                self.accepted.focus(iid)
+                selected = (iid,)
+            target = (row.target,)
+            if SET_RESULT_VISIBLE in self._phase_actions:
+                menu.add_command(label=tr("Hide from plot" if row.visible else "Show on plot"),
+                                 command=lambda: self._submit(SET_RESULT_VISIBLE, targets=target,
+                                                              parameters={"visible": not row.visible}, expected=view.revision))
+            if RESULT_COLOR in self._phase_actions:
+                menu.add_command(label=tr("Change color…"), command=lambda: self._choose_phase_color(row, view))
+        if selected and EXPORT_ACCEPTED_REFERENCES in self._phase_actions:
+            targets = tuple(self._phase_rows[key].target for key in selected)
+            menu.add_command(label=tr("Export selected references…"), command=lambda: self._export_references(view, targets))
+        if row and REMOVE_PHASE in self._phase_actions:
+            menu.add_command(label=tr("Remove result"), command=lambda: self._submit(
+                REMOVE_PHASE, targets=(row.target,), expected=view.revision))
+        if CLEAR_RESULTS in self._phase_actions:
+            menu.add_command(label=tr("Clear {name}").format(name=self.accepted_title.cget("text").lower()),
+                             command=lambda: self._submit(CLEAR_RESULTS, expected=view.revision))
+        if menu.index("end") is not None:
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+        return "break"
+
+    def _render_accepted(self, table):
+        tree = self.accepted
+        selected, focused = tree.selection(), tree.focus()
+        self._phase_rows.clear()
+        tree.delete(*tree.get_children())
+        self._phase_colors.clear()
+        self.accepted_title.configure(text=tr(table.title) if table else self._table.label)
+        for row in table.rows if table else ():
+            color, name, score = row.cells
+            image = tk.PhotoImage(master=tree, width=16, height=12)
+            try:
+                image.put(color, to=(0, 0, 16, 12))
+            except tk.TclError:
+                image.put("#1a73e8", to=(0, 0, 16, 12))
+            self._phase_colors[row.target.id] = image
+            if row.visible is False:
+                name = f"{name} {tr('(hidden on plot)')}"
+            iid = tree.insert("", "end", iid=row.target.id, image=image,
+                              values=(name, f"{score:.1f}" if score is not None else "—"))
+            self._phase_rows[iid] = row
+        picked = tuple(key for key in selected if key in self._phase_rows)
+        if picked:
+            tree.selection_set(*picked)
+        if focused in self._phase_rows:
+            tree.focus(focused)
 
     @property
     def _states(self):
@@ -247,38 +316,32 @@ class AnalysisSidebar(ttk.Frame):
 
     def set_view(self, view):
         actions = {a.id for a in view.actions}
+        if view.reference_sources:
+            entries = ((ENABLED_REFERENCE_SOURCES, ENABLED_REFERENCE_SOURCES_LABEL),
+                       *((item.id, item.name) for item in view.reference_sources))
+            if entries != getattr(self, "_source_entries", ()):
+                index = self.source.current()
+                previous = self.sources[index] if 0 <= index < len(self.sources) else ENABLED_REFERENCE_SOURCES
+                self._source_entries = entries
+                self.sources = tuple(key for key, _ in entries)
+                choices(self.source, tuple(name for _, name in entries))
+                self.source.current(self.sources.index(previous) if previous in self.sources else 0)
         table = next((t for t in view.tables if t.id == ACCEPTED.id), None)
-        if table is not self._accepted:
+        if table != self._accepted or (self._phase_view and self._phase_view.active_spectrum != view.active_spectrum):
             self._accepted = table
-            self._targets.clear()
-            self.accepted.delete(*self.accepted.get_children())
-            for row in table.rows if table else ():
-                color, name, score = row.cells
-                iid = self.accepted.insert("", "end", values=(color, name, f"{score:.1f}"))
-                self._targets[iid] = row.target
-        self._can_remove = REMOVE_PHASE in actions
+            self._render_accepted(table)
+        self._phase_view, self._phase_actions = view, actions
         self._set_remove()
-        for button, enabled in (
-            (self.fit, DECONVOLVE in actions),
-            (self.find, SEARCH_REFERENCES in actions),
-            (self.preview, self.scientific and BACKGROUND_PREVIEW in actions),
-            (self.apply, BACKGROUND_APPLY in actions),
-            (self.undo, BACKGROUND_UNDO in actions),
-        ):
-            button.state(["!disabled" if enabled else "disabled"])
+        self.processing.set_view(view)
+        self.measurement.state(["!disabled" if EDIT_MEASUREMENT in actions else "disabled"])
+        self.find.state(["!disabled" if SEARCH_REFERENCES in actions else "disabled"])
         spectrum = view.context.spectrum
         self._has_spectrum = bool(spectrum and spectrum.x)
         self.info.configure(text=(f"{len(spectrum.x)} · {min(spectrum.x):g} – {max(spectrum.x):g} {spectrum.x_unit}"
                                   if spectrum and spectrum.x else tr("No active spectrum")))
 
-    def show_card(self, card):
+    def show_card(self, card, warnings=()):
         self._card = card
-        if not card:
-            self._card_text = tr("Choose a reference to see its lines.")
-        else:
-            positions = ", ".join(f"{line.band.position:g}" for line in card.bands)
-            self._card_text = "\n\n".join(filter(None, (
-                card.name, card.formula, f"{positions} cm⁻¹" if positions else tr("No reference lines"),
-                card.citation, card.doi,
-            )))
+        self._card_warnings = warnings
+        self._card_text = reference_card_text(card, warnings)
         self.details.configure(text=self._card_text)

@@ -20,6 +20,7 @@ def build_subtraction_plot(
     background: tuple[Sequence[float], Sequence[float]] | None = None,
     experiment: tuple[Sequence[float], Sequence[float]] | None = None,
     residual_visible: bool = True,
+    hidden_phases: frozenset[str] = frozenset(),
 ) -> PlotContent:
     """Describe optional fit components and the measured positions without changing the trace."""
     x, y = np.asarray(spectrum.x), np.asarray(spectrum.y)
@@ -36,7 +37,7 @@ def build_subtraction_plot(
     if background is not None:
         background_x, background_y = background
         background_at_samples = np.interp(x, background_x, background_y)
-        if settings.get("subtraction_background_visible", True):
+        if settings.get("subtraction_background_visible", True) and settings.get("layer_background_visible", True):
             items.append(PlotCurve(
                 x, (background_at_samples - origin) * scale + offset,
                 CanvasItemTag(CanvasLayer.PROCESSED, spectrum.id, f"subtraction-background-{spectrum.id}", exportable),
@@ -54,7 +55,7 @@ def build_subtraction_plot(
             continue
         key = band.phase_key or ""
         options = phase_settings.get(key, {})
-        if not options.get("visible", True):
+        if key in hidden_phases or not options.get("visible", True):
             continue
         _name, color = phases.get(key, ("", "#515661"))
         profile_visible = bool(key and options.get("profile", False))

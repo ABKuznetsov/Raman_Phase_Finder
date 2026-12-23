@@ -1,22 +1,22 @@
 """Window orchestration for detached smoothing and measured-band previews."""
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from dataclasses import replace
 
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.plugin_api.background import MethodRef
-from vibrational_finder.plugin_api.common import Parameters, freeze_parameters
-from vibrational_finder.plugin_api.processing import (
-    BAND_DETECTION_SLOT, SMOOTHING_SLOT, BandDetectionResult, SmoothingResult,
-)
+from vibrational_finder.plugin_api.common import Parameters
+from vibrational_finder.plugin_api.processing import SmoothingResult
 from vibrational_finder.plugin_host.background_history import background_input_digest, spectrum_view_for_background
-from vibrational_finder.plugin_host.numerical_methods import NATIVE_BAND_DETECTOR, native_smoothing_method
 from vibrational_finder.plugin_host.smoothing_history import MaterializedSmoothing
-from vibrational_finder.processing_state import MATERIALIZED_SMOOTHING_OPERATION, ProcessingOperation
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
 from vibrational_finder.ui.band_workspace import BandWorkspace
-from vibrational_finder.ui.numerical_processing_work import (
-    NumericalPreviewOutcome, NumericalPreviewRequest, NumericalPreviewWork, as_project_bands,
+from vibrational_finder.services.band_detection_preview import (
+    BandDetectionPreview, band_detection_choice, band_request_is_current, validate_band_request,
+)
+from vibrational_finder.services.numerical_processing_work import (
+    builtin_method,
+    NumericalPreviewOutcome, NumericalPreviewRequest, NumericalPreviewWork,
 )
 from vibrational_finder.ui.preprocessing_panels import SmoothPanel
 from vibrational_finder.ui.vibrational_plot import show_observed_spectrum
@@ -31,7 +31,7 @@ class NumericalProcessingActionsMixin:
     def _init_numerical_processing(self) -> None:
         self._numerical_preview_request: NumericalPreviewRequest | None = None
         self._numerical_preview_panel: SmoothPanel | BandWorkspace | None = None
-        self._numerical_preview_result: MaterializedSmoothing | BandDetectionResult | None = None
+        self._numerical_preview_result: MaterializedSmoothing | BandDetectionPreview | None = None
         self.numerical_processing_job_controller = AnalysisJobController(
             NumericalPreviewWork(self._show_numerical_preview), self, lane=self._background_lane,
         )
@@ -43,21 +43,27 @@ class NumericalProcessingActionsMixin:
         self._numerical_preview_result = None
         self.numerical_processing_job_controller.cancel()
 
+    def _invalidate_numerical_preview(self) -> None:
+        have_band_preview = isinstance(self._numerical_preview_result, BandDetectionPreview)
+        self._clear_numerical_preview()
+        if have_band_preview:
+            self._redraw_active_spectrum(preserve_view=True)
+
     def _numerical_choice(
         self, panel: SmoothPanel | BandWorkspace,
     ) -> tuple[str, MethodRef, Parameters, bool]:
-        slot = SMOOTHING_SLOT if isinstance(panel, SmoothPanel) else BAND_DETECTION_SLOT
+        slot = panel.controls.section.method_slot
         spec = panel.external_method()
         if spec is not None:
             if spec.slot != slot:
                 raise ValueError("The chosen method does not provide this type of processing.")
             return slot, spec.method, panel.external_parameters(spec.method), True
-        if isinstance(panel, SmoothPanel):
-            operation = self._operation_from_panel()
-            if operation is None or operation.kind != "smooth":
-                raise ValueError("Choose a smoothing method.")
-            return slot, native_smoothing_method(panel.method()), freeze_parameters(operation.parameters), False
-        return slot, NATIVE_BAND_DETECTOR, asdict(panel.options()), False
+        parameters = panel.controls.parameters()
+        if isinstance(panel, BandWorkspace):
+            method, parameters = band_detection_choice(self.active_spectrum().kind, parameters)
+        else:
+            method, parameters = builtin_method(slot, parameters)
+        return slot, method, parameters, False
 
     def _set_numerical_status(
         self, panel: SmoothPanel | BandWorkspace, message: str, *, can_apply: bool = False, error: bool = False,
@@ -68,7 +74,7 @@ class NumericalProcessingActionsMixin:
             panel.set_preview(message, can_apply=can_apply, error=error)
 
     def _start_numerical_preview(self, spectrum: ObservedSpectrum, panel: SmoothPanel | BandWorkspace) -> None:
-        self._clear_numerical_preview()
+        self._invalidate_numerical_preview()
         if panel is not self._active_processing_panel:
             return
         smoothing = isinstance(panel, SmoothPanel)
@@ -80,19 +86,9 @@ class NumericalProcessingActionsMixin:
             if isinstance(panel, BandWorkspace) and panel.current_spectrum_id != spectrum.id:
                 raise ValueError("The active spectrum changed.")
             slot, method, parameters, external = self._numerical_choice(panel)
-            view = spectrum_view_for_background(spectrum)
-            request = NumericalPreviewRequest(
-                generation=self.document._generation,
-                spectrum_id=spectrum.id,
-                processing_revision=self._processing_revision(spectrum.id),
-                input_digest=background_input_digest(view),
-                spectrum=view,
-                kind=spectrum.kind,
-                slot=slot,
-                method=method,
-                parameters=freeze_parameters(parameters),
+            request = NumericalPreviewRequest.snapshot(
+                self.document, spectrum, slot, method, parameters,
                 releases=self._ensure_background_releases() if external else None,
-                document_revision=None if smoothing else self.document.revision,
             )
         except (OSError, ValueError) as exc:
             self._set_numerical_status(panel, str(exc), error=True)
@@ -118,6 +114,9 @@ class NumericalProcessingActionsMixin:
             if (slot != request.slot or method != request.method or parameters != request.parameters
                     or external != (request.releases is not None)):
                 return False
+            if isinstance(panel, BandWorkspace):
+                validate_band_request(request, self.document)
+                return True
             if request.releases is not None and request.releases.resolve(method).spec.slot != slot:
                 return False
             return background_input_digest(spectrum_view_for_background(spectrum)) == request.input_digest
@@ -134,15 +133,15 @@ class NumericalProcessingActionsMixin:
             return False
         try:
             if isinstance(panel, SmoothPanel) and isinstance(result, SmoothingResult):
-                saved = MaterializedSmoothing(request.method, request.input_digest, request.parameters, request.spectrum, result)
+                saved = request.materialize(result)
                 self._numerical_preview_result = saved
                 self._draw_smoothing_spectrum(self.active_spectrum(), saved, preserve_x_range=True)
                 message, warnings = "Preview ready", saved.result.warnings
-            elif isinstance(panel, BandWorkspace) and isinstance(result, BandDetectionResult):
-                self._numerical_preview_result = result
-                message = (f"Preview: {len(result.bands)} measured bands" if result.bands
-                           else "No bands found. Apply to clear the current measured bands.")
-                warnings = result.warnings
+            elif isinstance(panel, BandWorkspace):
+                self._numerical_preview_result = preview = BandDetectionPreview.from_outcome(outcome)
+                self._redraw_active_spectrum(preserve_view=True)
+                self._set_numerical_status(panel, preview.message, can_apply=True)
+                return True
             else:
                 raise ValueError("The preview returned the wrong type of result.")
         except ValueError as exc:
@@ -157,11 +156,14 @@ class NumericalProcessingActionsMixin:
         if request is not self._numerical_preview_request:
             return
         panel = self._numerical_preview_panel
+        had_band_preview = isinstance(self._numerical_preview_result, BandDetectionPreview)
         self._clear_numerical_preview()
         if panel is not None and panel is self._active_processing_panel:
             self._set_numerical_status(panel, message or "The preview failed.", error=True)
             if redraw and isinstance(panel, SmoothPanel):
                 self._draw_smoothing_spectrum(self.active_spectrum(), preserve_x_range=True)
+            elif redraw and had_band_preview:
+                self._redraw_active_spectrum(preserve_view=True)
 
     def _commit_numerical_preview(self, spectrum: ObservedSpectrum) -> None:
         request, result, panel = (
@@ -173,19 +175,17 @@ class NumericalProcessingActionsMixin:
             self._numerical_preview_failed(request, _STALE, "")
             return
         try:
-            if isinstance(result, BandDetectionResult) and isinstance(panel, BandWorkspace):
-                panel.store_detected(spectrum.id, as_project_bands(result, request.method))
+            if isinstance(result, BandDetectionPreview) and isinstance(panel, BandWorkspace):
+                message = result.apply(self.document)
                 self._clear_numerical_preview()
-                self._set_numerical_status(panel, " · ".join((f"Applied {len(result.bands)} measured bands", *result.warnings)))
+                self._refresh_band_workspace()
+                self._bands_changed()
+                self._set_numerical_status(panel, message)
                 return
             if not isinstance(result, MaterializedSmoothing):
                 raise ValueError("No current smoothing preview to apply.")
             preview_range = self.spectrum_plot.viewRange()
-            operation = ProcessingOperation(MATERIALIZED_SMOOTHING_OPERATION, materialized_smoothing=result)
-            self.processing_controller.commit_materialized_smoothing(
-                spectrum.id, operation, expected_processing_revision=request.processing_revision,
-                expected_input_digest=request.input_digest,
-            )
+            request.commit_smoothing(self.processing_controller, result)
         except ValueError as exc:
             self._numerical_preview_failed(request, str(exc), "")
             return
@@ -210,6 +210,15 @@ class NumericalProcessingActionsMixin:
         self._apply_plot_appearance(spectrum=spectrum)
         if result is None and hasattr(self, "_restore_plugin_layers_on_native_draw"):
             self._restore_plugin_layers_on_native_draw()
+
+    def _band_detection_preview(self) -> BandDetectionPreview | None:
+        preview = getattr(self, "_numerical_preview_result", None)
+        if not isinstance(preview, BandDetectionPreview):
+            return None
+        if not band_request_is_current(preview.request, self.document):
+            self._numerical_preview_failed(preview.request, _STALE, "", redraw=False)
+            return None
+        return preview
 
     def _redraw_smoothing_preview(self, preserve_view: bool = False, preserve_x_range: bool = False) -> bool:
         result = getattr(self, "_numerical_preview_result", None)

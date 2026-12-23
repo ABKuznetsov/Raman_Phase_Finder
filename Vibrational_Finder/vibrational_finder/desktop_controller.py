@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from .interface_model.bands import BAND_FIELDS
+from .apps.frontend_workspace import apply_workspace_edit
 from .interface_model.commands import Command
 from .interface_model.desktop_commands import DesktopRequest
 from .interface_model.elements import ElementFilter
+from .interface_model.processing import CALIBRATION_SECTION
+from .plugin_api.common import ArtifactRef
+from .plugin_api.frontend import FrontendCommand
 from .project_document import ProjectDocument
-from .project_tree_commands import create_series, delete_object, move_spectrum_to_series, rename_object, reorder_object
+from .project_tree_commands import create_series, move_spectrum_to_series, project_tree_items, reorder_object
 
 
 class DesktopCommands:
@@ -52,10 +55,16 @@ class DesktopCommands:
                 host.request_new_project()
             case Command.PROJECT_OPEN:
                 host.request_open_project()
+            case Command.PROJECT_HISTORY:
+                host.request_open_project(history=True)
             case Command.PROJECT_SAVE:
                 host.request_save_project()
+            case Command.PROJECT_SAVE_AS:
+                host.request_save_project(save_as=True)
             case Command.IMPORT_SPECTRUM:
                 host.request_import_data()
+            case Command.RAMAN_MAPS:
+                host.request_raman_maps()
             case Command.IMPORT_FOLDER:
                 host.request_import_folder()
             case Command.CANCEL_OPEN:
@@ -78,7 +87,7 @@ class DesktopCommands:
                 if move_spectrum_to_series(self.document, value[0], value[1] or None):
                     host.refresh_tree_selection("spectrum", value[0])
             case Command.RENAME_ITEM | Command.DELETE_ITEM:
-                self._edit_item(*value, delete=request.command is Command.DELETE_ITEM)
+                self._edit_item(request.command, *value)
             case Command.UNDO_PROCESSING:
                 host.undo_active_processing()
             case Command.RESET_PROCESSING:
@@ -95,6 +104,13 @@ class DesktopCommands:
                 self._manual_band(request.command, value)
             case Command.PEAK_SHAPE:
                 host._set_phase_peak_shape(*value)
+            case Command.SET_PHASE_DISPLAY:
+                from vibrational_finder.interface_model.phase_editor import editor_view, set_display
+
+                state = self.document.state
+                editor = editor_view(state, state.active_spectrum_key, display=self.document.workbench.interface.phase_display)
+                if set_display(self.document, editor, value):
+                    host.sync_phase_display(value["field"], value["visible"])
             case Command.FIT_PLOT:
                 host.fit_active_plot()
             case Command.PLOT_SETTINGS:
@@ -169,11 +185,8 @@ class DesktopCommands:
             case Command.CLOSE_SECTION:
                 host._processing_section_collapsed(value)
             case Command.CALIBRATE_AXIS:
-                if value:
-                    host.show_processing_section("calibration")
-                    host._sync_transform_indicators()
-                else:
-                    host._undo_last_transform_kind("axis_offset")
+                host.show_processing_section(CALIBRATION_SECTION)
+                host._sync_transform_indicators()
             case Command.ALL_OBSERVED_BLACK:
                 host._set_plot_layer_visible("all_observed_black", value)
             case Command.CANDIDATE_PROFILE:
@@ -205,24 +218,24 @@ class DesktopCommands:
         key = create_series(document, name)
         self.host.refresh_tree_selection("series", key)
 
-    def _edit_item(self, kind, key, *, delete):
+    def _edit_item(self, action, kind, key):
         doc = self.document
         generation, revision = doc._generation, doc.revision
-        if kind == "project":
-            label = doc.state.project_name if key == doc.state.project_id else None
-        else:
-            items = doc.state.series if kind == "series" else doc.state.raman_spectra
-            label = next((item.name for item in items if item.id == key), None)
-        if label is None:
+        target = ArtifactRef(kind, key)
+        item = next((item for item in project_tree_items(doc.state) if item.target == target), None)
+        deleting = action == Command.DELETE_ITEM
+        if item is None or (deleting and not item.deletable):
             return
-        answer = self.host.confirm_delete(kind, label) if delete else self.host.ask_new_name(label)
+        answer = self.host.confirm_delete(kind, item.name) if deleting else self.host.ask_new_name(item.name)
         if self._closed or not answer or doc._generation is not generation or doc.revision != revision:
             return
-        if delete:
-            if delete_object(doc, kind, key):
-                self.host.refresh_tree_selection()
-        elif rename_object(doc, kind, key, answer):
-            self.host.refresh_tree_selection(kind, key)
+        active = doc.state.active_spectrum_key
+        request = FrontendCommand(action, revision, targets=(target,), parameters={} if deleting else {"name": answer})
+        if apply_workspace_edit(doc, request):
+            if deleting:
+                self.host.refresh_tree_selection(active_changed=active != doc.state.active_spectrum_key, removed_kind=kind)
+            else:
+                self.host.refresh_tree_selection(kind, key)
 
     def _manual_band(self, command, value):
         spectrum = self.document.active_spectrum()
@@ -231,17 +244,8 @@ class DesktopCommands:
         controller = self.host.band_controller
         row = None
         try:
-            if command is Command.ADD_BAND:
-                from .models import SpectralBand
-
-                position = float(spectrum.x[len(spectrum.x) // 2]) if spectrum.x else 0.0
-                controller.add(spectrum.id, SpectralBand(position=position, intensity=1.0))
-            elif command is Command.DELETE_BAND:
-                row = value
-                controller.remove(spectrum.id, row)
-            else:
-                row, field, text = value
-                controller.update(spectrum.id, row, **{field: float(text) if BAND_FIELDS[field] else text})
+            row = value[0] if command is Command.EDIT_BAND else value
+            controller.edit_row(spectrum.id, command, value)
         except (ValueError, TypeError, IndexError) as exc:
             self.host.render_band_change(row, error=str(exc))
             return

@@ -7,13 +7,17 @@ from math import isfinite
 from os.path import lexists
 from pathlib import Path, PureWindowsPath
 import re
+from typing import TYPE_CHECKING
 
 from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.core.spectral_metadata import excitation_wavelength_nm
+from vibrational_finder.interface_model.language import tr
 from vibrational_finder.models import CompoundCandidate, SpectralBand, VibrationalMatchResult
-from vibrational_finder.reference_card_work import ReferenceCardRequest, load_reference_card
 from vibrational_finder.services.reference_card_io import CARD_FORMAT, CARD_VERSION, write_reference_card
+
+if TYPE_CHECKING:
+    from vibrational_finder.reference_card_work import ReferenceCardRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +35,16 @@ class ReferenceExportOutcome:
     request: ReferenceExportRequest
     saved: tuple[Path, ...]
     errors: tuple[str, ...]
+
+    @property
+    def message(self) -> str:
+        return tr("Exported {count} reference card(s).").format(count=len(self.saved))
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        if len(self.errors) <= 8:
+            return self.errors
+        return (*self.errors[:8], tr("… and {count} more").format(count=len(self.errors) - 8))
 
 
 def _record_id(value: str) -> str:
@@ -133,10 +147,12 @@ class ReferenceExportController:
         saved, errors = [], []
         for item in request.items:
             checkpoint()
-            candidate = item.record if isinstance(item, ReferenceCardRequest) else item.candidate
+            candidate = item.candidate if isinstance(item, VibrationalMatchResult) else item.record
             name = candidate.name or candidate.entry_id
             try:
-                if isinstance(item, ReferenceCardRequest):
+                if not isinstance(item, VibrationalMatchResult):
+                    from vibrational_finder.reference_card_work import load_reference_card
+
                     item = item.cached if item.cached is not None else load_reference_card(item.source, item.record)
                 payload = reference_export_payload(item.candidate, item.reference_bands)
                 def publish(target: Path) -> Path:

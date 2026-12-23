@@ -1,5 +1,7 @@
 """Analysis controls projected from the same descriptions as the Qt workspace."""
 from vibrational_finder.plugin_api.frontend import ACCEPT_PHASE, DECONVOLVE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH
+from vibrational_finder.plugin_api.frontend import PEAK_SHAPE, REFRESH_METHODS, SAVE_PHASE_OUTPUT, SET_PHASE_DISPLAY
+from vibrational_finder.plugin_api.frontend import CANCEL_PHASE_SEARCH, SET_PHASE_SEARCH_OPTIONS
 from vibrational_finder.plugin_api.ui import ActionAvailability, ActionDescriptor
 
 from .panels import ACCEPTED, CANDIDATES
@@ -14,4 +16,10 @@ PHASE_ACTIONS = {
     ACCEPT_PHASE: ActionDescriptor(ACCEPT_PHASE, "Accept phase", _REQUIRED),
     REMOVE_PHASE: ActionDescriptor(REMOVE_PHASE, "Remove phase", _REQUIRED),
     DECONVOLVE: ActionDescriptor(DECONVOLVE, FIT_SECTION.title_key, _REQUIRED),
+    PEAK_SHAPE: ActionDescriptor(PEAK_SHAPE, "Peak shape", _REQUIRED),
+    SET_PHASE_DISPLAY: ActionDescriptor(SET_PHASE_DISPLAY, "Phase display", _REQUIRED),
+    SAVE_PHASE_OUTPUT: ActionDescriptor(SAVE_PHASE_OUTPUT, "Save spectrum", _REQUIRED),
+    REFRESH_METHODS: ActionDescriptor(REFRESH_METHODS, "Refresh methods", _REQUIRED),
+    SET_PHASE_SEARCH_OPTIONS: ActionDescriptor(SET_PHASE_SEARCH_OPTIONS, "Search settings", _REQUIRED),
+    CANCEL_PHASE_SEARCH: ActionDescriptor(CANCEL_PHASE_SEARCH, "Cancel search", _REQUIRED),
 }

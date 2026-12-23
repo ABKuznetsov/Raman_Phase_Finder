@@ -97,7 +97,7 @@ def component(root: Path, sci: Path, key: str, *, acquire: bool = True, stop=Non
     portable = root / "plugins" / asset.name
     if asset.valid(portable):
         return portable
-    pool = raman_profile_root(sci) / "components" if os.name == "nt" else sci / "raman-components"
+    pool = raman_profile_root(sci) / "components" / "archives"
     if not acquire:
         path = pool / asset.sha256 / asset.name
         if not asset.valid(path):

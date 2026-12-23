@@ -12,6 +12,7 @@ from vibrational_finder.cancellation import (
     checkpoint, current_cancel_event, current_task_progress, report_task_progress,
 )
 from vibrational_finder.core.app_paths import app_data_root
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.plugin_api.artifacts import (
     ARTIFACT_KINDS, MAX_SCIENTIFIC_ARTIFACTS, ScientificArtifact, validate_artifacts,
@@ -117,6 +118,7 @@ class PipelineOutcome:
     result: PipelineRunResult
     artifacts: tuple[ScientificArtifact, ...]
     cancel_event: Event | None = field(default=None, repr=False, compare=False)
+    reused_steps: tuple[str, ...] = ()
 
 
 class PipelineRuntime:
@@ -231,6 +233,7 @@ class PipelineRuntime:
         artifacts: list[ScientificArtifact] = []
         seen_steps: dict[str, PipelineStep] = {}
         lineage: dict[str, frozenset[str]] = {}
+        processing: dict[str, ProcessingStep] = {}
 
         def artifact_for(source: PipelineInput | StepOutput) -> ScientificArtifact:
             if isinstance(source, PipelineInput):
@@ -241,6 +244,9 @@ class PipelineRuntime:
         for finished, step in enumerate(prepared.steps):
             checkpoint()
             bindings = {binding.name: artifact_for(binding.source) for binding in step.inputs}
+            source = next((item.source for item in step.inputs if item.name == "spectrum"), None)
+            processing[step.id] = (processing[source.step_id].then(source.name)
+                                   if isinstance(source, StepOutput) else ProcessingStep(prepared.generation))
             producing_steps = {binding.source.step_id for binding in step.inputs
                                if isinstance(binding.source, StepOutput)}
             ancestors = frozenset(producing_steps).union(*(lineage[item] for item in producing_steps))
@@ -256,6 +262,7 @@ class PipelineRuntime:
                             self._executor.resolve(upstream.slot, upstream.method, available_workers=active)
                     results = self._executor.execute(
                         step.slot, step.method, bindings, step.parameters, artifact_index=index,
+                        processing=processing[step.id],
                     )
             except (OSError, ValueError, RecursionError) as exc:
                 raise ValueError(f"{step.id}: {exc}") from exc
@@ -270,7 +277,8 @@ class PipelineRuntime:
                         for binding in prepared.definition.outputs)
         if step_count:
             report_task_progress(step_count * _STEP_UNITS, step_count * _STEP_UNITS, prepared.steps[-1].id)
-        return PipelineOutcome(prepared, PipelineRunResult(outputs), tuple(artifacts), current_cancel_event.get())
+        reused = tuple(name for name, item in processing.items() if item.reused)
+        return PipelineOutcome(prepared, PipelineRunResult(outputs), tuple(artifacts), current_cancel_event.get(), reused)
 
     def apply_if_current(self, outcome: PipelineOutcome) -> bool:
         prepared = outcome.prepared

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from vibrational_finder.plugin_api.background import BackgroundResult, MethodRef, Scalar, SpectrumView
 
 if TYPE_CHECKING:
+    from vibrational_finder.core.models import SignalTrace
     from vibrational_finder.models import ObservedSpectrum
 
 _RELEASE_HASH = re.compile(r"[0-9a-f]{64}")
@@ -26,7 +27,7 @@ def spectrum_view_for_background(spectrum: ObservedSpectrum) -> SpectrumView:
     return SpectrumView(tuple(spectrum.x), tuple(spectrum.y), spectrum.x_unit, spectrum.y_unit)
 
 
-def background_input_digest(view: SpectrumView) -> str:
+def background_input_digest(view: SpectrumView | SignalTrace) -> str:
     """Hash the exact input grid, ordinates and units, independently of display settings."""
     stamp = sha256(b"raman-background-input-v1\0")
     for unit in (view.x_unit, view.y_unit):
@@ -35,6 +36,11 @@ def background_input_digest(view: SpectrumView) -> str:
         stamp.update(body)
     stamp.update(pack("<Q", len(view.x)))
     for values in (view.x, view.y):
+        if byteorder == "little" and hasattr(values, "dtype"):
+            buffer = memoryview(values)
+            if buffer.format == "d" and buffer.c_contiguous:
+                stamp.update(buffer)
+                continue
         samples = array("d", values)
         if byteorder != "little":
             samples.byteswap()

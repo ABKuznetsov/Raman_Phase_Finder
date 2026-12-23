@@ -41,6 +41,13 @@ def reference_profiles(payload: dict) -> list[dict]:
     return [old] if isinstance(old, dict) and old.get("x") and old.get("y") else []
 
 
+def reference_revision(payload: dict) -> str:
+    """Revision of the native document, excluding its library identity."""
+    from hashlib import sha256
+
+    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
 def is_raman_shift_unit(unit: object) -> bool:
     return str(unit or "").lower().replace(" ", "").replace("−", "-") in {
         "cm-1", "cm^-1", "cm⁻¹", "1/cm", "cm**-1",
@@ -189,6 +196,9 @@ def _atomic_target(path: Path, *, overwrite: bool = True) -> Iterator[Path]:
         yield temporary
         if overwrite:
             temporary.replace(path)
+        elif os.name == "nt":
+            # Windows rename publishes the completed file and fails if the name is taken.
+            temporary.rename(path)
         else:
             # Publish the completed file without an exists()/replace race.
             os.link(temporary, path)

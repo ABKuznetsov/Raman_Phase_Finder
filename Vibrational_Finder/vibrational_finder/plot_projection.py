@@ -2,12 +2,39 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
-
 from math import isfinite
 
 from vibrational_finder.models import ObservedSpectrum
+from vibrational_finder.plot_display_commands import plot_display_settings
+from vibrational_finder.project_model import observed_spectra
+from vibrational_finder.project_state import VibrationalProjectState
+
+
+SPECTRUM_OVERLAY_COLORS = ("#176e99", "#986323", "#7451a1", "#197664", "#ad4736")
+
+
+def project_spectra_for_display(
+    state: VibrationalProjectState, active: ObservedSpectrum | None, *,
+    ordered: Iterable[ObservedSpectrum] | None = None,
+    reveal_active: bool = False,
+) -> tuple[ObservedSpectrum | None, tuple[tuple[ObservedSpectrum, float], ...]]:
+    """Return the primary spectrum and display-only overlays for this project view."""
+    settings = plot_display_settings(state.ui)
+    if active is None and state.working_references:
+        return None, ()
+    if not settings.stacked or (reveal_active and active is not None and active.id not in state.visible_observed_keys):
+        return display_spectrum(active, normalized=settings.normalized), ()
+    return stack_spectra(
+        observed_spectra(state) if ordered is None else ordered, active, state.visible_observed_keys,
+        normalized=settings.normalized, offset_percent=settings.offset_percent,
+    )
+
+
+def offset_intensities(values: Sequence[float], offset: float) -> Sequence[float]:
+    """Apply the projected vertical shift when drawing or exporting a trace."""
+    return [value + offset for value in values] if offset else values
 
 
 def display_spectrum(spectrum: ObservedSpectrum | None, *, normalized: bool) -> ObservedSpectrum | None:
@@ -38,13 +65,15 @@ def stack_spectra(
     chosen = [item for item in spectra if item.id in checked]
     if not chosen:
         return None, ()
-    primary = active if active is not None and active.id in checked else chosen[0]
+    primary = next((item for item in chosen if active is not None and item.id == active.id), chosen[0])
     # Axes, units and magnitudes must agree before spectra can share a canvas.
     axes = (primary.kind, primary.x_unit, primary.y_unit)
     chosen = [item for item in chosen if (item.kind, item.x_unit, item.y_unit) == axes]
     primary_index = next(index for index, item in enumerate(chosen) if item.id == primary.id)
     chosen = [display_spectrum(item, normalized=normalized) for item in chosen]
     primary = chosen[primary_index]
+    if not offset_percent:
+        return primary, tuple((item, 0.) for item in chosen if item.id != primary.id)
     if len(chosen) == 1:
         return primary, ()
     try:

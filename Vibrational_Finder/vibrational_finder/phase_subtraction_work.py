@@ -77,12 +77,16 @@ class PhaseFitController:
         return run_core_task(lambda: self._run(request, builtin=builtin))
 
     def _run(self, request: PhaseFitRequest, *, builtin: bool) -> PhaseFitOutcome:
+        from vibrational_finder.plugins.installed_loader import approved_peak_shape
+
         references = phase_deconvolution.phase_reference_bands(request.spectrum, request.selected)
         key = request.key
         try:
             shape = get_registry().resolve(PEAK_SHAPE, key.peak_shape_id, version=key.peak_shape_version)
         except KeyError as exc:
             raise ValueError(f"Peak shape unavailable: {key.peak_shape_id} ({key.peak_shape_version})") from exc
+        if not approved_peak_shape(shape):
+            raise ValueError("Peak shape unavailable.")
 
         fit = None
         if references:

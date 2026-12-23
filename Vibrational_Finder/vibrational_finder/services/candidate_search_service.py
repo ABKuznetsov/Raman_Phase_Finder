@@ -11,7 +11,7 @@ from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.models import CandidateRecord, SignalKind
 from vibrational_finder.core.scientific_options import BandDetectionOptions, PreprocessingOptions
 from vibrational_finder.core.search_types import CandidateSearchOptions, CandidateSearchResult
-from vibrational_finder.band_detection import detect_bands
+from vibrational_finder.band_detection import detect_bands, detect_project_bands
 from vibrational_finder.matching import rank_candidates
 from vibrational_finder.models import (
     CompoundCandidate, ObservedSpectrum, PluginMatchRank, ReferenceSpectrum, SpectralBand,
@@ -47,6 +47,7 @@ class CandidateSearchService:
         *,
         observed_bands: list[SpectralBand] | None = None,
         prefilter_bands: list[SpectralBand] | None = None,
+        generation: object = None,
     ) -> CandidateSearchResult:
         checkpoint()
         require_shift(observed.x_unit)
@@ -64,7 +65,8 @@ class CandidateSearchService:
                 # can blur close or narrow Raman bands, and is not part of this recipe.
                 preprocessing = (matching.preprocessing if for_gain
                                  else PreprocessingOptions(baseline_method="arpls"))
-                observed_bands = detect_bands(preprocess_spectrum(observed, preprocessing), detection)
+                processed = preprocess_spectrum(observed, preprocessing, generation=generation)
+                observed_bands = detect_project_bands(processed, detection, generation, preprocessing)
             ranked = rank_raman_index(
                 self.sources, query, observed, observed_bands, limit=options.shortlist_per_source,
                 max_shift=matching.max_shift_cm1, refine_profiles=options.refine_raman_profiles,
@@ -90,8 +92,10 @@ class CandidateSearchService:
                 ranked.records.sort(key=lambda record: record_order.get(record.key, len(record_order)))
             return CandidateSearchResult(ranked.matches, observed_bands, ranked.records, ranked.failures,
                                          ranked.scanned, ranked.unreadable)
-        observed_processed = preprocess_spectrum(observed, matching.preprocessing)
-        observed_bands = observed_bands or detect_bands(observed_processed, options.matching_options.band_detection)
+        observed_processed = preprocess_spectrum(observed, matching.preprocessing, generation=generation)
+        observed_bands = observed_bands or detect_project_bands(
+            observed_processed, matching.band_detection, generation, matching.preprocessing,
+        )
         prefilter_bands = prefilter_bands or detect_bands(
             observed,
             BandDetectionOptions(min_prominence=0.04, max_bands=60, backend="auto", fit_peaks=False),

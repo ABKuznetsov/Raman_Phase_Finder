@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from vibrational_finder.plot_view_commands import valid_plot_patch
 from .commands import Command
-from .plot_controls import PLOT_CONTROLS
+from .plot_controls import valid_display_value
 
 VISIBILITY = "raman.spectrum.visibility"
 APPEARANCE = "raman.plot.appearance"
@@ -21,15 +21,16 @@ def register_edits(app, spectrum_refs, project_id):
         return (type(keys) is list and all(type(k) is str and k in spectrum_refs for k in keys)
                 and len(set(keys)) == len(keys))
 
-    slider = PLOT_CONTROLS.offset
-    modes = {key for key, _ in PLOT_CONTROLS.display_modes}
     rules = {
         VISIBILITY: ("Visible spectra", visible),
-        Command.DISPLAY_MODE.value: ("Display mode", lambda mode: type(mode) is str and mode in modes),
-        Command.DISPLAY_OFFSET.value: ("Stack offset", lambda n: type(n) is int and slider.minimum <= n <= slider.maximum),
-        Command.NORMALIZE_DISPLAY.value: ("Display normalization", lambda flag: type(flag) is bool),
         APPEARANCE: ("Plot settings", lambda patch: type(patch) is dict and bool(patch) and valid_plot_patch(patch)),
     }
+    for command, title in (
+        (Command.DISPLAY_MODE, "Display mode"),
+        (Command.DISPLAY_OFFSET, "Stack offset"),
+        (Command.NORMALIZE_DISPLAY, "Display normalization"),
+    ):
+        rules[command.value] = (title, lambda value, action=command: valid_display_value(action, value))
     schemas = {}
     for key, (title, validate) in rules.items():
         schema = SchemaRef(key, 1)

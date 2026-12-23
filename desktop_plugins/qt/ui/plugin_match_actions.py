@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QInputDialog, QPushButton
 
 from vibrational_finder.ui import language as i18n
-from vibrational_finder.plugin_api.analysis import MATCH_SLOT
+from vibrational_finder.interface_model.method_editor import match_methods, method_choices
 from vibrational_finder.plugin_api.data import ReferenceSearchRequest
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
 
@@ -43,11 +43,7 @@ class PluginMatchActionsMixin:
         if spectrum is None:
             self._plugin_match_message("Plugin Match: select an experimental Raman spectrum first.")
             return
-        choices = {
-            f"{spec.label} · {spec.method.plugin_id} {spec.method.version}": spec.method
-            for spec in self._ensure_background_releases().available()
-            if spec.slot == MATCH_SLOT
-        }
+        choices = dict(method_choices(match_methods(self._ensure_background_releases())))
         if not choices:
             self._plugin_match_message("Plugin Match: install and approve a Match scorer in Plugins → Manage plugins.")
             return
@@ -73,7 +69,7 @@ class PluginMatchActionsMixin:
         )
         controller = self.plugin_match_job_controller
         try:
-            request = controller.analysis_controller.make_request(choices[selected], spectrum.id, query)
+            request = controller.analysis_controller.make_request(choices[selected].method, spectrum.id, query)
         except (OSError, ValueError, RecursionError) as exc:
             self._plugin_match_message(f"Plugin Match could not start: {exc}")
             return

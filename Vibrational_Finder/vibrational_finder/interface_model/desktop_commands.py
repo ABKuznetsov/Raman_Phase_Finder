@@ -45,6 +45,7 @@ PLUGIN_MENUS = {
 
 def register_requests(app, target, spec, edits):
     """Prepare a receipt only. Never open dialogs or nest writes inside an SDK action."""
+    from .phase_editor import display_fields_valid
     from scientific_core import ObjectId, ObjectRevision, RevisionId, RevisionRef, SchemaRef, Snapshot
     from scientific_core.commands.actions import Action
     from scientific_core.project import ProjectChange
@@ -57,6 +58,7 @@ def register_requests(app, target, spec, edits):
         Command.DELETE_BAND: lambda row: type(row) is int and row >= 0,
         Command.EDIT_BAND: band_cell,
         Command.PEAK_SHAPE: lambda v: _pair(v) and all(map(_key, v)),
+        Command.SET_PHASE_DISPLAY: lambda v: isinstance(v, dict) and display_fields_valid(v),
         Command.RENAME_ITEM: lambda v: _item(v, ("project", "series", "spectrum")),
         Command.DELETE_ITEM: _item,
         Command.MOVE_TO_SERIES: lambda v: _pair(v) and _key(v[0]) and type(v[1]) is str,

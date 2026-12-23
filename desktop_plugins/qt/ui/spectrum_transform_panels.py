@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-from vibrational_finder.ui import language as i18n
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox,
-    QDoubleSpinBox,
-    QFormLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -13,13 +9,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vibrational_finder.interface_model.processing import preview_parameters
+from vibrational_finder.ui import language as i18n
+from vibrational_finder.ui.processing_form import ProcessingForm
 
-class _TransformPanel(QWidget):
+
+class TransformPanel(QWidget):
     previewRequested = Signal()
     applyRequested = Signal()
     cancelRequested = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, section, unit: str = "cm-1", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("preprocessingPanel")
         self.error_label = QLabel()
@@ -27,15 +27,54 @@ class _TransformPanel(QWidget):
         self.error_label.setStyleSheet("color: #c62828;")
         self.error_label.setWordWrap(True)
         self.error_label.hide()
+        self.controls = ProcessingForm(section)
+        self._preview = None
+        form = self.controls.layout
+        if section.axis_unit:
+            form.addRow(i18n.label("Axis unit"), QLabel(unit or "—"))
+        for f in section.fields:
+            if f.choices:
+                self.controls.widgets[f.id].currentIndexChanged.connect(self.previewRequested)
+        layout = QVBoxLayout(self)
+        hint = i18n.label(section.hint)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addLayout(form)
+        layout.addWidget(self.error_label)
+        layout.addLayout(self._button_row())
+        if section.requires_preview:
+            self.controls.on_change(self._update_preview_buttons)
+            self._update_preview_buttons()
 
     def set_error(self, message: str) -> None:
         self.error_label.setText(message)
         self.error_label.setVisible(bool(message))
 
+    def set_preview(self, preview) -> None:
+        self._preview = preview
+        self._update_preview_buttons()
+
+    def _update_preview_buttons(self, *_):
+        try:
+            values = preview_parameters(self.controls.section, self.controls.parameters())
+        except ValueError as exc:
+            self._preview_button.setEnabled(False)
+            self._apply_button.setEnabled(False)
+            self.set_error(str(exc))
+            return
+        self._preview_button.setEnabled(True)
+        matches = self._preview is not None and self._preview.parameters == values
+        self._apply_button.setEnabled(matches)
+        self.set_error(self._preview.message if matches else (
+            i18n.tr("Preview again before applying.") if self._preview else ""
+        ))
+
     def _button_row(self) -> QHBoxLayout:
-        preview = i18n.caption(QPushButton(), "Preview")
+        preview = i18n.caption(QPushButton(), self.controls.section.action_label)
         cancel = i18n.caption(QPushButton(), "Cancel")
-        apply = QPushButton("OK")
+        apply = i18n.caption(QPushButton(), self.controls.section.apply_label) if (
+            self.controls.section.requires_preview) else QPushButton("OK")
+        self._preview_button, self._apply_button = preview, apply
         preview.clicked.connect(self.previewRequested)
         cancel.clicked.connect(self.cancelRequested)
         apply.clicked.connect(self.applyRequested)
@@ -45,84 +84,3 @@ class _TransformPanel(QWidget):
         row.addWidget(cancel)
         row.addWidget(apply)
         return row
-
-
-class CropPanel(_TransformPanel):
-    def __init__(self, x_values: list[float], unit: str = "cm-1", parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        lower = min(x_values)
-        upper = max(x_values)
-        margin = max(abs(lower), abs(upper), 1.0)
-        self.minimum_spin = QDoubleSpinBox()
-        self.maximum_spin = QDoubleSpinBox()
-        for spin in (self.minimum_spin, self.maximum_spin):
-            spin.setDecimals(6)
-            spin.setRange(lower - margin, upper + margin)
-        self.minimum_spin.setValue(lower)
-        self.maximum_spin.setValue(upper)
-        self.unit_label = QLabel(unit or "cm-1")
-
-        form = QFormLayout()
-        form.addRow(i18n.label("Range start"), self.minimum_spin)
-        form.addRow(i18n.label("Range end"), self.maximum_spin)
-        form.addRow(i18n.label("Axis unit"), self.unit_label)
-        layout = QVBoxLayout(self)
-        layout.addWidget(i18n.label("Keep points inside the selected coordinate range."))
-        layout.addLayout(form)
-        layout.addWidget(self.error_label)
-        layout.addLayout(self._button_row())
-
-    def minimum(self) -> float:
-        return min(float(self.minimum_spin.value()), float(self.maximum_spin.value()))
-
-    def maximum(self) -> float:
-        return max(float(self.minimum_spin.value()), float(self.maximum_spin.value()))
-
-
-class NormalizationPanel(_TransformPanel):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.mode_combo = QComboBox()
-        for label, mode in (
-            ("None", "none"),
-            ("Maximum", "max"),
-            ("Vector norm", "vector"),
-            ("Integrated area", "area"),
-            ("Standard normal variate (SNV)", "snv"),
-        ):
-            i18n.choice(self.mode_combo, label, mode)
-        self.mode_combo.setCurrentIndex(self.mode_combo.findData("max"))
-        self.mode_combo.currentIndexChanged.connect(self.previewRequested)
-        form = QFormLayout()
-        form.addRow(i18n.label("Mode"), self.mode_combo)
-        layout = QVBoxLayout(self)
-        layout.addWidget(i18n.label("Normalize the active spectrum using a committed project operation."))
-        layout.addLayout(form)
-        layout.addWidget(self.error_label)
-        layout.addLayout(self._button_row())
-
-    def mode(self) -> str:
-        return str(self.mode_combo.currentData())
-
-
-class AxisCalibrationPanel(_TransformPanel):
-    def __init__(self, unit: str = "cm-1", parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.title_label = i18n.label("Constant spectral-axis offset")
-        self.offset_spin = QDoubleSpinBox()
-        self.offset_spin.setDecimals(6)
-        self.offset_spin.setRange(-10000.0, 10000.0)
-        self.offset_spin.setSingleStep(0.1)
-        self.unit_label = QLabel(unit or "cm-1")
-        form = QFormLayout()
-        form.addRow(i18n.label("Offset"), self.offset_spin)
-        form.addRow(i18n.label("Axis unit"), self.unit_label)
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.title_label)
-        layout.addWidget(i18n.label("The first release applies one reversible constant offset to every x value."))
-        layout.addLayout(form)
-        layout.addWidget(self.error_label)
-        layout.addLayout(self._button_row())
-
-    def offset(self) -> float:
-        return float(self.offset_spin.value())

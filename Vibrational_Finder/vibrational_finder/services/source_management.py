@@ -4,14 +4,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from vibrational_finder.core.models import SignalKind
+from vibrational_finder.plugin_api.data import SourcePackageView as SourcePackageOption
 from vibrational_finder.services.spectroscopy_source_catalog import SpectroscopySourceCatalog
-
-
-@dataclass(frozen=True, slots=True)
-class SourcePackageOption:
-    key: str
-    label: str
-    cached: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,3 +89,26 @@ class SpectroscopySourceManager:
         if not hasattr(source, "clear_band_index"):
             raise RuntimeError(f"{name} does not support line-index clearing")
         source.clear_band_index()
+
+    def operate(self, name: str, operation: str, package: str | None = None) -> object:
+        if operation == "update":
+            return self.update(name, package)
+        if package is not None:
+            raise ValueError("Only downloading a source accepts a package.")
+        if operation == "clear":
+            return self.clear(name)
+        if operation == "build_index":
+            return self.build_index(name)
+        if operation == "clear_index":
+            return self.clear_index(name)
+        raise ValueError("Unknown source operation.")
+
+
+def source_operation_message(name, operation, result):
+    from vibrational_finder.interface_model.language import tr
+
+    if operation == "build_index":
+        detail = tr("Indexed {indexed}, skipped {skipped}").format(indexed=result[0], skipped=result[1])
+    else:
+        detail = tr({"update": "Cache updated", "clear": "Cache cleared", "clear_index": "Line index cleared"}[operation])
+    return f"{name} · {detail}"

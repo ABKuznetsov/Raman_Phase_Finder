@@ -9,10 +9,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from vibrational_finder.interface_model.workbench import CoreWorkbench
 
+from vibrational_finder.core.incremental_processing import ProcessingSession
+from vibrational_finder.core.map_results import MapResults
 from vibrational_finder.core.models import SignalTrace
 from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model.workspace_actions import VISIBILITY
-from vibrational_finder.models import ObservedSpectrum
+from vibrational_finder.models import ObservedSpectrum, SpectralBand
 from vibrational_finder.project_model import append_observed_spectrum
 from vibrational_finder.project_state import VibrationalProjectState
 
@@ -52,7 +54,7 @@ def snapshot_project(state: VibrationalProjectState) -> VibrationalProjectState:
 
 @dataclass(frozen=True, slots=True)
 class ProjectSaveRequest:
-    """Detached archive input prepared on the owner thread."""
+    """Detached project snapshot prepared on the owner thread."""
 
     snapshot: VibrationalProjectState = field(repr=False)
     path: Path
@@ -82,12 +84,14 @@ class ProjectDocument:
     path: Path | None = None
     revision: int = 0
     saved_revision: int = 0
-    _generation: object = field(default_factory=object, init=False, repr=False, compare=False)
+    _generation: object = field(default_factory=ProcessingSession, init=False, repr=False, compare=False)
+    map_results: MapResults = field(default_factory=MapResults, init=False, repr=False, compare=False)
     _content_revision: int = field(init=False, repr=False, compare=False)
     _saved_content_revision: int = field(init=False, repr=False, compare=False)
     _import_history: list[_ImportStep] = field(default_factory=list, init=False, repr=False, compare=False)
     _analysis_mode: str = field(init=False, repr=False, compare=False)
     _workbench: CoreWorkbench | None = field(default=None, init=False, repr=False, compare=False)
+    band_selection: tuple[str, SpectralBand] | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def workbench(self) -> CoreWorkbench:
@@ -142,7 +146,9 @@ class ProjectDocument:
         self.saved_revision = 0
         self._content_revision = 0
         self._saved_content_revision = 0
-        self._generation = object()
+        self._generation = ProcessingSession()
+        self.band_selection = None
+        self.map_results = MapResults()
         self._import_history.clear()
 
     def active_spectrum(self, view: str = "project") -> ObservedSpectrum | None:
@@ -155,6 +161,8 @@ class ProjectDocument:
         """Set the focus without changing visibility, dirty state or import history."""
         spectrum = self._spectrum_by_id(spectrum_id)
         key = spectrum.id if spectrum is not None else None
+        if key != self.state.active_spectrum_key:
+            self.band_selection = None
         self.state.active_spectrum_key = self._workbench.focus(key) if self._workbench is not None else key
         return spectrum
 
@@ -188,12 +196,13 @@ class ProjectDocument:
         self.mark_changed()
         return True
 
-    def set_display_normalization(self, enabled: bool) -> None:
+    def set_display_normalization(self, enabled: bool) -> bool:
         if (self.state.ui.normalization_mode != "none") == enabled:
-            return
+            return False
         enabled = self.workspace_edit(Command.NORMALIZE_DISPLAY, enabled)
         self.state.ui.normalization_mode = "max" if enabled else "none"
         self.mark_changed()
+        return True
 
     @property
     def analysis_mode(self) -> str:
@@ -287,6 +296,25 @@ class ProjectDocument:
     def complete_save(self, request: ProjectSaveRequest, saved: Path) -> bool:
         if request.generation is not self._generation:
             return False
+        if self.path != saved:
+            from vibrational_finder.io.project_sqlite import rebind_axes
+
+            rebind_axes(self.state, saved)
+        self.state._file_token = request.snapshot._file_token
+        if request.snapshot.maps:
+            # A user can select a different region while a save is in flight.
+            from dataclasses import replace
+
+            stored = {layer.data.revision: layer for layer in request.snapshot.maps}
+            current = []
+            for layer in self.state.maps:
+                saved_layer = stored.get(layer.data.revision)
+                if saved_layer is not None:
+                    layer = replace(layer, data=saved_layer.data,
+                                    image=saved_layer.image if layer.band == saved_layer.band else layer.image)
+                current.append(layer)
+            self.state.maps = tuple(current)
+        self.state._legacy_archive = False
         self.path = saved
         self._saved_content_revision = request.content_revision
         self.saved_revision = self.revision if request.content_revision == self._content_revision else request.revision

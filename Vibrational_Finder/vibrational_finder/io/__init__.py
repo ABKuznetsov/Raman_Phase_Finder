@@ -4,6 +4,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 from vibrational_finder.io.project_io import PORTABLE_PROJECT_SUFFIX, load_project, save_project
+from vibrational_finder.io.project_sqlite import history as project_history, read_spectrum as load_project_spectrum
 
 if TYPE_CHECKING:
     from vibrational_finder.io.autodetect import SpectrumImportGuess, guess_spectrum_metadata
@@ -16,6 +17,8 @@ __all__ = [
     "PORTABLE_PROJECT_SUFFIX",
     "guess_spectrum_metadata",
     "load_project",
+    "load_project_spectrum",
+    "project_history",
     "load_xy_spectrum",
     "ramanchada2_available",
     "read_spectrum_xy",

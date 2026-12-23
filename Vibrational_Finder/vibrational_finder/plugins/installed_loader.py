@@ -69,6 +69,16 @@ def approved_contribution(entry: RegisteredContribution, store: PluginStore, ena
     )
 
 
+def approved_peak_shape(entry: RegisteredContribution) -> bool:
+    """Pinned shapes can outlive an upgrade, but must still be enabled and trusted."""
+    if entry.release is None:
+        return True
+    from vibrational_finder.core.app_paths import app_data_root
+
+    store = PluginStore(app_data_root() / "plugins")
+    return approved_contribution(entry, store, enabled_plugin_ids(store))
+
+
 def require_active_contribution(entry: RegisteredContribution, registry: PluginRegistry, store: PluginStore) -> None:
     item = entry.contribution
     try:
@@ -123,12 +133,6 @@ class _InstalledModuleFinder(MetaPathFinder):
                 loader = _Source(self.assets[name], str(self.source_root / name))
                 return spec_from_loader(fullname, loader, is_package=is_package)
         return None
-
-
-def _provides_only(manifest: PackageManifest, slot: str) -> bool:
-    return manifest.runtime == PYTHON_RUNTIME and bool(manifest.contributions) and all(
-        kind == slot for kind, _ in manifest.contributions
-    )
 
 
 def _presentation_access(plugin: Plugin, manifest: PackageManifest) -> dict[tuple[str, str], tuple[str, ...]]:
@@ -198,12 +202,16 @@ def _register(
     installed: InstalledPlugin, registry: PluginRegistry, permissions: PermissionStore, *,
     immediate_release: ReleaseIdentity | None = None,
     validate: Callable[[PluginRegistry], None] | None = None,
-    only_slot: str | None = None,
+    only_slots: frozenset[str] | None = None,
 ) -> bool:
-    if only_slot is not None and not _provides_only(read_installed_manifest(installed.path), only_slot):
+    def allowed(manifest):
+        return (manifest.runtime == PYTHON_RUNTIME and bool(manifest.contributions)
+                and all(slot in only_slots for slot, _ in manifest.contributions))
+
+    if only_slots is not None and not allowed(read_installed_manifest(installed.path)):
         return False
     manifest, assets = read_installed_package(installed.path)
-    if only_slot is not None and not _provides_only(manifest, only_slot):
+    if only_slots is not None and not allowed(manifest):
         return False  # Check the verified manifest as well, not just the preflight metadata.
     if (manifest.id, manifest.version) != (installed.id, installed.version):
         raise ValueError("Installed plugin ID or version does not match its selection.")
@@ -274,11 +282,14 @@ def _remember_activation(store: PluginStore, entry: InstalledPlugin) -> None:
 
 def load_installed_plugins(
     store: PluginStore, registry: PluginRegistry, *, only_slot: str | None = None,
+    only_slots: frozenset[str] | None = None,
 ) -> tuple[PluginLoadIssue, ...]:
-    """Load approved releases, optionally reading only single-slot packages.
+    """Load approved releases, optionally restricted to a set of slots.
 
     A filtered session never changes the general session's remembered build.
     """
+    if only_slot is not None:
+        only_slots = frozenset({only_slot})
     try:
         entries = store.installed()
     except (OSError, ValueError) as exc:
@@ -289,7 +300,7 @@ def load_installed_plugins(
         if not installed.enabled:
             continue
         try:
-            if _register(installed, registry, permissions, only_slot=only_slot) and only_slot is None:
+            if _register(installed, registry, permissions, only_slots=only_slots) and only_slots is None:
                 _remember_activation(store, installed)
             continue
         except _PermissionRequired as exc:
@@ -300,7 +311,7 @@ def load_installed_plugins(
         if version and version != installed.version:
             try:
                 previous = replace(installed, version=version, path=store.release_path(installed.id, version))
-                _register(previous, registry, permissions, only_slot=only_slot)
+                _register(previous, registry, permissions, only_slots=only_slots)
             except (Exception, SystemExit):
                 # The staged build's error stays visible; never recover by bypassing an old permission.
                 pass

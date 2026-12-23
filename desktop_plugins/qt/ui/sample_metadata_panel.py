@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from vibrational_finder.interface_model.measurement import MEASUREMENT_FIELDS
 from vibrational_finder.ui import language as i18n
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
@@ -7,14 +8,6 @@ from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QPlainTextEdit, QV
 
 class SampleMetadataPanel(QWidget):
     metadataEdited = Signal(dict)
-
-    _FIELDS = (
-        ("orientation", "Orientation"),
-        ("polarization", "Polarization"),
-        ("instrument", "Instrument"),
-        ("acquisition", "Acquisition"),
-        ("laser_nm", "Laser wavelength (nm)"),
-    )
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -28,7 +21,10 @@ class SampleMetadataPanel(QWidget):
         root.addWidget(self.sample_label)
         form = QFormLayout()
         self._edits: dict[str, QLineEdit] = {}
-        for key, label in self._FIELDS:
+        for field in MEASUREMENT_FIELDS:
+            if field.multiline:
+                continue
+            key, label = field.key, field.label
             edit = QLineEdit()
             edit.setObjectName(f"sample_{key}")
             edit.editingFinished.connect(self.commit)
@@ -43,10 +39,13 @@ class SampleMetadataPanel(QWidget):
         self.notes_edit.setObjectName("sample_notes")
         self.notes_edit.setMaximumHeight(110)
         self.notes_edit.textChanged.connect(self.commit)
-        form.addRow(i18n.label("Notes"), self.notes_edit)
+        form.addRow(i18n.label(next(field.label for field in MEASUREMENT_FIELDS if field.multiline)), self.notes_edit)
         root.addLayout(form)
         root.addStretch(1)
         self.setEnabled(False)
+
+    def set_measurement(self, view) -> None:
+        self.set_metadata({field.key: field.value for field in view.fields}, spectrum_name=view.name)
 
     def set_metadata(self, metadata: dict[str, str], *, spectrum_name: str = "") -> None:
         self._metadata = {str(key): str(value) for key, value in metadata.items()}
@@ -64,13 +63,14 @@ class SampleMetadataPanel(QWidget):
         self._metadata = {}
         for edit in self._edits.values():
             edit.clear()
+        blocked = self.notes_edit.blockSignals(True)
         self.notes_edit.clear()
+        self.notes_edit.blockSignals(blocked)
         i18n.value_label(self.sample_label, "", "No active spectrum")
         self.setEnabled(False)
 
     def metadata(self) -> dict[str, str]:
-        result = dict(self._metadata)
-        result.update({key: edit.text().strip() for key, edit in self._edits.items()})
+        result = {key: edit.text().strip() for key, edit in self._edits.items()}
         result["notes"] = self.notes_edit.toPlainText().strip()
         return result
 

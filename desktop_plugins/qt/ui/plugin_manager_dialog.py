@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from html import escape
-from functools import lru_cache
+from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from tempfile import TemporaryDirectory
@@ -74,11 +74,6 @@ def _worker_refresh_action(manifest: PackageManifest | None) -> str:
     return REFRESH_BACKGROUND_METHODS
 
 
-@lru_cache(maxsize=1)
-def _configured_catalog() -> OnlineCatalog | None:
-    return OnlineCatalog.from_environment()
-
-
 def _run_catalog_request(results, task):
     try:
         results.put((task(), None))
@@ -109,7 +104,7 @@ class PluginManagerDialog(QDialog):
         self._background_jobs: set[BackgroundTaskHandle] = set()
         self._catalog_error = ""
         try:
-            self._online_catalog = online_catalog if online_catalog is not None else _configured_catalog()
+            self._online_catalog = online_catalog if online_catalog is not None else OnlineCatalog.from_environment()
         except ValueError as exc:
             self._online_catalog = None
             self._catalog_error = str(exc)
@@ -193,6 +188,11 @@ class PluginManagerDialog(QDialog):
         layout.addWidget(self.status)
         self._language_busy = False
         watch(self, "plugins", lambda dialog: dialog._refresh())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._online_handle is None and hasattr(center, "automatic_checks") and center.automatic_checks():
+            self._check_online(automatic=True)
 
     def _installed(
         self, *, strict_for: PluginStore | None = None,
@@ -479,12 +479,30 @@ class PluginManagerDialog(QDialog):
         except (ValueError, OSError) as exc:
             self.status.setText(str(exc))
 
-    def _check_online(self) -> None:
-        if self._online_catalog is None:
-            self.status.setText(self._catalog_error or
-                                tr("Online catalog unavailable: no trusted catalog configured, or offline mode is active."))
+    def _check_online(self, *, automatic=False) -> None:
+        catalog = self._online_catalog
+        if catalog is None:
+            error = self._catalog_error or tr("Online catalog unavailable: no trusted catalog configured, or offline mode is active.")
+            if hasattr(center, "CatalogVersions"):
+                self._show_versions(center.CatalogVersions({}, {}, (error,)))
+            self.status.setText(error)
             return
-        self._start_online(tr("Checking plugin catalog…"), self._online_catalog.check, self._select_online_release)
+        message = tr("Checking plugin catalog…")
+        # Qt can be updated independently of the host.
+        if not hasattr(center, "display_versions"):
+            self._start_online(message, catalog.check, self._select_online_release)
+            return
+        self._start_online(message, partial(center.display_versions, catalog, automatic=automatic),
+                           self._show_versions if automatic else self._select_online_release)
+
+    def _show_versions(self, versions):
+        self._updates = versions
+        ids = [entry.id for entry in self.entries] + ["raman.ru", "raman.qt"]
+        for row, ident in enumerate(ids):
+            current = self.table.item(row, 3).text()
+            self.table.item(row, 4).setText(center.available_version(versions, ident, current))
+        if self.status.text() == tr("Checking plugin catalog…") or versions.errors:
+            self.status.setText("\n".join(versions.errors))
 
     def _start_online(self, message, task, complete) -> None:
         if self._online_handle is not None:
@@ -521,16 +539,22 @@ class PluginManagerDialog(QDialog):
             except (OSError, ValueError, RecursionError) as exc:
                 self.status.setText(str(exc))
 
-    def _select_online_release(self, releases: tuple[OnlineRelease, ...]) -> None:
+    def _select_online_release(self, releases) -> None:
         entries, _errors = self._installed()
         installed = center.installed_versions(entries)
-        self._updates = center.latest_releases(releases)
-        newest = center.offers(self._updates, installed)
-        self._refresh()
+        if isinstance(releases, tuple):
+            self._updates = latest = center.latest_releases(releases)
+            self._refresh()
+            result = self._online_catalog
+        else:
+            self._show_versions(releases)
+            latest = releases.latest
+            result = releases
+        newest = center.offers(latest, installed)
         if not newest:
-            self.status.setText(center.catalog_status(self._online_catalog))
+            self.status.setText(center.catalog_status(result))
             return
-        self.status.setText("\n".join(getattr(self._online_catalog, "errors", ())))
+        self.status.setText("\n".join(getattr(result, "errors", ())))
         choice = {center.catalog_label(item, installed): item
                   for item in sorted(newest, key=lambda item: (item.name.casefold(), item.id))}
         name, ok = QInputDialog.getItem(
@@ -660,10 +684,13 @@ class PluginManagerDialog(QDialog):
     def _toggle(self) -> None:
         if self._qt_selected():
             try:
-                msg = center.toggle_qt()
+                notice = center.toggle_qt()
             except (OSError, ValueError) as exc:
-                msg = str(exc)
-            self._refresh(msg)
+                self._refresh(str(exc))
+                return
+            self._refresh()
+            if notice:
+                QMessageBox.information(self, tr("Shell"), notice)
             return
         if self._language_selected():
             if not self._language_busy:

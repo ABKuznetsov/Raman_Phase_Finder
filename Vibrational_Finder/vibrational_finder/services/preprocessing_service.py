@@ -8,7 +8,8 @@ from scipy.interpolate import PchipInterpolator
 from scipy.ndimage import median_filter
 from scipy.signal import savgol_filter
 
-from vibrational_finder.core.scientific_options import ARPLS_LOG10_LAMBDA
+from vibrational_finder.core.incremental_processing import solver_fallback
+from vibrational_finder.core.scientific_options import ARPLS_LOG10_LAMBDA, auto_smoothing_window
 from vibrational_finder.core.scientific_options import ARPLS_METHOD as ARPLS_METHOD
 from vibrational_finder.plugin_api.background import (
     BackgroundResult, BaselineEstimate, Scalar, SpectrumView, build_background_result,
@@ -60,21 +61,6 @@ def remove_narrow_spikes(
     return corrected
 
 
-def auto_smoothing_window(x: np.ndarray, y: np.ndarray) -> int:
-    if len(y) < 9:
-        return 5
-    diffs = np.diff(np.asarray(x, dtype=float))
-    diffs = diffs[np.isfinite(diffs) & (diffs > 0)]
-    if len(diffs):
-        step = float(np.nanmedian(diffs))
-        by_step = int(round(7.0 / max(step, 1.0e-6)))
-    else:
-        by_step = len(y) // 500 * 2 + 5
-    by_points = len(y) // 650 * 2 + 5
-    window = max(5, min(21, by_step, by_points))
-    return window if window % 2 else window + 1
-
-
 def smooth_spectrum_curve(
     y: np.ndarray,
     method: str = "savgol",
@@ -106,6 +92,7 @@ def smooth_spectrum_curve(
     try:
         return np.asarray(savgol_filter(values, window_length=window, polyorder=order, mode="interp"), dtype=float)
     except Exception:
+        solver_fallback()
         kernel = np.ones(window, dtype=float) / float(window)
         padded = np.pad(values, window // 2, mode="edge")
         return np.convolve(padded, kernel, mode="valid")
@@ -193,6 +180,7 @@ def _estimate_background(x, y, degree, method, *, lam, asymmetry, half_window) -
         else:
             background = _local_envelope_background(x, y)
     except Exception:
+        solver_fallback()
         try:
             background = _chebyshev_background(x, y, degree=degree).warn("requested_method_failed")
         except Exception:

@@ -4,7 +4,7 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QPushButton
 
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.io import PORTABLE_PROJECT_SUFFIX, load_project
@@ -52,24 +52,62 @@ class ProjectDocumentActionsMixin:
             return False
         return self._request_document_replacement("create a new project", self.new_project)
 
-    def request_open_project(self) -> bool:
+    def request_raman_maps(self):
+        from vibrational_finder.apps.map_workspace import document_maps
+        from vibrational_finder.ui.map_dialog import MapDialog
+
+        if self._project_file_busy() or self._folder_import_job is not None:
+            return
+        editor = document_maps(self.document)
+        try:
+            dialog = MapDialog(self, editor)
+            if dialog.exec():
+                self._refresh_project_tree()
+                if dialog.added:
+                    self.set_active_spectrum(self.project.active_spectrum_key)
+                self.statusBar().showMessage(i18n.tr("Maps in project · {n}   |   File → Raman maps (2D)…")
+                                             .replace("{n}", str(len(self.project.maps))), 8000)
+            dialog.deleteLater()
+        finally:
+            editor.close()
+
+    def request_open_project(self, *, history=False) -> bool:
         if self._project_file_busy():
             return False
         path, _selected_filter = QFileDialog.getOpenFileName(
             self,
-            i18n.tr("Open Raman project"),
+            i18n.tr("Open project version…" if history else "Open Raman project"),
             self.workspace_preferences.last_directory(
                 LAST_PROJECT_DIRECTORY_KEY, LAST_PROJECT_SAVE_DIRECTORY_KEY, LAST_IMPORT_DIRECTORY_KEY,
             ),
             project_open_filter(),
         )
-        return self.request_open_project_path(Path(path)) if path else False
+        if not path:
+            return False
+        if history:
+            from vibrational_finder.io import project_history
 
-    def request_open_project_path(self, path: Path, *, done=None) -> bool:
+            try:
+                versions = project_history(path)
+                labels = [v.label for v in versions]
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, i18n.tr("Project history"), i18n.tr(str(exc)))
+                return False
+            if not labels:
+                return False
+            label, ok = QInputDialog.getItem(self, i18n.tr("Project history"),
+                i18n.tr("Choose a saved version. The latest is first."), labels, 0, False)
+            if not ok:
+                return False
+            if label != labels[0]:
+                return self.request_open_project_path(Path(path), revision=versions[labels.index(label)].number)
+        return self.request_open_project_path(Path(path))
+
+    def request_open_project_path(self, path: Path, *, done=None, revision=None) -> bool:
         if self._project_file_busy():
             return False
         return self._request_document_replacement(
-            "open another project", lambda: self._start_project_open(Path(path), done), on_abort=done,
+            "open another project", lambda: self._start_project_open(Path(path), done, revision), on_abort=done,
             before_save=self._cancel_project_workflow,
         )
 
@@ -77,7 +115,7 @@ class ProjectDocumentActionsMixin:
         if (workflow_controller := getattr(self, "_workflow_pipeline_job", None)) is not None:
             workflow_controller.cancel()
 
-    def _start_project_open(self, source: Path, done) -> None:
+    def _start_project_open(self, source: Path, done, saved_version=None) -> None:
         source = source.absolute()
         self._cancel_folder_import(announce=False)
         self._cancel_analysis_jobs()
@@ -91,13 +129,17 @@ class ProjectDocumentActionsMixin:
                 self.statusBar().showMessage(i18n.tr("Project changed while opening; the current project was kept."), 8000)
                 return
             self._install_opened_project(restored, source)
+            if saved_version is not None:
+                self.document.mark_changed()
+                self.statusBar().showMessage(i18n.tr("Earlier version opened. Save to create a new version."), 8000)
 
-        self._start_project_file_job("Open", source, lambda: load_project(source), apply)
+        self._start_project_file_job("Open", source, lambda: load_project(source, revision=saved_version, lazy=True), apply)
 
-    def request_save_project(self, *, after_save=None, on_abort=None, before_save=None) -> bool:
+    def request_save_project(self, *, after_save=None, on_abort=None, before_save=None, save_as=False) -> bool:
         if self._project_file_busy():
             return False
-        target = self.document.path
+        target = None if save_as else self.document.path
+        new_file = target is None
         if target is None:
             directory = self.workspace_preferences.last_directory(
                 LAST_PROJECT_SAVE_DIRECTORY_KEY, LAST_PROJECT_DIRECTORY_KEY, LAST_IMPORT_DIRECTORY_KEY,
@@ -105,17 +147,21 @@ class ProjectDocumentActionsMixin:
             default = Path(directory) / f"raman_project{PORTABLE_PROJECT_SUFFIX}"
             path, _selected_filter = QFileDialog.getSaveFileName(
                 self,
-                i18n.tr("Save Raman project"),
+                i18n.tr("Save project as…" if save_as else "Save Raman project"),
                 str(default),
                 project_save_filter(),
+                options=QFileDialog.Option.DontConfirmOverwrite,
             )
             if not path:
                 return False
             target = Path(project_save_path(path))
+            if target.exists():
+                QMessageBox.warning(self, i18n.tr("Save project"), i18n.tr("Choose a new file name."))
+                return False
         if before_save is not None:
             before_save()
         self.collect_project_state()
-        request = self.document.prepare_save(target)
+        request = self.document.prepare_save(target, overwrite=not new_file)
 
         def apply(saved: Path) -> None:
             if not self.document.complete_save(request, saved):
@@ -163,7 +209,7 @@ class ProjectDocumentActionsMixin:
                     self.statusBar().showMessage(i18n.tr(f"{operation} project failed"), 8000)
                     title = i18n.tr(f"{operation} project")
                     message = i18n.tr(f"Could not {operation.lower()} project:")
-                    QMessageBox.warning(self, title, f"{message}\n{path}\n\n{error}")
+                    QMessageBox.warning(self, title, f"{message}\n{path}\n\n{i18n.tr(str(error))}")
                     if on_failure is not None:
                         on_failure()
             finally:
@@ -194,15 +240,21 @@ class ProjectDocumentActionsMixin:
 
     def open_project_path(self, path: Path) -> VibrationalProjectState:
         source = Path(path).absolute()
-        restored = load_project(source)
+        restored = load_project(source, lazy=True)
         self._install_opened_project(restored, source)
         return self.project
 
     def _install_opened_project(self, restored: VibrationalProjectState, source: Path) -> None:
-        self.apply_project_state(restored, path=source, take_ownership=True)
+        self.apply_project_state(restored, path=None if restored._legacy_archive else source, take_ownership=True)
         self.workspace_preferences.remember_directory(LAST_PROJECT_DIRECTORY_KEY, source.parent)
+        if restored._legacy_archive:
+            self.statusBar().showMessage(i18n.tr("Legacy project opened. Save it as a new file."), 8000)
+            return
         message = (i18n.tr("Project opened. Saved results are available; some plugins are needed to repeat the calculation.")
                    if not self._project_plugin_notice.isHidden() else i18n.tr("Project opened: {path}").replace("{path}", str(source)))
+        if restored.maps:
+            message += "   ·   " + i18n.tr("Maps in project · {n}   |   File → Raman maps (2D)…").replace(
+                "{n}", str(len(restored.maps)))
         self.statusBar().showMessage(message, 8000)
 
     def _refresh_project_plugin_notice(self) -> tuple[ProjectPluginNotice, ...]:
@@ -222,6 +274,8 @@ class ProjectDocumentActionsMixin:
         self, artifact_ref: ArtifactRef | None = None, *, read_only: bool = False,
     ) -> None:
         from vibrational_finder.scientific_results_controller import ScientificResultsController
+        from vibrational_finder.interface_model.scientific_results import CAPTURE_OPERATIONS, available_capture
+        from vibrational_finder.plugin_api.frontend import CAPTURE_BANDS, CAPTURE_PHASES, CAPTURE_REFERENCES, CAPTURE_SPECTRUM
         from vibrational_finder.ui.scientific_results_dialog import ScientificResultsDialog
 
         controller = ScientificResultsController(self.document)
@@ -252,11 +306,10 @@ class ProjectDocumentActionsMixin:
             dialog.set_artifacts(controller.results())
             spectrum = self.active_spectrum()
             spectrum_id = spectrum.id if spectrum is not None else None
+            available = available_capture(controller, spectrum_id)
             dialog.set_capture_enabled(
-                spectrum_id is not None,
-                bands=spectrum_id is not None and spectrum_id in self.project.sample_bands,
-                references=controller.can_capture_references(spectrum_id),
-                accepted_phases=spectrum_id is not None and controller.can_capture_accepted_phases(spectrum_id),
+                CAPTURE_SPECTRUM in available, bands=CAPTURE_BANDS in available,
+                references=CAPTURE_REFERENCES in available, accepted_phases=CAPTURE_PHASES in available,
             )
 
         def apply(operation, *args):
@@ -273,19 +326,16 @@ class ProjectDocumentActionsMixin:
                 dialog.select_ref(result)
             dialog.set_status("Result added. Save the project to keep it.")
 
-        def capture(operation):
+        def capture(action):
             spectrum = self.active_spectrum()
-            if spectrum is not None:
-                apply(operation, spectrum.id)
+            spectrum_id = spectrum.id if spectrum is not None else None
+            if action in available_capture(controller, spectrum_id):
+                apply(CAPTURE_OPERATIONS[action], controller, spectrum_id)
 
-        def capture_references():
-            spectrum = self.active_spectrum()
-            apply(controller.capture_references, spectrum.id if spectrum is not None else None)
-
-        dialog.captureSpectrumRequested.connect(lambda: capture(controller.capture_spectrum))
-        dialog.captureBandsRequested.connect(lambda: capture(controller.capture_bands))
-        dialog.captureReferencesRequested.connect(capture_references)
-        dialog.captureAcceptedPhasesRequested.connect(lambda: capture(controller.capture_accepted_phases))
+        dialog.captureSpectrumRequested.connect(lambda: capture(CAPTURE_SPECTRUM))
+        dialog.captureBandsRequested.connect(lambda: capture(CAPTURE_BANDS))
+        dialog.captureReferencesRequested.connect(lambda: capture(CAPTURE_REFERENCES))
+        dialog.captureAcceptedPhasesRequested.connect(lambda: capture(CAPTURE_PHASES))
         dialog.summarizeRequested.connect(lambda ref: apply(controller.summarize_spectrum, ref))
         custom = CustomAnalysisFlow(self, dialog, refresh)
         workflow = WorkflowPipelineFlow(self, dialog, refresh)
@@ -380,6 +430,7 @@ class ProjectDocumentActionsMixin:
             self.project_tree.blockSignals(blocked)
         self._apply_plot_aspect()
         self.set_active_spectrum(self.project.active_spectrum_key, prepare_gain=False)
+        self._sync_plot_settings_dialog()
         self.setWindowTitle(f"{APP_NAME} — {self.project.project_name}")
         self._refresh_project_plugin_notice()
 

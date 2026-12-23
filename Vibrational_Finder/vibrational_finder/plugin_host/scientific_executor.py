@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.plugin_api.analysis import GAIN_SLOT, MATCH_SLOT
 from vibrational_finder.plugin_api.artifacts import (
@@ -201,12 +202,14 @@ class ScientificStepExecutor:
     def execute(
         self, slot: str, method: MethodRef, inputs: Mapping[str, ScientificArtifact], parameters: Parameters, *,
         artifact_index: Mapping[ArtifactRef, ScientificArtifact] | None = None,
+        processing: ProcessingStep | None = None,
     ) -> tuple[ScientificArtifact, ...]:
-        return run_core_task(lambda: self._execute(slot, method, inputs, parameters, artifact_index))
+        return run_core_task(lambda: self._execute(slot, method, inputs, parameters, artifact_index, processing))
 
     def _execute(
         self, slot: str, method: MethodRef, inputs: Mapping[str, ScientificArtifact], parameters: Parameters,
         artifact_index: Mapping[ArtifactRef, ScientificArtifact] | None,
+        processing: ProcessingStep | None,
     ) -> tuple[ScientificArtifact, ...]:
         checkpoint()
         spec = self.resolve(slot, method)
@@ -229,7 +232,7 @@ class ScientificStepExecutor:
                 if isinstance(spec, TransformPipelineMethod):
                     execution = spec.execute(spectrum.spectrum, parameters, self.analysis)
                 else:
-                    execution = spec.execute(spectrum.spectrum, parameters, self.releases)
+                    execution = spec.execute(spectrum.spectrum, parameters, self.releases, processing=processing)
             artifacts = _artifact_outputs(method, outputs, bound, execution)
         if (len(artifacts) != len(outputs) or
                 {item.output_name or "output": item.ref.kind for item in artifacts} != outputs):

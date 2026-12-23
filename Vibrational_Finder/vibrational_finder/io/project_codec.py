@@ -822,6 +822,7 @@ def _encode_ui_state(state: ProjectUiState) -> dict[str, object]:
         "plot_view_settings": deepcopy(state.plot_view_settings),
         "tree_expansion_state": dict(state.tree_expansion_state),
         "search_mode": state.search_mode,
+        "phase_search_options": dict(state.phase_search_options),
     }
 
 
@@ -833,6 +834,7 @@ def _decode_ui_state(value: object, path: str) -> ProjectUiState:
     selected_element_order = data.get("selected_element_order", [])
     element_states = data.get("element_states", {})
     tree_expansion_state = data.get("tree_expansion_state", {})
+    search_options = data.get("phase_search_options", {})
     if not isinstance(enabled_sources, dict):
         raise ValueError(f"{path}.enabled_sources must be an object.")
     if not isinstance(plot_settings, dict):
@@ -845,6 +847,8 @@ def _decode_ui_state(value: object, path: str) -> ProjectUiState:
         raise ValueError(f"{path}.element_states must be an object.")
     if not isinstance(tree_expansion_state, dict):
         raise ValueError(f"{path}.tree_expansion_state must be an object.")
+    if not isinstance(search_options, dict) or not all(isinstance(item, str) for item in search_options.values()):
+        raise ValueError(f"{path}.phase_search_options must contain text settings.")
     try:
         return ProjectUiState(
             display_mode=str(data.get("display_mode", "One")),
@@ -862,6 +866,7 @@ def _decode_ui_state(value: object, path: str) -> ProjectUiState:
             plot_view_settings=deepcopy(plot_settings),
             tree_expansion_state={str(key): bool(item) for key, item in tree_expansion_state.items()},
             search_mode=str(data.get("search_mode", "")),
+            phase_search_options=dict(search_options),
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{path} contains invalid UI settings.") from exc

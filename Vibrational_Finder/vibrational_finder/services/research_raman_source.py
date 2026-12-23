@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import closing
-from dataclasses import dataclass
 import math
 from pathlib import Path
 import shutil
@@ -23,17 +22,7 @@ from vibrational_finder.preprocessing import preprocess_spectrum
 from vibrational_finder.services.reference_cache import ReferenceSpectrumCache
 
 
-@dataclass(frozen=True, slots=True)
-class ResearchPackage:
-    key: str
-    label: str
-    url: str
-    path: Path
-
-    @property
-    def is_cached(self) -> bool:
-        return self.path.is_file()
-
+from vibrational_finder.services.source_packages import ResearchPackage as ResearchPackage
 
 def research_axis(columns: list[str]) -> tuple[list[int], list[float]]:
     values: list[tuple[float, int]] = []

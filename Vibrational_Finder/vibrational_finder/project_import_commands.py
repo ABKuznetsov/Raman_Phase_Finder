@@ -23,6 +23,18 @@ class ProjectImportResult:
     warnings: tuple[str, ...] = ()
 
 
+def import_status(result: ProjectImportResult) -> str:
+    from vibrational_finder.interface_model.language import tr
+
+    count = len(result.imported_ids)
+    summary = tr("Imported {n} spectrum" if count == 1 else "Imported {n} spectrums").format(n=count)
+    if result.failures:
+        summary += f" · {tr('{n} failed').format(n=len(result.failures))} · {result.failures[0]}"
+    elif result.warnings:
+        summary += f" · {result.warnings[0]}"
+    return summary
+
+
 @dataclass(frozen=True, slots=True)
 class ParsedMeasurement:
     spectrum: ObservedSpectrum

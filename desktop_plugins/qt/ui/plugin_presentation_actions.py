@@ -2,145 +2,60 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
-from dataclasses import dataclass, field
-from functools import partial
-
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QInputDialog, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from vibrational_finder.interface_model.language import tr
-from vibrational_finder.cancellation import JobCancelled
-from vibrational_finder.models import ObservedSpectrum
-from vibrational_finder.plugin_api.background import Scalar, SpectrumView
-from vibrational_finder.plugin_api.common import ArtifactRef, BandView
-from vibrational_finder.plugin_api.runtime import RUNTIME_INVOKE, InvocationContinuation, InvocationResult
+from vibrational_finder.interface_model.plugin_presentation import (
+    HOST_VIEWS, panel_actions, panel_result_views, plugin_catalog, workspace_choices,
+)
+from vibrational_finder.plugin_api.frontend import PluginActionRoute
+from vibrational_finder.plugin_host.presentation_work import (
+    MAX_PLUGIN_LAYERS, InvocationOutcome, PluginLayerOrigin, PresentationOutcome, PresentationRun, PresentationStage,
+    PresentationWork, prepare_action, selected_band_views,
+)
+from vibrational_finder.plugin_api.background import Scalar
+from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.ui import (
-    ActionRequest, ActionResult, OpenPanel, PanelResultView, ShowArtifact, ShowPlotLayer, UIContext,
+    OpenPanel, PanelResultView, ShowArtifact, ShowPlotLayer,
 )
-from vibrational_finder.plugin_host.analysis_dispatch import AnalysisDispatcher
-from vibrational_finder.plugin_host.data_access import DataAccessSession
 from vibrational_finder.plugin_host.presentation_dispatch import (
-    PresentationAction, PresentationAuthorization, PresentationDispatcher,
+    PresentationAction, PresentationDispatcher,
 )
-from vibrational_finder.plugin_host.runtime_invoke import InvocationSession, PendingInvocation
-from vibrational_finder.plugin_host.scientific_executor import ScientificStepExecutor
-from vibrational_finder.plugins.permissions import (
-    ARTIFACT_REFERENCES_READ, SELECTED_BANDS_READ, SELECTED_SPECTRUM_READ,
-)
+from vibrational_finder.plugins.permissions import SELECTED_BANDS_READ
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
 from vibrational_finder.ui.plugin_panel_view import PluginPanelView, ask_action_parameters
 
 
-_HOST_VIEWS = frozenset({"scientific-results", "processing"})
-_MAX_TRACE_POINTS = 500_000
-_MAX_BANDS = 2000
-_MAX_PLUGIN_LAYERS = 16
-
-
-@dataclass(frozen=True, slots=True)
-class _ActionRun:
-    authorization: PresentationAuthorization
-    request: ActionRequest
-    generation: object = field(repr=False)
-    revision: int
-    spectrum: ObservedSpectrum | None = field(repr=False, compare=False)
-    runtime: InvocationSession | None = field(default=None, repr=False, compare=False)
-    data_access: DataAccessSession | None = field(default=None, repr=False, compare=False)
-
-
-@dataclass(frozen=True, slots=True)
-class _ActionStage:
-    run: _ActionRun
-    invocation: PendingInvocation | None = None
-    resume: _ResumeAction | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _ResumeAction:
-    result: InvocationResult
-    callback: InvocationContinuation | None
-
-
-@dataclass(frozen=True, slots=True)
-class _ActionOutcome:
-    run: _ActionRun
-    result: ActionResult
-    next_call: PendingInvocation | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _InvocationOutcome:
-    run: _ActionRun
-    resume: _ResumeAction
-
-
-@dataclass(frozen=True, slots=True)
-class _LayerStamp:
-    authorization: PresentationAuthorization
-    generation: object = field(repr=False)
-    spectrum: ObservedSpectrum = field(repr=False, compare=False)
-    bands: tuple[BandView, ...] | None = field(repr=False)
-
-
-class _ActionWork:
-    def __init__(self, dispatcher: PresentationDispatcher, apply) -> None:
-        self.dispatcher = dispatcher
-        self.apply_if_current = apply
-
-    def run(self, stage: _ActionStage) -> _ActionOutcome | _InvocationOutcome:
-        run = stage.run
-        session = run.runtime
-        # This stage is already on the task lane. No callback waits for a new
-        # worker or invokes the Qt owner from this thread.
-        if stage.invocation is not None:
-            if session is None:
-                raise ValueError("The scientific invocation has no authorized action session.")
-            completed = session.execute(stage.invocation)
-            return _InvocationOutcome(run, _ResumeAction(completed, stage.invocation.continuation))
-
-        # A calculation provider sees its executor inputs only; these scoped
-        # services belong to the action and continuation callbacks, not to it.
-        with ExitStack() as stack:
-            collector = stack.enter_context(session.collect()) if session is not None else None
-            data = stack.enter_context(run.data_access.open()) if run.data_access is not None else None
-            result = self.dispatcher.invoke_authorized(
-                run.authorization, run.request, runtime=collector.runtime if collector is not None else None,
-                data=data,
-                continuation=stage.resume.result if stage.resume is not None else None,
-                on_result=stage.resume.callback if stage.resume is not None else None,
-            )
-        pending = collector.pending if collector is not None else None
-        if pending is not None and (result.intents or result.notices):
-            raise ValueError("An action must return an empty ActionResult while it has a pending scientific call.")
-        return _ActionOutcome(run, result, pending)
-
-
 class PluginPresentationActionsMixin:
     def _init_plugin_presentation(self) -> None:
-        self._presentation = PresentationDispatcher(host_views=_HOST_VIEWS)
+        self._presentation = PresentationDispatcher(host_views=frozenset(HOST_VIEWS))
         self._presentation_shortcuts = {}
         self._plugin_presentation_job = None
         self._plugin_run = None
         self._plugin_panel_id = None
         self._plugin_workspace = None
         self._plugin_plot_layers = None
-        self._plugin_layer_stamps: dict[str, _LayerStamp] = {}
+        self._plugin_layer_stamps: dict[str, PluginLayerOrigin] = {}
         self._plugin_native_plot = False
 
     def _presentation_items(self):
         self._presentation_shortcuts = {}
         items = {"toolbar.search": [], "menu.plugins": [], "sidebar.processing": []}
-        for target in ("toolbar.search", "menu.plugins"):
-            for action in self._presentation.placed_actions(target):
-                method = action.method
-                key = f"action:{target}:{method.plugin_id}:{method.version}:{method.digest}:{method.contribution_id}"
-                self._presentation_shortcuts[key] = (target, action)
-                items[target].append((key, action.descriptor.label))
-        for panel in self._presentation.panels(target="sidebar.processing"):
-            key = f"panel:{panel.id}"
-            self._presentation_shortcuts[key] = ("panel", panel.id)
-            items["sidebar.processing"].append((key, panel.title))
+        catalog = plugin_catalog(self._presentation)
+        for action in catalog.actions:
+            route = action.route
+            if route.target is None:
+                continue
+            method = route.method
+            key = f"action:{route.target}:{method.plugin_id}:{method.version}:{method.digest}:{method.contribution_id}"
+            self._presentation_shortcuts[key] = (route.target, PresentationAction(method, action.descriptor))
+            items[route.target].append((key, action.descriptor.label))
+        for panel in catalog.panels:
+            if panel.target_id == "sidebar.processing":
+                key = f"panel:{panel.id}"
+                self._presentation_shortcuts[key] = ("panel", panel.id)
+                items["sidebar.processing"].append((key, panel.title))
         return items
 
     def _invoke_presentation_tool(self, key: str) -> None:
@@ -161,36 +76,6 @@ class PluginPresentationActionsMixin:
         if values is not None:
             self._start_presentation_action(selected, values, target=target)
 
-    @staticmethod
-    def _selected_band_views(bands) -> tuple[BandView, ...]:
-        if len(bands) > _MAX_BANDS:
-            raise ValueError(f"This action accepts at most {_MAX_BANDS} measured bands.")
-        return tuple(BandView(
-            item.position, item.intensity, item.width, mode=item.mode or None,
-            vibration=item.assignment or None, prominence=item.prominence, confidence=item.confidence,
-        ) for item in bands)
-
-    def _capture_action_context(self, authorization: PresentationAuthorization, spectrum) -> UIContext:
-        view = None
-        bands = None
-        if spectrum is not None:
-            if authorization.allows(SELECTED_SPECTRUM_READ):
-                if len(spectrum.x) > _MAX_TRACE_POINTS:
-                    raise ValueError(f"This action accepts at most {_MAX_TRACE_POINTS:,} spectral points.")
-                view = SpectrumView(tuple(spectrum.x), tuple(spectrum.y), spectrum.x_unit, spectrum.y_unit)
-            else:
-                # The dispatcher uses only these units for rendering validation;
-                # the handler receives no SpectrumView without the read grant.
-                view = SpectrumView((0.0,), (0.0,), spectrum.x_unit, spectrum.y_unit)
-            if authorization.allows(SELECTED_BANDS_READ):
-                selected = self.project.sample_bands.get(spectrum.id)
-                if selected is not None:
-                    bands = self._selected_band_views(selected)
-        artifacts = ()
-        if authorization.allows(ARTIFACT_REFERENCES_READ):
-            artifacts = tuple(artifact.ref for artifact in self.project.artifacts)
-        return UIContext(True, view, bands, artifacts)
-
     def _start_presentation_action(
         self, action: PresentationAction, values: dict[str, Scalar], *,
         target: str | None = None, panel_id: str | None = None, workspace_id: str | None = None,
@@ -200,57 +85,25 @@ class PluginPresentationActionsMixin:
             self.statusBar().showMessage(tr("A plugin command is already running."), 5000)
             return
         try:
-            authorization = self._presentation.authorize(
-                action.method, target=target, panel_id=panel_id, workspace_id=workspace_id,
-            )
-            spectrum = self.active_spectrum()
-            context = self._capture_action_context(authorization, spectrum)
-            document = self.document
-            generation, revision = document._generation, document.revision
-            focus = document.state.active_spectrum_key
-            refs_allowed = authorization.allows(ARTIFACT_REFERENCES_READ)
-            may_invoke = refs_allowed and authorization.allows(RUNTIME_INVOKE)
-            read_scopes = authorization.data_read_scopes()
-            snapshot = ()
-            if may_invoke or read_scopes:
-                allowed = frozenset(context.artifacts)
-                snapshot = tuple(item for item in self.project.artifacts if item.ref in allowed)
-            guard = partial(self._presentation.require_current, authorization)
-            data_access = None
-            if read_scopes:
-                def require_current_data() -> None:
-                    guard()
-                    # Check only the plain document stamp on the worker, not Qt
-                    # widgets or live measurement arrays.
-                    if (document._generation is not generation or document.revision != revision
-                            or document.state.active_spectrum_key != focus):
-                        raise JobCancelled()
-
-                data_access = DataAccessSession(snapshot, require_current_data, read_scopes=read_scopes)
-            runtime = None
-            if may_invoke:
-                executor = ScientificStepExecutor(self._ensure_background_releases(), AnalysisDispatcher(
-                    registry=self._presentation.registry, store=self._presentation.store,
-                ))
-                runtime = InvocationSession(executor, snapshot, guard)
+            route = PluginActionRoute(action.method, target, panel_id, workspace_id)
+            run = prepare_action(self._presentation, route, self.document, self.active_spectrum(), values,
+                                 self._ensure_background_releases)
         except (OSError, ValueError, RecursionError) as exc:
             self.statusBar().showMessage(str(exc), 6000)
             return
         if job is None:
             job = self._plugin_presentation_job = AnalysisJobController(
-                _ActionWork(self._presentation, self._apply_presentation_result), self, lane=self._background_lane,
+                PresentationWork(self._presentation, self._apply_presentation_result), self, lane=self._background_lane,
                 task_label="Plugin action",
             )
             job.failed.connect(lambda message, _details: self.statusBar().showMessage(message, 6000))
             job.stale.connect(lambda _outcome: self.statusBar().showMessage(tr("The plugin result is no longer current."), 5000))
             job.runningChanged.connect(lambda busy: None if busy else setattr(self, "_plugin_run", None))
-        run = _ActionRun(authorization, ActionRequest(context, values), generation, revision, spectrum,
-                         runtime=runtime, data_access=data_access)
         self._plugin_run = run
         self.statusBar().showMessage(f"Running {action.descriptor.label}…")
-        job.start(_ActionStage(run))
+        job.start(PresentationStage(run))
 
-    def _apply_presentation_result(self, outcome: _ActionOutcome | _InvocationOutcome) -> bool:
+    def _apply_presentation_result(self, outcome: PresentationOutcome | InvocationOutcome) -> bool:
         run = outcome.run
 
         def current() -> bool:
@@ -258,7 +111,7 @@ class PluginPresentationActionsMixin:
                     or run.spectrum is not self.active_spectrum()):
                 return False
             try:
-                if isinstance(outcome, _ActionOutcome):
+                if isinstance(outcome, PresentationOutcome):
                     self._presentation.validate_result(run.authorization, outcome.result, run.request.context)
                 else:
                     self._presentation.require_current(run.authorization)
@@ -270,11 +123,11 @@ class PluginPresentationActionsMixin:
 
         if not current():
             return False
-        if isinstance(outcome, _InvocationOutcome):
+        if isinstance(outcome, InvocationOutcome):
             self.statusBar().showMessage(tr("Scientific method complete; continuing the plugin command…"))
             self._plugin_run = run
             self._plugin_presentation_job.start(
-                _ActionStage(run, resume=outcome.resume), task_label="Resume plugin action", after_result=True,
+                PresentationStage(run, resume=outcome.resume), task_label="Resume plugin action", after_result=True,
             )
             return True
         if outcome.next_call is not None:
@@ -290,12 +143,12 @@ class PluginPresentationActionsMixin:
             # The predecessor is delivering its outcome on the owner thread.
             # The lane keeps its slot until drain, then starts this queued stage.
             self._plugin_presentation_job.start(
-                _ActionStage(run, outcome.next_call), task_label=f"Invoke {method_id}", after_result=True,
+                PresentationStage(run, outcome.next_call), task_label=f"Invoke {method_id}", after_result=True,
             )
             return True
         result = outcome.result
         layer_ids = {item.layer_id for item in result.intents if isinstance(item, ShowPlotLayer)}
-        if len(set(self._plugin_layer_stamps) | layer_ids) > _MAX_PLUGIN_LAYERS:
+        if len(set(self._plugin_layer_stamps) | layer_ids) > MAX_PLUGIN_LAYERS:
             self.statusBar().showMessage(tr("Too many plugin overlays. Clear them from the Plugins menu and try again."), 6500)
             return True
         artifact_refs = []
@@ -331,9 +184,14 @@ class PluginPresentationActionsMixin:
                 self._show_scientific_results(names[selected], read_only=True)
 
     def _make_plugin_panel(self, panel_id: str, *, close=None, workspace_id: str | None = None) -> PluginPanelView:
-        panel = self._presentation.panel(panel_id)
+        catalog = plugin_catalog(self._presentation)
+        panel = next((panel for panel in catalog.panels if panel.id == panel_id), None)
+        if panel is None:
+            raise ValueError("The selected plugin panel is not available.")
+        actions = tuple(PresentationAction(action.route.method, action.descriptor)
+                        for action in panel_actions(catalog.actions, panel_id))
         return PluginPanelView(
-            panel, self._presentation.panel_actions(panel_id),
+            panel, actions,
             lambda action, values: self._start_presentation_action(
                 action, values, panel_id=panel_id, workspace_id=workspace_id,
             ),
@@ -347,7 +205,7 @@ class PluginPresentationActionsMixin:
             if self.document._generation is not generation or self.document.revision != revision:
                 return False
             try:
-                return result in self._presentation.panel(panel_id).result_views
+                return result in panel_result_views(self._presentation.panel(panel_id))
             except (OSError, ValueError, RecursionError):
                 return False
 
@@ -377,7 +235,7 @@ class PluginPresentationActionsMixin:
         self.action_bar.set_plugin_editor(None)
 
     def _choose_plugin_workspace(self) -> None:
-        entries = {f"{view.title} [{view.id}]": view for view in self._presentation.workspaces()}
+        entries = workspace_choices(self._presentation.workspaces())
         if not entries:
             return
         choice, accepted = QInputDialog.getItem(self, "Plugin workspaces", "Workspace:", list(entries), editable=False)
@@ -409,7 +267,7 @@ class PluginPresentationActionsMixin:
                     dialog.deleteLater()
                     return
             else:
-                name = "Scientific results…" if view.view_id == "scientific-results" else "Show Processing"
+                name = tr(HOST_VIEWS[view.view_id])
                 widget = QPushButton(name)
                 if view.view_id == "scientific-results":
                     widget.clicked.connect(lambda: self._show_scientific_results())
@@ -432,7 +290,7 @@ class PluginPresentationActionsMixin:
         dialog.finished.connect(closed)
         dialog.show()
 
-    def _set_plugin_layer(self, intent: ShowPlotLayer, run: _ActionRun) -> None:
+    def _set_plugin_layer(self, intent: ShowPlotLayer, run: PresentationRun) -> None:
         if run.spectrum is None:
             return
         if self._plugin_plot_layers is None:
@@ -440,9 +298,7 @@ class PluginPresentationActionsMixin:
 
             self._plugin_plot_layers = PluginPlotLayers(self.spectrum_plot)
         self._plugin_plot_layers.set_layer(intent.layer_id, intent.data, project=self.project, spectrum=run.spectrum)
-        self._plugin_layer_stamps[intent.layer_id] = _LayerStamp(
-            run.authorization, run.generation, run.spectrum, run.request.context.bands,
-        )
+        self._plugin_layer_stamps[intent.layer_id] = PluginLayerOrigin.from_run(run)
         self._redraw_plugin_layers(self._plugin_native_plot)
 
     def _redraw_plugin_layers(self, native_view: bool) -> None:
@@ -455,7 +311,7 @@ class PluginPresentationActionsMixin:
             if not stale and spectrum is not None and stamp.authorization.allows(SELECTED_BANDS_READ):
                 try:
                     saved_bands = self.project.sample_bands.get(spectrum.id)
-                    current = None if saved_bands is None else self._selected_band_views(saved_bands)
+                    current = None if saved_bands is None else selected_band_views(saved_bands)
                     stale = current != stamp.bands
                 except ValueError:
                     stale = True

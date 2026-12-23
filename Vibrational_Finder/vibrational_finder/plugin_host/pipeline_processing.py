@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from vibrational_finder.cancellation import current_cancel_event
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.scientific_options import (
     ARPLS_LOG10_LAMBDA, ARPLS_METHOD, NATIVE_BAND_DETECTOR, NATIVE_SMOOTHERS,
     NATIVE_SMOOTHING_DEFAULTS, BandDetectionOptions, native_smoothing_method,
@@ -142,6 +143,7 @@ class ProcessingPipelineMethod:
 
     def execute(
         self, spectrum: SpectrumView, parameters: Parameters, releases: BackgroundReleases | None = None,
+        *, processing: ProcessingStep | None = None,
     ) -> ProcessingPipelineResult:
         from vibrational_finder.plugin_host.numerical_methods import execute_numerical_method
 
@@ -151,21 +153,21 @@ class ProcessingPipelineMethod:
         scipy_version = _scipy_detector_version(spectrum) if native_detector else None
         execution = execute_numerical_method(
             self.slot, self.method, spectrum, values, releases=releases,
-            cancelled=event.is_set if event is not None else None,
+            cancelled=event.is_set if event is not None else None, processing=processing,
         )
         result = execution.result
         if self.slot == BASELINE_SLOT and isinstance(result, BackgroundResult):
             estimate = result.estimate
             return ProcessingPipelineResult(
                 (
-                    ("corrected", "Corrected spectrum", SpectrumResult(replace(spectrum, y=result.corrected))),
-                    ("baseline", "Estimated baseline", SpectrumResult(replace(spectrum, y=estimate.baseline))),
+                    ("corrected", "Corrected spectrum", SpectrumResult(execution.processed)),
+                    ("baseline", "Estimated baseline", SpectrumResult(execution.baseline)),
                 ), execution.parameters,
                 ArtifactDiagnostics(estimate.backend, estimate.backend_version, estimate.warnings),
                 estimate.effective_parameters,
             )
         if self.slot == SMOOTHING_SLOT and isinstance(result, SmoothingResult):
-            smoothed = SpectrumResult(replace(spectrum, y=result.y))
+            smoothed = SpectrumResult(execution.processed)
             return ProcessingPipelineResult(
                 (("smoothed", "Smoothed spectrum", smoothed),), execution.parameters,
                 ArtifactDiagnostics(warnings=result.warnings),

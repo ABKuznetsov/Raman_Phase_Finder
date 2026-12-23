@@ -246,11 +246,18 @@ class ScientificResultsController:
         self._store(item)
         return item.ref
 
-    def summarize_spectrum(self, ref: ArtifactRef) -> tuple[ArtifactRef, ArtifactRef]:
-        from vibrational_finder.cancellation import checkpoint
+    @staticmethod
+    def prepare_summary(source: ScientificArtifact) -> tuple[ScientificArtifact, ScientificArtifact]:
         from vibrational_finder.services.core_intensity_summary import summarize_saved_spectrum
 
-        scalar, table = summarize_saved_spectrum(self.resolve(ref), _INTENSITY_SUMMARY)
+        return summarize_saved_spectrum(source, _INTENSITY_SUMMARY)
+
+    def save_summary(self, outputs: tuple[ScientificArtifact, ScientificArtifact]) -> tuple[ArtifactRef, ArtifactRef]:
+        from vibrational_finder.cancellation import checkpoint
+
         checkpoint()
-        self._store(scalar, table)
-        return scalar.ref, table.ref
+        self._store(*outputs)
+        return outputs[0].ref, outputs[1].ref
+
+    def summarize_spectrum(self, ref: ArtifactRef) -> tuple[ArtifactRef, ArtifactRef]:
+        return self.save_summary(self.prepare_summary(self.resolve(ref)))

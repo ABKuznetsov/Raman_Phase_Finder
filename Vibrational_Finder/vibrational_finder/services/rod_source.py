@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from pathlib import Path
 import re
-import shutil
 import ssl
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
@@ -13,9 +12,10 @@ import zipfile
 from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
-from vibrational_finder.band_detection import BandDetectionOptions, detect_bands, extract_reference_band_set
 from vibrational_finder.models import CompoundCandidate, ReferenceBandSet, ReferenceSpectrum, SpectralBand
 from vibrational_finder.services.reference_cache import ReferenceSpectrumCache
+from vibrational_finder.services.source_packages import staged_download
+from vibrational_finder.cancellation import JobCancelled, checkpoint
 
 
 ROD_BASE_URL = "https://solsa.crystallography.net/rod"
@@ -84,18 +84,10 @@ class RodSource:
 
         archive_url = f"{ROD_SEARCH_URL}?format=zip&CODSESSION={quote(match.group(1))}"
         target = self.archive.path
-        temporary = target.with_suffix(target.suffix + ".part")
         with opener.open(archive_url, timeout=300) as response:
-            with temporary.open("wb") as handle:
-                shutil.copyfileobj(response, handle)
-        try:
-            with zipfile.ZipFile(temporary) as archive:
+            with staged_download(target, response) as temporary, zipfile.ZipFile(temporary) as archive:
                 if not any(name.lower().endswith(".rod") for name in archive.namelist()):
                     raise RuntimeError("Downloaded ROD archive contains no .rod spectra.")
-        except Exception:
-            temporary.unlink(missing_ok=True)
-            raise
-        temporary.replace(target)
         self.refresh_index(force=True)
         return target
 
@@ -181,6 +173,7 @@ class RodSource:
 
     def build_band_index(self) -> tuple[int, int]:
         self._require_writable_cache()
+        from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
         from vibrational_finder.preprocessing import PreprocessingOptions, preprocess_spectrum
 
         indexed_keys = self.reference_cache.indexed_band_keys(self.name, ROD_BAND_RECIPE_VERSION)
@@ -204,6 +197,7 @@ class RodSource:
         for record in self._records:
             if record.key in indexed_keys:
                 continue
+            checkpoint()
             try:
                 reference = self.load_spectrum(record)
                 processed = preprocess_spectrum(reference, preprocessing_options)
@@ -229,6 +223,8 @@ class RodSource:
                     self.reference_cache.upsert_band_sets(pending, ROD_BAND_RECIPE_VERSION)
                     pending.clear()
                 indexed += 1
+            except JobCancelled:
+                raise
             except Exception:
                 skipped += 1
         if pending:
@@ -254,6 +250,8 @@ class RodSource:
         records: list[CandidateRecord]
         if observed is not None and self.indexed_band_count() > 0:
             if observed_bands is None:
+                from vibrational_finder.band_detection import BandDetectionOptions, detect_bands
+
                 observed_bands = detect_bands(
                     observed,
                     BandDetectionOptions(min_prominence=0.04, max_bands=60, backend="auto", fit_peaks=False),

@@ -1,7 +1,10 @@
 """Prepare Raman dependencies without modifying a shared Python environment."""
 
 from contextlib import contextmanager
-from itertools import chain
+from functools import lru_cache
+import json
+import shutil
+from tempfile import TemporaryDirectory
 import os
 from pathlib import Path
 import re
@@ -13,16 +16,17 @@ from vibrational_finder.core.app_paths import raman_profile_root
 from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.macos_runtime import native_python_command
 from runtime_candidates import (
-    RuntimePolicy, compatible_seed, discovered_pythons, managed_pythons, policy, project_config,
-    ranked, shared_envs,
+    RuntimePolicy, compatible_seed, policy, project_config,
 )
 
 
-_LEGACY_DIR = {"core": "raman-core-env", "tkinter": "raman-tk-env", "qt": "env"}
+_FRONTENDS = {"core", "tkinter", "qt"}
 _PROBE_TIMEOUT = 90
 _PROBE = """
 import importlib, importlib.metadata, json, sys, sysconfig
 from importlib.util import find_spec
+if sys.argv[5]:
+    sys.path.insert(0, sys.argv[5])
 sys.path.insert(0, sys.argv[4])
 from vibrational_finder.runtime_compat import package_version, satisfies
 if not satisfies(sys.version.split()[0], sys.argv[3]):
@@ -85,7 +89,7 @@ def _python(root: Path) -> Path:
 
 
 def _policy(app_root: Path, frontend: str, features: set[str] | None = None) -> RuntimePolicy:
-    if frontend not in _LEGACY_DIR:
+    if frontend not in _FRONTENDS:
         raise ValueError(f"Unknown runtime profile: {frontend}")
     config = project_config(app_root)
     project = config["project"]
@@ -110,8 +114,7 @@ def _requirements(app_root: Path, frontend: str, features: set[str] | None = Non
     return _policy(app_root, frontend, features).packages
 
 
-def _probe(python: Path, requirements: list[str], frontend: str, *, python_range=None, stop=None, log_path=None) -> bool:
-    import json
+def _probe(python: Path, requirements: list[str], frontend: str, *, python_range=None, stop=None, log_path=None, packages=None) -> bool:
 
     def diagnostic(detail):
         if log_path is not None:
@@ -128,11 +131,12 @@ def _probe(python: Path, requirements: list[str], frontend: str, *, python_range
     env = os.environ.copy()
     if frontend == "qt":
         env["PYQTGRAPH_QT_LIB"] = "PySide6"
+    env.setdefault("MPLCONFIGDIR", str(app_cache_dir(create=False).parent.parent / "matplotlib"))
     env.setdefault("NUMBA_CACHE_DIR", str(app_cache_dir(create=False) / "numba"))
     try:
         process = subprocess.Popen(
             native_python_command(python, "-IB", "-c", _PROBE, json.dumps(requirements), frontend, python_range,
-                                  str(Path(__file__).resolve().parents[1] / "Vibrational_Finder")),
+                                  str(Path(__file__).resolve().parents[1] / "Vibrational_Finder"), str(packages or "")),
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
     except OSError as exc:
@@ -162,74 +166,134 @@ def _probe(python: Path, requirements: list[str], frontend: str, *, python_range
         return True
 
 
-def _runtime_pool(sci_root: Path, frontend: str) -> Path:
-    if os.name == "nt":
-        return raman_profile_root(sci_root) / "runtimes" / frontend
-    return sci_root / "raman-runtimes" / frontend
-
-
-def _active_root(sci_root: Path, frontend: str) -> Path | None:
-    pool = _runtime_pool(sci_root, frontend)
-    # Existing venvs contain absolute paths. Reuse them without relocating them.
-    if os.name == "nt" and not (pool / "active").is_file():
-        pool = sci_root / "raman-runtimes" / frontend
-    try:
-        active = (pool / "active").read_text(encoding="ascii").strip()
-    except (OSError, UnicodeError):
-        active = ""
-    return pool / active if re.fullmatch(r"env-[0-9a-f]{32}", active) else None
-
-
 def _candidate_roots(app_root: Path, sci_root: Path, frontend: str):
-    candidates = list(shared_envs(sci_root))
-    active = _active_root(sci_root, frontend)
-    if active:
-        candidates.append(active)
-    candidates.append(sci_root / _LEGACY_DIR[frontend])
-    if frontend == "qt":
-        candidates.append(app_root / ".venv")
-    pool = _runtime_pool(sci_root, frontend)
-    if pool.is_dir():
-        # A previous setup may have finished verification without being activated.
-        candidates.extend(sorted((p for p in pool.iterdir() if re.fullmatch(r"env-[0-9a-f]{32}", p.name)
-                                  and not p.is_symlink() and (p / "pyvenv.cfg").is_file()),
-                                 key=lambda p: p.stat().st_mtime_ns, reverse=True))
-    return [p for p in dict.fromkeys(candidates) if _python(p).is_file() and not (p / ".installing").exists()]
+    shared = sci_root / "env"
+    return [shared] if _python(shared).is_file() and not (shared / ".installing").exists() else []
+
+
+@lru_cache(maxsize=32)
+def _platform_key(python):
+    script = "import sys,platform;print(sys.implementation.cache_tag+'-'+platform.machine())"
+    key = subprocess.check_output(native_python_command(python, "-IB", "-c", script),
+                                  text=True, timeout=10).strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+        raise ValueError("Invalid Python platform")
+    return key
+
+
+def _pool(sci, python):
+    return raman_profile_root(sci) / "packages" / _platform_key(python)
+
+
+def active_packages(sci, python):
+    if not (raman_profile_root(sci) / "packages").is_dir():
+        return None
+    pool = _pool(sci, python)
+    try:
+        name = (pool / "active").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return None
+    if re.fullmatch(r"lib-[0-9a-f]{32}", name) and (pool / name).is_dir():
+        return pool / name
+    return None
+
+
+def _legacy_packages(sci, python, frontend):
+    """Only import packages from the previously selected, matching Python ABI."""
+    old = sci / "raman-runtimes" / frontend
+    roots = []
+    for location in (old, raman_profile_root(sci) / "runtimes" / frontend):
+        try:
+            name = (location / "active").read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            continue
+        if re.fullmatch(r"env-[0-9a-f]{32}", name):
+            roots.append(location / name)
+    if frontend == "tkinter":
+        roots.append(sci / "raman-tk-env")
+    for root in roots:
+        if root.is_symlink() or (root / ".installing").exists():
+            continue
+        try:
+            config = (root / "pyvenv.cfg").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        version = re.search(r"(?m)^version = (\d+)\.(\d+)", config)
+        if not version or not _platform_key(python).startswith("cpython-" + "".join(version.groups()) + "-"):
+            continue
+        path = root / ("Lib" if os.name == "nt" else "lib/python" + ".".join(version.groups())) / "site-packages"
+        if path.is_dir() and not path.is_symlink():
+            return path
+    return None
+
+
+_COPY = """
+import importlib.metadata as md, pathlib, shutil, sys
+source, dest = map(pathlib.Path, sys.argv[1:])
+source = source.resolve()
+for dist in md.distributions(path=[str(source)]):
+    name = dist.metadata['Name']
+    if not name or name.lower() in {'pip', 'setuptools', 'wheel'}:
+        continue
+    try:
+        shared = md.version(name)
+    except md.PackageNotFoundError:
+        pass
+    else:
+        # The legacy Raman instrument reader requires pandas 2.x.
+        if not (name.lower() == 'pandas' and dist.version.startswith('2.') and not shared.startswith('2.')):
+            continue
+    for rel in dist.files or ():
+        if rel.is_absolute() or '..' in rel.parts or '__pycache__' in rel.parts or rel.suffix in ('.pth', '.pyc'):
+            continue
+        original = source / rel
+        if not original.is_file() or original.is_symlink() or not original.resolve().is_relative_to(source):
+            continue
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(original, target)
+"""
+
+
+def _migrate_packages(sci, python, frontend, rules, log_path, stop):
+    if active_packages(sci, python) or not log_path or not rules.packages:
+        return False
+    source = _legacy_packages(sci, python, frontend)
+    if not source:
+        return False
+    pool = _pool(sci, python)
+    pool.mkdir(parents=True, exist_ok=True)
+    target = pool / ("lib-" + uuid4().hex)
+    try:
+        with _setup_lock(pool):
+            if active_packages(sci, python):
+                return False
+            target.mkdir()
+            _run([str(python), "-c", _COPY, str(source), str(target)], log_path, stop=stop)
+            if _probe(python, rules.packages, frontend, python_range=rules.python,
+                      stop=stop, log_path=log_path, packages=target):
+                _activate(target)
+                return True
+    except (OSError, subprocess.CalledProcessError) as exc:
+        with log_path.open("a", encoding="utf-8") as log:
+            print(f"Could not reuse legacy libraries: {exc}", file=log)
+    finally:
+        if target.is_dir() and active_packages(sci, python) != target:
+            shutil.rmtree(target)
+    return False
 
 
 def _find_ready(app_root: Path, sci_root: Path, frontend: str, rules: RuntimePolicy,
-                *, stop=None, log_path=None, checked=None, seed=None) -> Path | None:
-    roots = _candidate_roots(app_root, sci_root, frontend)
-    paths = [*map(_python, roots), *managed_pythons(sci_root)]
-    if seed:
+                *, stop=None, log_path=None, seed=None) -> Path | None:
+    paths = [_python(root) for root in _candidate_roots(app_root, sci_root, frontend)]
+    if not paths and seed:
         paths.append(seed)
-    paths.extend(discovered_pythons())
-    # A verified release is a preference *within* a pool. A working public
-    # Sci environment takes precedence over any private build or seed.
-    public = {_python(root) for root in shared_envs(sci_root)}
-    candidates = [p for p in dict.fromkeys(paths) if p.is_file() and (checked is None or p not in checked)]
-    shared = ranked((p for p in candidates if p in public), rules, stop)
-    alternatives = ranked((p for p in candidates if p not in public), rules, stop)
-    timeout = None
-    for python, verified in chain(shared, alternatives):
-        if checked is not None:
-            checked.add(python)
-        try:
-            passed = _probe(python, rules.packages, frontend, python_range=rules.python,
-                            stop=stop, log_path=log_path)
-        except ValueError as exc:
-            # A stalled import must not block a healthy alternative or trigger pip.
-            timeout = exc
-            continue
-        if passed:
-            if log_path is not None:
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-                with log_path.open("a", encoding="utf-8") as log:
-                    tier = "verified" if verified else "compatible"
-                    print(f"Selected {frontend} ({tier}) {python} | Python {rules.python} | plugins {rules.plugins}", file=log)
+    for python in paths:
+        if _probe(python, rules.packages, frontend, python_range=rules.python, stop=stop,
+                  log_path=log_path, packages=active_packages(sci_root, python)):
             return python
-    if timeout:
-        raise timeout
+        if _migrate_packages(sci_root, python, frontend, rules, log_path, stop):
+            return python
     return None
 
 
@@ -332,7 +396,7 @@ def _activate(target: Path) -> None:
 
 
 def activate_runtime(target: Path) -> None:
-    """Commit a verified environment only after the wizard accepts completion."""
+    """Select a verified library directory after the user accepts setup."""
     with _setup_lock(target.parent):
         _activate(target)
 
@@ -342,81 +406,60 @@ def prepare_runtime(
     log_path: Path, wheelhouse: Path | None = None,
     features: set[str] | None = None, report=lambda step: None, stop=None, defer_activation=None,
 ) -> Path:
-    """Reuse a compatible environment, or prepare and activate a private one."""
+    """Use one Sci interpreter and install only Raman's missing libraries locally."""
     rules = _policy(app_root, frontend, features)
-    requirements = rules.packages
-    if frontend == "tkinter" and (features is None or not requirements):
-        # _tk_seed already verified the Tcl interpreter. No pip on the basic path.
+    if frontend == "tkinter" and (features is None or not rules.packages):
         return compatible_seed(seed, sci_root, rules)
-    pool = _runtime_pool(sci_root, frontend)
-    checked = set()
-    def ready():
-        return _find_ready(app_root, sci_root, frontend, rules, stop=stop,
-                           log_path=log_path, checked=checked, seed=seed)
-
-    def publish(target):
-        if stop is not None and stop.is_set():
-            raise InterruptedError("Setup cancelled")
-        if defer_activation is None:
-            _activate(target)
-        else:
-            defer_activation(target)
-        return _python(target)
-
-    def reuse(python):
-        # Only a previously staged private environment needs an active pointer.
-        target = python.parent.parent
-        if (target.parent == pool and re.fullmatch(r"env-[0-9a-f]{32}", target.name)
-                and target != _active_root(sci_root, frontend)):
-            return publish(target)
-        return python
-
-    existing = ready()
-    if existing is not None:
-        return reuse(existing)
-    offline = os.environ.get("IR_RAMAN_OFFLINE", "").strip().casefold() in {"1", "true", "yes", "on"}
-    missing_wheels = "Offline setup needs a local wheelhouse (RAMAN_RUNTIME_WHEELHOUSE)."
-    if not pool.exists() and wheelhouse is None and offline:
-        raise ValueError(missing_wheels)
-    pool.mkdir(parents=True, exist_ok=True)
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    ready = _find_ready(app_root, sci_root, frontend, rules, stop=stop, log_path=log_path, seed=seed)
+    if ready:
+        return ready
+    shared = _candidate_roots(app_root, sci_root, frontend)
+    python = compatible_seed(_python(shared[0]) if shared else seed, sci_root, rules)
+    pool = _pool(sci_root, python)
+    pool.mkdir(parents=True, exist_ok=True)
+    target = pool / ("lib-" + uuid4().hex)
+    offline = os.environ.get("IR_RAMAN_OFFLINE", "").strip().casefold() in {"1", "true", "yes", "on"}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PIP_", "PYTHON"))}
+    env["PIP_CONFIG_FILE"] = os.devnull
+    args = [str(python), "-m", "pip", "install", "--no-input", "--disable-pip-version-check",
+            "--no-cache-dir", "--timeout", "60", "--retries", "3", "--prefer-binary"]
+    if wheelhouse:
+        if not wheelhouse.is_dir():
+            raise ValueError(f"Local wheelhouse not found: {wheelhouse}")
+        args += ["--no-index", "--only-binary=:all:", "--find-links", str(wheelhouse.resolve())]
+    elif offline:
+        raise ValueError("Offline setup needs a local wheelhouse (RAMAN_RUNTIME_WHEELHOUSE).")
+    committed = False
     try:
         with _setup_lock(pool):
-            existing = ready()  # a concurrent launcher may have changed the active pointer
-            if existing is not None:
-                return reuse(existing)
-            if wheelhouse is None and offline:
-                raise ValueError(missing_wheels)
-            if wheelhouse is not None and not wheelhouse.is_dir():
-                raise ValueError(f"Local wheelhouse not found: {wheelhouse}")
-            seed = compatible_seed(seed, sci_root, rules)
-            token = uuid4().hex
-            target = pool / f"env-{token}"
-            python = _python(target)
-            # User pip config can set target, root or prefix outside this venv.
-            env = {key: value for key, value in os.environ.items()
-                   if not key.upper().startswith("PIP_")
-                   and key.upper() not in {"PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"}}
-            env["PIP_CONFIG_FILE"] = os.devnull
-            print(f"Preparing Raman runtime: {frontend}. Setup log: {log_path}", flush=True)
-            with log_path.open("a", encoding="utf-8") as log:
-                print(f"Creating venv at {target}", file=log)
-            report("venv")
-            _run([str(seed), "-m", "venv", str(target)], log_path, env=env, stop=stop)
-            installing = target / ".installing"
-            installing.touch()
-            command = [str(python), "-m", "pip", "install", "--no-input", "--disable-pip-version-check",
-                       "--timeout", "60", "--retries", "3", "--prefer-binary"]
-            if wheelhouse is not None:
-                command += ["--no-index", "--only-binary=:all:", "--find-links", str(wheelhouse.resolve())]
-            with log_path.open("a", encoding="utf-8") as log:
-                print("Installing Raman Phase Finder requirements...", file=log)
             report("pip")
-            _run([*command, "--", *requirements], log_path, env=env, stop=stop, report=report)
+            # Resolve against Sci first. A plain --target would download Qt and NumPy
+            # again even when the shared interpreter already provides them.
+            with TemporaryDirectory(dir=pool) as stage:
+                plan = Path(stage) / "plan.json"
+                _run([*args, "--dry-run", "--report", str(plan), "--", *rules.packages],
+                     log_path, env=env, stop=stop, report=report)
+                missing = [row["metadata"]["name"] + "==" + row["metadata"]["version"]
+                           for row in json.loads(plan.read_text(encoding="utf-8"))["install"]]
+                if not missing:
+                    raise ValueError("The Sci packages are present but failed their import check.")
+                _run([*args, "--target", str(target), "--no-deps", "--no-compile", "--", *missing],
+                     log_path, env=env, stop=stop, report=report)
             report("verify")
-            if not _probe(python, requirements, frontend, python_range=rules.python, stop=stop, log_path=log_path):
-                raise ValueError("The new environment failed its dependency check.")
-            installing.unlink()
-            return publish(target)
+            if not _probe(python, rules.packages, frontend, python_range=rules.python,
+                          stop=stop, log_path=log_path, packages=target):
+                raise ValueError("The new libraries failed their dependency check.")
+            if stop is not None and stop.is_set():
+                raise InterruptedError("Setup cancelled")
+            if defer_activation is None:
+                _activate(target)
+            else:
+                defer_activation(target)
+            committed = True
+            return python
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        raise ValueError(f"Could not prepare {frontend} runtime: {exc}. See {log_path}.") from exc
+        raise ValueError(f"Could not prepare {frontend} libraries: {exc}. See {log_path}.") from exc
+    finally:
+        if not committed and target.is_dir():
+            shutil.rmtree(target)

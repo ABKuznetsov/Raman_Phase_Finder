@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
+from functools import cached_property
 from typing import TYPE_CHECKING, cast
 
 from vibrational_finder.cancellation import JobCancelled, checkpoint
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.models import SignalKind, SignalTrace, SpectralBand
 from vibrational_finder.core.scientific_options import (
-    ARPLS_METHOD, NATIVE_SMOOTHERS, NATIVE_SMOOTHING_DEFAULTS, BandDetectionOptions,
+    ARPLS_LOG10_LAMBDA, ARPLS_METHOD, NATIVE_SMOOTHERS, NATIVE_SMOOTHING_DEFAULTS, BandDetectionOptions,
     NATIVE_BAND_DETECTOR as NATIVE_BAND_DETECTOR, native_smoothing_method as native_smoothing_method,
 )
 from vibrational_finder.plugin_api.background import (
@@ -24,10 +26,26 @@ if TYPE_CHECKING:
     from vibrational_finder.plugin_host.background_releases import BackgroundReleases
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class NumericalExecution:
     result: BackgroundResult | SmoothingResult | BandDetectionResult
     parameters: Parameters
+    spectrum: SpectrumView = field(repr=False)
+
+    @cached_property
+    def processed(self) -> SpectrumView:
+        """Validate each immutable output vector once, even across workflow runs."""
+        if isinstance(self.result, BackgroundResult):
+            return replace(self.spectrum, y=self.result.corrected)
+        if isinstance(self.result, SmoothingResult):
+            return replace(self.spectrum, y=self.result.y)
+        raise ValueError("A detector does not produce a spectrum.")
+
+    @cached_property
+    def baseline(self) -> SpectrumView:
+        if not isinstance(self.result, BackgroundResult):
+            raise ValueError("Only a background calculation produces a baseline.")
+        return replace(self.spectrum, y=self.result.estimate.baseline)
 
 
 def check_method_cancelled(cancelled: Callable[[], bool] | None) -> None:
@@ -57,6 +75,7 @@ def execute_numerical_method(
     slot: str, method: MethodRef, spectrum: SpectrumView, parameters: Parameters, *,
     releases: BackgroundReleases | None = None, kind: SignalKind = SignalKind.RAMAN,
     cancelled: Callable[[], bool] | None = None,
+    processing: ProcessingStep | None = None,
 ) -> NumericalExecution:
     """Run exactly one selected baseline, smoother or detector, never its siblings."""
     check_method_cancelled(cancelled)
@@ -79,7 +98,10 @@ def execute_numerical_method(
             operation = releases.runner.run
         else:
             operation = releases.runner.smooth if smoothing else releases.runner.detect
-        result = operation(verified.source, spectrum, values, **options)
+        processing = None
+
+        def compute():
+            return operation(verified.source, spectrum, values, **options)
     elif baseline:
         from vibrational_finder.services.preprocessing_service import correct_background_arpls
 
@@ -88,8 +110,10 @@ def execute_numerical_method(
         log10_lambda = cast(int | None, parameters.get("log10_lambda"))
         if set(parameters) - {"log10_lambda"} or ("log10_lambda" in parameters and log10_lambda is None):
             raise ValueError("Built-in arPLS accepts only log10_lambda, or no parameters for Auto.")
-        result = correct_background_arpls(spectrum, log10_lambda=log10_lambda)
-        values = {} if log10_lambda is None else {"log10_lambda": int(log10_lambda)}
+        values = normalize_parameters((ARPLS_LOG10_LAMBDA,), parameters) if parameters else {}
+
+        def compute():
+            return correct_background_arpls(spectrum, log10_lambda=log10_lambda)
     elif smoothing:
         name = next((name for name in NATIVE_SMOOTHERS if native_smoothing_method(name) == method), None)
         if name is None:
@@ -99,7 +123,8 @@ def execute_numerical_method(
         values = {**NATIVE_SMOOTHING_DEFAULTS, **parameters, "method": name}
         from vibrational_finder.services.spectrum_processing import smooth_spectrum_view
 
-        result = smooth_spectrum_view(spectrum, values)
+        def compute():
+            return smooth_spectrum_view(spectrum, values)
     else:
         if method != NATIVE_BAND_DETECTOR:
             raise ValueError("The exact built-in band detector is not available.")
@@ -108,8 +133,21 @@ def execute_numerical_method(
         except TypeError as exc:
             raise ValueError("Invalid built-in band detector parameters.") from exc
         values = asdict(options)
-        result = _native_band_result(spectrum, kind, options)
+        if options.backend != "scipy" or options.fit_peaks:
+            processing = None
+
+        def compute():
+            return _native_band_result(spectrum, kind, options)
+
+    def calculate():
+        result = compute()
+        check_method_cancelled(cancelled)
+        if baseline and (not isinstance(result, BackgroundResult) or result.input != spectrum):
+            raise ValueError("The background result must match the requested spectrum, including its units.")
+        return NumericalExecution(result, freeze_parameters(values), spectrum)
+
+    if processing is None:
+        return calculate()
+    execution = processing.evaluate(slot, method, spectrum, kind, values, calculate, cancelled)
     check_method_cancelled(cancelled)
-    if baseline and (not isinstance(result, BackgroundResult) or result.input != spectrum):
-        raise ValueError("The background result must match the requested spectrum, including its units.")
-    return NumericalExecution(result, freeze_parameters(values))
+    return execution

@@ -3,21 +3,21 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import replace
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import numpy as np
 
+from vibrational_finder.apps import frontend_processing
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.processing_controller import SpectrumProcessingController
 from vibrational_finder.band_controller import BandController
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.phase_subtraction_work import (
-    PhaseFitController, PhaseFitKey, PhaseFitOutcome, PhaseFitRequest, PhaseFitResult, phase_fit_key,
+    PhaseFitController, PhaseFitKey, PhaseFitOutcome, PhaseFitRequest, PhaseFitResult,
 )
-from vibrational_finder.plot_view_commands import apply_plot_view_command
-from vibrational_finder.plugins.peak_shapes import GAUSSIAN_ID, GAUSSIAN_VERSION
-from vibrational_finder.plugin_api.background import BASELINE_SLOT, BackgroundResult, MethodRef, Scalar
-from vibrational_finder.plugin_api.common import freeze_parameters
-from vibrational_finder.plugin_api.processing import BAND_DETECTION_SLOT, SMOOTHING_SLOT
+from vibrational_finder.interface_model import phase_editor
+from vibrational_finder.plugin_api.background import BackgroundResult, MethodRef, Scalar
+from vibrational_finder.plugin_api.common import ArtifactRef, freeze_parameters
 from vibrational_finder.plugin_host.background_history import (
     MaterializedBackground, background_input_digest, spectrum_view_for_background,
 )
@@ -25,7 +25,8 @@ from vibrational_finder.processing_state import ProcessingOperation
 from vibrational_finder.services.phase_deconvolution import (
     PHASE_SUBTRACTION_METADATA, PhaseSubtractionFit, unpack_subtraction,
 )
-from vibrational_finder.services.preprocessing_service import ARPLS_METHOD, auto_smoothing_window
+from vibrational_finder.services.preprocessing_service import ARPLS_METHOD
+from vibrational_finder.interface_model.processing import CALIBRATION_SECTION, bind_spectrum
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
 from vibrational_finder.ui.native_background_work import NativeBackgroundOutcome, NativeBackgroundRequest, NativeBackgroundWork
 from vibrational_finder.ui.numerical_processing_actions import NumericalProcessingActionsMixin
@@ -36,16 +37,13 @@ from vibrational_finder.ui.preprocessing_panels import (
     SmoothPanel,
     preprocessing_panel_style,
 )
-from vibrational_finder.ui.spectrum_transform_panels import (
-    AxisCalibrationPanel,
-    CropPanel,
-    NormalizationPanel,
-)
+from vibrational_finder.ui.spectrum_transform_panels import TransformPanel
 from vibrational_finder.ui.vibrational_plot import show_observed_spectrum
 from vibrational_finder.ui.band_workspace import BandWorkspace
 
 if TYPE_CHECKING:
-    from vibrational_finder.plugin_host.background_releases import BackgroundMethodSpec, BackgroundReleases
+    from vibrational_finder.plugin_api.frontend import ProcessingMethod
+    from vibrational_finder.plugin_host.background_releases import BackgroundReleases
 
 class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
     """Connect inline spectroscopy editors to the transactional processing core."""
@@ -57,6 +55,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._active_processing_panel = None
         self._processing_previous_range: list[list[float]] | None = None
         self._processing_preview_operation: ProcessingOperation | None = None
+        self._calibration_proposal = None
         self._native_background_request: NativeBackgroundRequest | None = None
         self._native_background_result: BackgroundResult | None = None
         self._background_releases: BackgroundReleases | None = None
@@ -92,8 +91,9 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if spectrum is None:
             self._refresh_processing_controls()
             return
-        panel = SmoothPanel(auto_smoothing_window(np.asarray(spectrum.x), np.asarray(spectrum.y)), detached_preview=True)
-        panel.set_methods(self._available_numerical_methods(SMOOTHING_SLOT))
+        section = bind_spectrum(self.action_bar.section_specs["smooth"], spectrum.x, spectrum.y)
+        panel = SmoothPanel(detached_preview=True, section=section)
+        panel.set_methods(self._available_numerical_methods(panel))
         if not self._select_plugin_processing_method(panel, method):
             return
         self._mount_processing_panel("smooth", panel)
@@ -104,8 +104,8 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if self.active_spectrum() is None:
             self._refresh_processing_controls()
             return
-        panel = BackgroundRemovalPanel(native_preview=True)
-        panel.set_background_methods(self._available_numerical_methods(BASELINE_SLOT))
+        panel = BackgroundRemovalPanel(native_preview=True, section=self.action_bar.section_specs["background"])
+        panel.set_background_methods(self._available_numerical_methods(panel))
         if not self._select_plugin_processing_method(panel, method):
             return
         self._mount_processing_panel("background", panel)
@@ -132,12 +132,9 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             self._background_releases = BackgroundReleases()
         return self._background_releases
 
-    def _available_numerical_methods(self, slot: str) -> tuple[BackgroundMethodSpec, ...]:
-        try:
-            return tuple(spec for spec in self._ensure_background_releases().available()
-                         if getattr(spec, "slot", BASELINE_SLOT) == slot)
-        except (OSError, ValueError, RecursionError):
-            return ()
+    def _available_numerical_methods(self, panel) -> tuple[ProcessingMethod, ...]:
+        from vibrational_finder.interface_model.method_editor import available_methods, panel_methods
+        return panel_methods(panel.controls.section, available_methods(self._ensure_background_releases()))
 
     def refresh_background_methods(self) -> None:
         """Refresh exact releases without selecting or rerunning a new method."""
@@ -145,7 +142,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if not isinstance(panel, BackgroundRemovalPanel):
             return
         previous = panel.external_method()
-        panel.set_background_methods(self._available_numerical_methods(BASELINE_SLOT))
+        panel.set_background_methods(self._available_numerical_methods(panel))
         if previous is not None and panel.external_method() != previous:
             self._clear_native_background()
             panel.set_native_preview(
@@ -158,13 +155,13 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         panel = self._active_processing_panel
         if isinstance(panel, SmoothPanel):
             previous = panel.external_method()
-            panel.set_methods(self._available_numerical_methods(SMOOTHING_SLOT))
+            panel.set_methods(self._available_numerical_methods(panel))
             if previous is not None and panel.external_method() != previous:
                 self._clear_numerical_preview()
                 panel.set_preview_status("The selected method changed. Choose a method to preview again.", can_apply=False)
                 self._restore_native_background_plot(self.active_spectrum())
         elif isinstance(panel, BandWorkspace):
-            panel.set_methods(self._available_numerical_methods(BAND_DETECTION_SLOT))
+            panel.set_methods(self._available_numerical_methods(panel))
 
     def _open_phase_deconvolution_panel(self) -> None:
         spectrum = self.active_spectrum()
@@ -176,10 +173,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         panel = PhaseDeconvolutionPanel(
             {}, settings.get("subtraction_phase_layers", {}),
             display_spec=self.presentation.spec.phase_display,
-            background_visible=settings.get("subtraction_background_visible"),
-            experiment_visible=settings.get("subtraction_experiment_visible"),
-            residual_visible=settings.get("subtraction_residual_visible"),
-            peak_shape=self._preferred_phase_peak_shape(spectrum.id),
+            settings=settings, peak_shape=phase_editor.preferred_shape(self.project, spectrum.id),
         )
         self.action_bar.set_section_editor("phase_deconvolution", panel)
         self._active_processing_key = "phase_deconvolution"
@@ -187,33 +181,11 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._bind_editor_actions(panel, phase_output=True)
         self._fit_phase_deconvolution()
 
-    def _preferred_phase_peak_shape(self, spectrum_id: str) -> tuple[str, str]:
-        shapes = self.project.ui.plot_view_settings.get("phase_peak_shapes")
-        choice = shapes.get(spectrum_id) if isinstance(shapes, dict) else None
-        if isinstance(choice, (list, tuple)) and len(choice) == 2 and all(isinstance(item, str) and item for item in choice):
-            return choice[0], choice[1]
-        profile = self.project.profile_states.get(spectrum_id)
-        saved = profile.phase_fit.fit if profile is not None and profile.phase_fit is not None else None
-        if saved is not None:
-            return saved.peak_shape_id, saved.peak_shape_version
-        return GAUSSIAN_ID, GAUSSIAN_VERSION
-
     def _set_phase_peak_shape(self, identifier: str, version: str) -> None:
-        spectrum = self.active_spectrum()
-        if spectrum is None:
+        panel = self._active_processing_panel
+        if not isinstance(panel, PhaseDeconvolutionPanel) or panel.peak_shape() != (identifier, version):
             return
-        settings = self.project.ui.plot_view_settings
-        shapes = settings.get("phase_peak_shapes")
-        if not isinstance(shapes, dict):
-            shapes = settings["phase_peak_shapes"] = {}
-        shapes[spectrum.id] = [identifier, version]
-        self.document.mark_changed()
         self._fit_phase_deconvolution()
-
-    def _store_phase_display_settings(self, field: str, visible: bool) -> None:
-        if isinstance(self._active_processing_panel, PhaseDeconvolutionPanel):
-            if apply_plot_view_command(self.document, {field: visible}):
-                self._redraw_active_spectrum(preserve_x_range=True)
 
     def _fit_phase_deconvolution(self) -> None:
         panel = self._active_processing_panel
@@ -236,9 +208,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if cached is not None:
             if key in self._phase_fit_cache:
                 self._phase_fit_cache.move_to_end(key)
-            if profile.phase_fit is not cached:
-                profile.phase_fit = cached
-                self.document.mark_changed()
+            phase_editor.commit_fit(self.document, spectrum.id, cached)
             self._phase_fit_key = key
             self._show_phase_fit_result(panel, cached)
             return
@@ -251,14 +221,10 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
 
     def _current_phase_fit_key(self) -> PhaseFitKey | None:
         spectrum = self.active_spectrum()
-        profile = self.project.profile_states.get(spectrum.id) if spectrum is not None else None
-        if spectrum is None or profile is None or not profile.selected_results:
-            return None
-        shape, version = self._preferred_phase_peak_shape(spectrum.id)
-        return phase_fit_key(
-            spectrum, profile.processing.revision, profile.selected_results,
-            peak_shape_id=shape, peak_shape_version=version,
-        )
+        panel = self._active_processing_panel
+        if spectrum is not None and isinstance(panel, PhaseDeconvolutionPanel):
+            return phase_editor.fit_key(self.project, spectrum.id, panel.peak_shape())
+        return None
 
     def _apply_phase_fit(self, outcome: PhaseFitOutcome) -> bool:
         panel = self._active_processing_panel
@@ -270,9 +236,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             self._fit_phase_deconvolution()
             return False
         self._phase_fit_key = request.key
-        profile = self.project.profile_states[request.key.spectrum_id]
-        profile.phase_fit = outcome.result
-        self.document.mark_changed()
+        phase_editor.commit_fit(self.document, request.key.spectrum_id, outcome.result)
         self._phase_fit_cache[request.key] = outcome.result
         self._phase_fit_cache.move_to_end(request.key)
         while len(self._phase_fit_cache) > 4:
@@ -284,6 +248,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         panel = self._active_processing_panel
         if request is self._phase_fit_request and isinstance(panel, PhaseDeconvolutionPanel):
             self._phase_fit_request = None
+            panel.refresh_peak_shapes(phase_editor.preferred_shape(self.project, request.key.spectrum_id))
             panel.update_fit(message)
 
     def _refresh_phase_subtraction_rows(self, references=None) -> None:
@@ -294,14 +259,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if references is None:
             references = {key: bands for key, (_name, _color, bands) in panel.phases.items()}
         profile = self.project.profile_states.get(spectrum.id)
-        selected = profile.selected_results if profile is not None else ()
-        phases = {
-            candidate.key: (
-                candidate.name or candidate.entry_id,
-                self.project.candidate_colors.get(candidate.key, "#1a73e8"), references[candidate.key],
-            )
-            for result in selected if (candidate := result.candidate).key in references
-        }
+        phases = phase_editor.phase_records(profile, self.project.candidate_colors, references)
         panel.set_phases(phases, self.project.ui.plot_view_settings.get("subtraction_phase_layers", {}))
 
     def _show_phase_fit_result(self, panel: PhaseDeconvolutionPanel, result: PhaseFitResult) -> None:
@@ -310,15 +268,10 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if fit is None:
             panel.update_fit("Accept a phase with reference bands first.")
         elif fit.bands:
-            removed = sum(band.removed for band in fit.bands)
-            shared = sum(band.ambiguous for band in fit.bands)
-            panel.update_fit(
-                f"Resolved bands: {removed} subtracted · {len(fit.bands) - removed} retained ({shared} shared or ambiguous).",
-                can_save=removed > 0,
-                can_export=True,
-            )
+            counts = phase_editor.fit_counts(fit)
+            panel.update_fit(phase_editor.fit_status(*counts), can_save=counts[0] > 0, can_export=True)
         else:
-            panel.update_fit("No resolved bands were found in the measured spectrum.", can_export=True)
+            panel.update_fit(phase_editor.fit_status(0, 0, 0), can_export=True)
         self._redraw_active_spectrum(preserve_x_range=True)
 
     def _subtraction_phase_info(self):
@@ -356,7 +309,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             self._redraw_active_spectrum(preserve_x_range=True)
             return
         try:
-            saved = self.processing_controller.save_phase_subtraction(spectrum.id, fit, self._subtraction_phase_info())
+            saved = phase_editor.save_output(self.document, spectrum.id, fit, panel.phases)
         except ValueError as exc:
             panel.update_fit(str(exc), can_export=True)
             return
@@ -372,44 +325,24 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self.phase_subtraction_job_controller.cancel()
 
     def fit_active_plot(self) -> None:
-        if self._active_processing_key in {None, "bands", "phase_deconvolution"}:
-            self._redraw_active_spectrum()
-        else:
-            self.spectrum_plot.enableAutoRange()
+        self.spectrum_plot.refresh_navigation()
 
-    def _open_despike_panel(self) -> None:
-        if self.active_spectrum() is None:
-            self._refresh_processing_controls()
-            return
-        self._mount_processing_panel("despike", DespikePanel())
-
-    def _open_crop_panel(self) -> None:
+    def _open_transform_panel(self, key: str) -> None:
         spectrum = self.active_spectrum()
         if spectrum is None:
             self._refresh_processing_controls()
             return
-        self._mount_processing_panel("crop", CropPanel(list(spectrum.x), spectrum.x_unit))
-
-    def _open_normalization_panel(self) -> None:
-        if self.active_spectrum() is None:
-            self._refresh_processing_controls()
-            return
-        self._mount_processing_panel("normalize", NormalizationPanel())
-
-    def _open_axis_calibration_panel(self) -> None:
-        spectrum = self.active_spectrum()
-        if spectrum is None:
-            self._refresh_processing_controls()
-            return
-        self._mount_processing_panel("calibration", AxisCalibrationPanel(spectrum.x_unit))
+        section = bind_spectrum(self.action_bar.section_specs[key], spectrum.x, spectrum.y)
+        panel = DespikePanel(section=section) if key == "despike" else TransformPanel(section, spectrum.x_unit)
+        self._mount_processing_panel(key, panel)
 
     def _open_band_workspace(self, method: MethodRef | None = None) -> None:
         spectrum = self.active_spectrum()
         if spectrum is None:
             self._refresh_processing_controls()
             return
-        workspace = BandWorkspace(self.band_controller)
-        workspace.set_methods(self._available_numerical_methods(BAND_DETECTION_SLOT))
+        workspace = BandWorkspace(self.band_controller, section=self.action_bar.section_specs["bands"])
+        workspace.set_methods(self._available_numerical_methods(workspace))
         if not self._select_plugin_processing_method(workspace, method):
             return
         self.cancel_processing_preview()
@@ -426,8 +359,14 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if self._active_processing_key == "bands" and isinstance(self._active_processing_panel, BandWorkspace):
             spectrum = self.active_spectrum()
             self._active_processing_panel.set_spectrum(spectrum.id if spectrum is not None else None)
+            index = self.band_controller.selected_row()
+            if index is not None:
+                self._active_processing_panel.select_band_row(index)
 
     def _bands_changed(self) -> None:
+        index = self.band_controller.selected_row()
+        if index is not None and isinstance(self._active_processing_panel, BandWorkspace):
+            self._active_processing_panel.select_band_row(index)
         if hasattr(self, "_redraw_active_spectrum"):
             self._redraw_active_spectrum(preserve_view=True)
 
@@ -439,54 +378,14 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._active_processing_key = key
         self._active_processing_panel = panel
         self._bind_editor_actions(panel)
-        self.preview_active_processing()
+        if key != CALIBRATION_SECTION:
+            self.preview_active_processing()
 
     def _operation_from_panel(self) -> ProcessingOperation | None:
         panel = self._active_processing_panel
-        key = self._active_processing_key
-        if panel is None or key is None:
+        if panel is None or not hasattr(panel, "controls"):
             return None
-        if key == "smooth":
-            return ProcessingOperation(
-                "smooth",
-                {
-                    "method": panel.method(),
-                    "window": panel.window_size(),
-                    "polyorder": panel.polyorder(),
-                    "gaussian_sigma": panel.gaussian_sigma(),
-                    "passes": panel.passes(),
-                },
-            )
-        if key == "background":
-            parameters = {
-                "method": panel.method(),
-                "degree": panel.degree(),
-                "lam": panel.lambda_value(),
-                "asymmetry": panel.asymmetry(),
-                "half_window": panel.half_window(),
-                "percentile": panel.floor_percentile(),
-            }
-            return ProcessingOperation("background", parameters)
-        if key == "despike":
-            return ProcessingOperation(
-                "despike",
-                {
-                    "threshold": panel.threshold(),
-                    "max_width": panel.max_width(),
-                    "median_window": panel.median_window(),
-                    "passes": panel.passes(),
-                },
-            )
-        if key == "crop":
-            return ProcessingOperation(
-                "crop",
-                {"minimum": panel.minimum(), "maximum": panel.maximum()},
-            )
-        if key == "normalize":
-            return ProcessingOperation("normalize", {"mode": panel.mode()})
-        if key == "calibration":
-            return ProcessingOperation("axis_offset", {"offset": panel.offset()})
-        return None
+        return panel.controls.operation()
 
     def _background_choice(self, panel: BackgroundRemovalPanel) -> tuple[MethodRef, dict[str, Scalar]]:
         spec = panel.external_method()
@@ -632,6 +531,9 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if spectrum is None:
             return
         panel = self._active_processing_panel
+        if self._active_processing_key == CALIBRATION_SECTION:
+            self._preview_axis_calibration(panel)
+            return
         if isinstance(panel, BandWorkspace) or (isinstance(panel, SmoothPanel) and panel.materialized_preview()):
             self._start_numerical_preview(spectrum, panel)
             return
@@ -672,6 +574,9 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if spectrum is None:
             return
         panel = self._active_processing_panel
+        if self._active_processing_key == CALIBRATION_SECTION:
+            self._apply_axis_calibration(panel)
+            return
         if isinstance(panel, BandWorkspace) or (isinstance(panel, SmoothPanel) and panel.materialized_preview()):
             self._commit_numerical_preview(spectrum)
             return
@@ -694,6 +599,58 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._clear_processing_editor()
         self.set_active_spectrum(spectrum_id)
         self._restore_processing_view(preview_range)
+
+    def _preview_axis_calibration(self, panel: TransformPanel) -> None:
+        try:
+            values = panel.controls.parameters()
+            proposal = frontend_processing.prepare(
+                self.document, panel.controls.section, values, ArtifactRef("processing-preview", uuid4().hex),
+            )
+        except ValueError as exc:
+            self._calibration_proposal = None
+            panel.set_preview(None)
+            panel.set_error(str(exc))
+            self._redraw_active_spectrum()
+            self._restore_processing_view(self._processing_previous_range)
+            return
+        self._calibration_proposal = proposal
+        panel.set_preview(proposal.view)
+        self._redraw_active_spectrum()
+
+    def _redraw_axis_calibration_preview(self, *, preserve_view, preserve_x_range) -> bool:
+        proposal = self._calibration_proposal
+        if proposal is None:
+            return False
+        if proposal.state != frontend_processing.stamp(self.document):
+            self._calibration_proposal = None
+            panel = self._active_processing_panel
+            panel.set_preview(None)
+            panel.set_error(tr("The spectrum or project changed. Preview again."))
+            return False
+        show_observed_spectrum(self.spectrum_plot, proposal.spectrum, preview=True,
+                               preserve_view=preserve_view, preserve_x_range=preserve_x_range)
+        self._apply_plot_appearance(spectrum=proposal.spectrum)
+        return True
+
+    def _apply_axis_calibration(self, panel: TransformPanel) -> None:
+        proposal = self._calibration_proposal
+        try:
+            if proposal is None or proposal.view.parameters != panel.controls.parameters():
+                panel.set_error(tr("Preview again before applying."))
+                return
+            spectrum = proposal.commit()
+        except ValueError as exc:
+            self._calibration_proposal = None
+            panel.set_preview(None)
+            panel.set_error(str(exc))
+            self._redraw_active_spectrum()
+            self._restore_processing_view(self._processing_previous_range)
+            return
+        preview_range = self.spectrum_plot.viewRange()
+        self._clear_processing_editor()
+        self.set_active_spectrum(spectrum.id)
+        if not self._in_multi_spectra_mode():
+            self._restore_processing_view(preview_range)
 
     def _processing_section_collapsed(self, key: str) -> None:
         if key == self._active_processing_key:
@@ -727,6 +684,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._active_processing_panel = None
         self._processing_previous_range = None
         self._processing_preview_operation = None
+        self._calibration_proposal = None
         if key is not None:
             self.action_bar.clear_section_editor(key, collapse=key == "phase_deconvolution")
 
@@ -783,19 +741,8 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._syncing_transform_indicators = True
         try:
             self.plot_control_bar.axis_calibration_checkbox.setChecked(
-                "axis_offset" in kinds or self._active_processing_key == "calibration"
+                "axis_offset" in kinds or self._active_processing_key == CALIBRATION_SECTION
             )
         finally:
             self._syncing_transform_indicators = False
 
-    def _undo_last_transform_kind(self, kind: str) -> None:
-        spectrum = self.active_spectrum()
-        if spectrum is None:
-            return
-        kinds = self._processing_kinds()
-        if kinds and kinds[-1] == kind:
-            self.cancel_processing_preview()
-            self.processing_controller.undo(spectrum.id)
-            self.set_active_spectrum(spectrum.id)
-        else:
-            self._sync_transform_indicators()

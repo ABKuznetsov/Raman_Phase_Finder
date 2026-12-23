@@ -1,17 +1,34 @@
 """Toolkit-independent projections and Core operations for phase analysis."""
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
 from importlib.machinery import PathFinder
+from typing import TYPE_CHECKING
 
+from vibrational_finder.apps.accepted_phases import (
+    ACCEPTED_REFERENCE, accepted_reference, accepted_table, hidden_accepted_phases,
+)
+from vibrational_finder.core.gain_types import align_gain_result, priority_score, raman_priority_weights
+from vibrational_finder.band_plot import band_label_view
 from vibrational_finder.core.spectral_metadata import excitation_wavelength_nm
+from vibrational_finder.interface_model import phase_editor
+from vibrational_finder.interface_model.phase_search import ranking_release, read_options, store_options
 from vibrational_finder.interface_model.phases import ACCEPTED, CANDIDATES
+from vibrational_finder.plot_legends import subtraction_legend_entries
+from vibrational_finder.plot_model import ordered_legend_samples, record_legend_samples
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.frontend import (
-    ACCEPT_PHASE, DECONVOLVE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH,
-    FrontendLayer, FrontendTable, FrontendTableRow,
+    ACCEPT_PHASE, DECONVOLVE, PEAK_SHAPE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH, SET_PHASE_SEARCH_OPTIONS,
+    FrontendCommand, FrontendLayer, FrontendTable, FrontendTableRow,
 )
 from vibrational_finder.plugin_api.ui import ColorRGB, PlotCurve, PlotLabel, PlotLayerData, PlotMarker
+from vibrational_finder.plugin_api.plot_legends import LegendSample
+
+if TYPE_CHECKING:
+    from vibrational_finder.models import ObservedSpectrum, VibrationalMatchResult
+    from vibrational_finder.project_document import ProjectDocument
+    from vibrational_finder.services.local_reference_catalog import LocalReferenceCatalog
 
 
 def science_installed():
@@ -21,13 +38,24 @@ def science_installed():
 def candidates(profile):
     if profile.saved_gain is not None and profile.saved_gain.ranked:
         return profile.residual_results
+    if profile.saved_gain is not None and profile.selected_results:
+        accepted = {result.candidate.key for result in profile.selected_results}
+        weights = raman_priority_weights(profile.saved_gain.bands, profile.saved_gain.window, profile.saved_gain.priority)
+
+        def score(result):
+            if result.candidate.key in accepted:
+                return -1.
+            _, value = _gain(result, profile.saved_gain, weights)
+            return 0. if value is None else value
+
+        return sorted(profile.results, key=score, reverse=True)
     return profile.results
 
 
 def available(profile):
     if not science_installed():
         return ()
-    actions = [RUN_MATCH]
+    actions = [RUN_MATCH, SET_PHASE_SEARCH_OPTIONS]
     if profile is not None:
         accepted = {r.candidate.key for r in profile.selected_results}
         if any(r.candidate.key not in accepted for r in candidates(profile)):
@@ -37,38 +65,78 @@ def available(profile):
     return actions
 
 
-def _gain(result, saved):
-    if not saved or not saved.available or not saved.bands or not result.reference_bands:
+def selection_target(profile, action, key):
+    table = CANDIDATES if action == ACCEPT_PHASE else ACCEPTED
+    if profile is None or (action == ACCEPT_PHASE and any(
+        item.candidate.key == key for item in profile.selected_results
+    )):
         return None
+    results = candidates(profile) if action == ACCEPT_PHASE else profile.selected_results
+    index = next((i for i, item in enumerate(results) if item.candidate.key == key), None)
+    if index is None:
+        return None
+    return accepted_reference(key) if action == REMOVE_PHASE else ArtifactRef(table.id, str(index))
+
+
+def _selection_index(profile, action, targets):
+    if profile is not None and len(targets) == 1:
+        target = targets[0]
+        table = CANDIDATES if action == ACCEPT_PHASE else ACCEPTED
+        items = candidates(profile) if action == ACCEPT_PHASE else profile.selected_results
+        if isinstance(target, ArtifactRef) and action == REMOVE_PHASE and target.kind == ACCEPTED_REFERENCE:
+            index = next((i for i, item in enumerate(items) if item.candidate.key == target.id), None)
+            if index is not None:
+                return index
+        if (isinstance(target, ArtifactRef) and target.kind == table.id and isinstance(target.id, str)
+                and len(target.id) <= 10 and target.id.isascii() and target.id.isdecimal()):
+            index = int(target.id)
+            if target.id == str(index) and index < len(items):
+                key = items[index].candidate.key
+                if action == REMOVE_PHASE or all(item.candidate.key != key for item in profile.selected_results):
+                    return index
+    raise ValueError("Choose a phase from the current table.")
+
+
+def _gain(result, saved, weights):
+    if not saved or not saved.available or not saved.bands or not result.reference_bands:
+        return None, None
     if saved.ranked:
         positions = {b.position for b in saved.bands}
         hits = sum(x in positions and 0 <= j < len(result.reference_bands)
                    for j, x in result.matched_peak_pairs or ())
+        score = result.score.combined
     else:
         match = saved.matches.get(result.candidate.key)
         hits = len(match.pairs) if match else 0
-    return f"{hits} / {len(saved.bands)}"
+        if match is None:
+            score = 0.
+        else:
+            score = priority_score(match.quality, match, weights)
+    return f"{hits} / {len(saved.bands)} · {score:.1f}", score
 
 
 def tables(profile, colors):
     accepted = {r.candidate.key for r in profile.selected_results}
-    for spec, items in ((CANDIDATES, candidates(profile)), (ACCEPTED, profile.selected_results)):
-        rows = []
-        for i, result in enumerate(items):
-            card = result.candidate
-            name = card.name or card.entry_id
-            target = ArtifactRef(spec.id, str(i))
-            if spec == ACCEPTED:
-                cells = (colors.get(card.key, "#515661"), name, result.score.combined)
-            else:
-                gain = _gain(result, profile.saved_gain)
-                cells = (card.source, card.formula, name, excitation_wavelength_nm(card),
-                         None if accepted else result.score.combined, gain)
-                if card.key in accepted:
-                    target = None
-            rows.append(FrontendTableRow(cells, target, tuple(b.position for b in result.reference_bands)))
-        if rows or (spec == CANDIDATES and profile.saved_gain and profile.saved_gain.ranked):
-            yield FrontendTable(spec.id, spec.label, tuple(c.label for c in spec.columns), tuple(rows))
+    pending = candidates(profile)
+    model_rank = not accepted and any(result.match_rank is not None for result in pending)
+    saved = profile.saved_gain
+    weights = raman_priority_weights(saved.bands, saved.window, saved.priority) if saved and not saved.ranked else ()
+    rows = []
+    for i, result in enumerate(pending):
+        card = result.candidate
+        name = card.name or card.entry_id
+        already_accepted = card.key in accepted
+        target = None if already_accepted else ArtifactRef(CANDIDATES.id, str(i))
+        gain, gain_score = (None, None) if already_accepted else _gain(result, saved, weights)
+        score = (result.match_rank.score if result.match_rank else None) if model_rank else result.score.combined
+        cells = (card.source, card.formula, name, excitation_wavelength_nm(card),
+                 None if accepted else score, gain)
+        rows.append(FrontendTableRow(cells, target, tuple(b.position for b in result.reference_bands), gain_score))
+    if rows or saved and saved.ranked:
+        columns = tuple("Model rank" if model_rank and c.label == "Match" else c.label for c in CANDIDATES.columns)
+        yield FrontendTable(CANDIDATES.id, CANDIDATES.label, columns, tuple(rows))
+    if accepted:
+        yield accepted_table(profile.selected_results, profile.visible_selected_candidate_keys, colors)
 
 
 def _rgb(value):
@@ -78,50 +146,139 @@ def _rgb(value):
         return ColorRGB(81, 86, 97)
 
 
-def layers(profile, colors):
-    """Render saved arrays, even when the algorithm and NumPy are unavailable."""
-    if not profile.selected_results or profile.spectrum is None:
-        return ()
-    spectrum = profile.spectrum
+def plot_projection(spectrum, profile, colors, editor, settings, *, stored=None, observed_bands=(),
+                    offset=0., normalization=(0., 1.)):
     units = spectrum.x_unit, spectrum.y_unit
-    fit = profile.phase_fit.fit if profile.phase_fit else None
-    markers, profiles = [], []
-    labels = {"modes": [], "assignments": []}
-    if fit is not None:
-        indices = {x: i for i, x in enumerate(fit.x)}
-    for result in profile.selected_results:
-        key = result.candidate.key
-        color = _rgb(colors.get(key, "#515661"))
-        if key in profile.visible_selected_candidate_keys:
-            markers.extend(PlotMarker(b.position, color=color) for b in result.reference_bands)
-        if fit is not None:
-            values = list(fit.background)
-            for band in fit.bands:
-                if band.phase_key == key:
-                    peak = band.baseline + max(band.curve_y, default=0.)
-                    if band.mode:
-                        labels["modes"].append(PlotLabel(band.position, peak, band.mode, color))
-                    if band.assignment:
-                        labels["assignments"].append(PlotLabel(band.position, band.baseline, band.assignment, color))
-                    for x, y in zip(band.curve_x, band.curve_y):
-                        if x in indices:
-                            values[indices[x]] += y
-            profiles.append(PlotCurve(tuple(zip(fit.x, values)), result.candidate.name, color))
-    output = [FrontendLayer("raman.phase.lines", PlotLayerData(*units, markers=tuple(markers)))]
-    if fit is not None:
-        output.append(FrontendLayer("raman.phase.profiles", PlotLayerData(*units, curves=tuple(profiles))))
-        for name, entries in labels.items():
-            if entries:
-                output.append(FrontendLayer("raman.phase." + name, PlotLayerData(*units, labels=tuple(entries))))
-        for key, values, color in (("background", fit.background, "#778392"), ("residual", fit.corrected, "#008573")):
-            curve = PlotCurve(tuple(zip(fit.x, values)), key, _rgb(color))
-            output.append(FrontendLayer("raman.phase." + key, PlotLayerData(*units, (curve,))))
-    return tuple(output)
+    if not editor.fitted and not stored:
+        if not profile or not profile.selected_results:
+            return (), ()
+        from vibrational_finder.apps.frontend_references_plot import reference_projection
+
+        return reference_projection(spectrum, profile.selected_results, profile.visible_selected_candidate_keys,
+                                    colors, settings, observed_bands=observed_bands,
+                                    residual_bands=profile.cumulative_unassigned_bands, offset=offset)
+
+    traces = {t.field: t.checked for t in editor.traces}
+    hidden = hidden_accepted_phases(profile) if not stored else frozenset()
+    output = []
+    experiment = None
+    if stored:
+        _, bands, background, _ = stored
+    else:
+        fit = profile.phase_fit.fit
+        bands, background = fit.bands, (fit.x, fit.background)
+        spectrum = replace(spectrum, x=fit.x, y=fit.corrected)
+        if traces["experiment"]:
+            experiment = fit.x, fit.measured
+        if traces["residual"]:
+            curve = PlotCurve(tuple(zip(fit.x, fit.corrected)), "residual", _rgb("#008573"))
+            output.append(FrontendLayer("raman.phase.residual", PlotLayerData(*units, (curve,))))
+    phases = {row.key: (row.name, row.color) for row in editor.rows}
+    if PathFinder.find_spec("numpy") is None:
+        layers, samples = _offline_layers(bands, background, editor, units, hidden, offset, normalization)
+    else:
+        layers, samples = _subtraction_layers(
+            spectrum, phases, bands, settings, background, experiment, hidden, traces.get("residual", True),
+            offset, normalization,
+        )
+    entries = subtraction_legend_entries(
+        phases, samples, background=background is not None and traces.get("background", True)
+        and settings.get("layer_background_visible", True), experiment=experiment is not None,
+        residual=stored is not None or traces.get("residual", True),
+        residual_color="#000000" if settings.get("all_observed_black", False) else "#d81b60",
+    )
+    return (*output, *layers), entries
 
 
-def _score(profile):
-    from vibrational_finder.core.gain_types import RamanPeakPriority
-    from vibrational_finder.gain_work import GainEvidenceCache, GainTableController, GainTableRequest, snapshot_gain
+def _subtraction_layers(spectrum, phases, bands, settings, background, experiment, hidden, residual_visible,
+                        offset, normalization):
+    from vibrational_finder import plot_model as plot
+    from vibrational_finder.plot_subtraction import build_subtraction_plot
+
+    content = build_subtraction_plot(
+        spectrum, phases, bands, settings, offset=offset, normalization=normalization, exportable=True,
+        background=background, experiment=experiment, residual_visible=residual_visible, hidden_phases=hidden,
+    )
+    curves, markers, labels, annotations = [], [], [], []
+    for item in content.items:
+        if isinstance(item, plot.PlotCurve):
+            points = tuple(zip(item.x, item.y))
+            color = _rgb(item.pen.color)
+            if item.connect == "pairs":
+                # Guides are independent two-point segments, never a continuous polyline.
+                curves.extend(PlotCurve(points[i:i + 2], "", color) for i in range(0, len(points), 2))
+            else:
+                curves.append(PlotCurve(points, item.tag.object_id or "", color))
+        elif isinstance(item, plot.PlotMarkers):
+            markers.extend(PlotMarker(x, y, color=_rgb(item.pen.color)) for x, y in zip(item.x, item.y))
+        elif isinstance(item, plot.PlotLabel):
+            labels.append(PlotLabel(item.x, item.y, item.text, _rgb(item.color)))
+            annotations.append(band_label_view(item))
+    layer = FrontendLayer("raman.phase.components", PlotLayerData(
+        spectrum.x_unit, spectrum.y_unit, tuple(curves), tuple(markers), tuple(labels)), annotations=tuple(annotations))
+    return (layer,), content.legend_samples
+
+
+def _offline_layers(bands, background, editor, units, hidden, offset, normalization):
+    """Saved arrays stay viewable on a Tk installation without NumPy."""
+    from vibrational_finder.models import SpectralBand
+    from vibrational_finder.plot_model import build_band_annotations
+
+    axis, baseline = background or ((), ())
+    indices = {x: i for i, x in enumerate(axis)}
+    curves, markers, labels, annotation_views = [], [], [], []
+    samples = {}
+    origin, scale = normalization
+
+    def level(y):
+        return (y - origin) * scale + offset
+
+    traces = {t.field: t.checked for t in editor.traces}
+    if traces["background"] and background:
+        curves.append(PlotCurve(tuple((x, level(y)) for x, y in zip(axis, baseline)), "background", _rgb("#778392")))
+    for row in editor.rows:
+        options = {t.field: t.checked for t in row.controls}
+        if row.key in hidden or not options["visible"]:
+            continue
+        color = _rgb(row.color)
+        values = list(baseline)
+        for band in bands:
+            if band.phase_key != row.key:
+                continue
+            points = []
+            for x, y in zip(band.curve_x, band.curve_y):
+                if x in indices:
+                    values[indices[x]] += y
+                    points.append((x, level(baseline[indices[x]] + y)))
+                else:
+                    points.append((x, level(band.baseline + y)))
+            if options["gaussians"] and points:
+                curves.append(PlotCurve(tuple(points), row.name, color))
+                record_legend_samples(samples, row.key, LegendSample("dash"))
+            if options["markers"] and traces["removed_markers" if band.removed else "remaining_markers"]:
+                markers.append(PlotMarker(band.position, color=color))
+                record_legend_samples(samples, row.key, LegendSample("tick" if band.removed else "marker"))
+            mode, assignment = options["modes"], options["assignments"]
+            annotations, swatches = build_band_annotations(
+                SpectralBand(position=band.position, intensity=1., mode=band.mode, assignment=band.assignment),
+                band.position, level(band.baseline + max(band.curve_y, default=0.)), row.color,
+                row.key, f"subtraction-{band.position}",
+                mode=mode, assignment=assignment,
+                position=options["positions"] or (mode or assignment) and not (mode and band.mode or assignment and band.assignment),
+            )
+            labels.extend(PlotLabel(item.x, item.y, item.text, color) for item in annotations)
+            annotation_views.extend(map(band_label_view, annotations))
+            record_legend_samples(samples, row.key, *swatches)
+        if options["profile"] and background:
+            curves.append(PlotCurve(tuple((x, level(y)) for x, y in zip(axis, values)), row.name, color))
+            record_legend_samples(samples, row.key, LegendSample("line"))
+    layer = FrontendLayer("raman.phase.components", PlotLayerData(*units, tuple(curves), tuple(markers), tuple(labels)),
+                          annotations=tuple(annotation_views))
+    return (layer,), ordered_legend_samples(samples)
+
+
+def _score(profile, priority, cache):
+    from vibrational_finder.gain_work import GainTableController, GainTableRequest, snapshot_gain
     from vibrational_finder.profile_state import SavedGain
 
     work = snapshot_gain(profile)
@@ -130,35 +287,44 @@ def _score(profile):
     accepted = {r.candidate.key for r in profile.selected_results}
     refs = tuple((r.candidate.key, tuple(b.position for b in r.reference_bands))
                  for r in profile.results if r.candidate.key not in accepted and r.reference_bands)
-    outcome = GainTableController(GainEvidenceCache(), lambda _: False).run(GainTableRequest(work, refs))
+    outcome = GainTableController(cache, lambda _: False).run(GainTableRequest(work, refs))
     evidence = outcome.evidence
-    return SavedGain(evidence.bands, evidence.window, RamanPeakPriority.OFF, outcome.matches,
+    return SavedGain(evidence.bands, evidence.window, priority, outcome.matches,
                      available=evidence.available)
 
 
-def _selection(document, spectrum, profile, action, index):
+def aligned_candidate(result, saved):
+    key = result.candidate.key
+    if saved and saved.bands and not saved.ranked and key in saved.matches:
+        weights = raman_priority_weights(saved.bands, saved.window, saved.priority)
+        return align_gain_result(result, list(saved.bands), saved.matches[key], weights)
+    return result
+
+
+def _selection(document, spectrum, profile, action, index, priority, cache, supplied):
     from vibrational_finder.accepted_components_controller import AcceptedComponentsController
+    from vibrational_finder.profile_state import SpectrumProfileState
 
     controller = AcceptedComponentsController(document)
     adding = action == ACCEPT_PHASE
-    result = (candidates(profile) if adding else profile.selected_results)[index]
+    profile = profile or SpectrumProfileState(spectrum=spectrum)
+    result = supplied if supplied is not None else (candidates(profile) if adding else profile.selected_results)[index]
     key = result.candidate.key
-    saved = profile.saved_gain
-    if adding and saved and saved.bands and not saved.ranked and key in saved.matches:
-        from vibrational_finder.raman_gain import align_gain_result, raman_priority_weights
-
-        weights = raman_priority_weights(saved.bands, saved.window, saved.priority)
-        result = align_gain_result(result, list(saved.bands), saved.matches[key], weights)
+    if adding and supplied is None:
+        result = aligned_candidate(result, profile.saved_gain)
     selected = [r for r in profile.selected_results if r.candidate.key != key]
     if adding:
         selected.append(result)
     # Calculate on a detached proposed selection. Cancellation cannot leave half a change.
-    saved = _score(replace(profile, selected_results=selected, saved_gain=None))
+    current = profile.results if any(item.candidate.key == key for item in profile.results) or not adding else [
+        *profile.results, result,
+    ]
+    saved = _score(replace(profile, results=current, selected_results=selected, saved_gain=None), priority, cache)
 
     def apply():
         changed = (controller.add(spectrum.id, result) if adding else controller.remove(spectrum.id, key))
         if changed:
-            profile.saved_gain = saved
+            controller.profile(spectrum.id).saved_gain = saved
         return changed
 
     message = ""
@@ -167,32 +333,99 @@ def _selection(document, spectrum, profile, action, index):
     return apply, message
 
 
-def _fit(document, spectrum, profile):
-    from vibrational_finder.phase_subtraction_work import PhaseFitController, PhaseFitRequest, phase_fit_key
+def _fit(document, spectrum, profile, shape=None):
+    from vibrational_finder.phase_subtraction_work import PhaseFitController, PhaseFitRequest
 
     selected = profile.selected_results
-    key = phase_fit_key(spectrum, profile.processing.revision, selected)
+    key = phase_editor.fit_key(document.state, spectrum.id, shape)
     request = PhaseFitRequest.snapshot(key, spectrum, selected)
     result = PhaseFitController(lambda _: False).run(request).result
     if result.fit is None:
         raise ValueError("No reference bands could be fitted for the accepted phases.")
 
     def apply():
-        profile.phase_fit = result
-        document.mark_changed()
+        phase_editor.commit_fit(document, spectrum.id, result)
         return True
 
-    return apply, f"{len(result.fit.bands)} bands"
+    return apply, phase_editor.fit_status(*phase_editor.fit_counts(result.fit))
 
 
-def prepare(document, spectrum, command, catalog, index=None):
+@dataclass(frozen=True, slots=True)
+class PhaseRequest:
+    document: ProjectDocument
+    spectrum: ObservedSpectrum
+    command: FrontendCommand
+    catalog: Callable[[], LocalReferenceCatalog]
+    stamp: tuple[object, int, str]
+    index: int | None = None
+    supplied: VibrationalMatchResult | None = None
+
+    @classmethod
+    def capture(cls, document, spectrum, command, catalog, *, supplied=None):
+        index = None
+        if command.action_id in (ACCEPT_PHASE, REMOVE_PHASE) and supplied is None:
+            profile = document.state.profile_states.get(spectrum.id)
+            index = _selection_index(profile, command.action_id, command.targets)
+        return cls(document, spectrum, command, catalog, (document._generation, document.revision, spectrum.id),
+                   index, supplied)
+
+    def current(self):
+        return self.stamp == (self.document._generation, self.document.revision, self.document.state.active_spectrum_key)
+
+
+@dataclass(frozen=True, slots=True)
+class PhaseOutcome:
+    request: PhaseRequest
+    apply: Callable[[], bool]
+    message: str
+
+
+class PhaseAnalysisController:
+    """Shared worker and guarded commit for desktop and headless commands."""
+
+    def __init__(self):
+        from vibrational_finder.gain_work import GainEvidenceCache
+
+        self.cache = GainEvidenceCache()
+
+    def run(self, request):
+        from vibrational_finder.cancellation import JobCancelled
+        from vibrational_finder.core.task_runtime import run_core_task
+
+        if not request.current():
+            raise JobCancelled()
+
+        def work():
+            apply, message = prepare(request.document, request.spectrum, request.command, request.catalog,
+                                     request.index, cache=self.cache, supplied=request.supplied)
+            return PhaseOutcome(request, apply, message)
+
+        return run_core_task(work)
+
+    def apply_if_current(self, outcome):
+        from vibrational_finder.cancellation import checkpoint
+
+        checkpoint()
+        return outcome.request.current() and outcome.apply()
+
+
+def prepare(document, spectrum, command, catalog, index=None, *, cache=None, supplied=None):
     """Run on the host's Core worker; return a short, guarded publication step."""
     action = command.action_id
     profile = document.state.profile_states.get(spectrum.id)
+    if action == RUN_MATCH and profile is not None and profile.selected_results:
+        action = RUN_GAIN
+    from vibrational_finder.core.gain_types import RamanPeakPriority
+    from vibrational_finder.gain_work import GainEvidenceCache
+
+    settings = read_options(document.state)
+    priority = RamanPeakPriority(settings.peak_priority)
+    cache = cache if cache is not None else GainEvidenceCache()
     if action in (ACCEPT_PHASE, REMOVE_PHASE):
-        return _selection(document, spectrum, profile, action, index)
-    if action == DECONVOLVE:
-        return _fit(document, spectrum, profile)
+        return _selection(document, spectrum, profile, action, index, priority, cache, supplied)
+    if action in (DECONVOLVE, PEAK_SHAPE):
+        shape = (command.parameters["id"], command.parameters["version"]) if action == PEAK_SHAPE else None
+        return _fit(document, spectrum, profile, shape)
 
     from vibrational_finder.analysis_controller import AnalysisController
     from vibrational_finder.core.data_sources import SourceQuery
@@ -211,28 +444,37 @@ def prepare(document, spectrum, command, catalog, index=None):
         excluded_elements=query.excluded_elements if query else frozenset(k for k, v in filters.items() if v == "excluded"),
     )
     options = CandidateSearchOptions(auto_match=True, primary_raman=action == RUN_MATCH,
-                                     candidate_gate=lambda card: query.allows_formula(card.formula))
+                                     candidate_gate=lambda card: query.allows_formula(card.formula),
+                                     peak_priority=priority,
+                                     match_ranker=ranking_release(settings.match_ranker) if action == RUN_MATCH else None)
     analysis = AnalysisController(document)
     if action == RUN_GAIN:
         work = snapshot_gain(profile)
         if work is None:
             raise ValueError("No stable Raman bands available.")
         request = build_residual_request(analysis, spectrum.id, sources, query, options, gain_input=work)
-        controller = ResidualSearchController(analysis)
+        controller = ResidualSearchController(analysis, cache)
     else:
-        request = analysis.make_request(spectrum.id, sources, query, options, use_sample_bands=False)
+        confirmed = settings.band_source == "confirmed"
+        if confirmed and not document.state.sample_bands.get(spectrum.id):
+            raise ValueError("No confirmed Raman bands. Add bands or use Apply detected in Band search, "
+                             "or choose Automatic band detection in Identify compounds settings.")
+        request = analysis.make_request(spectrum.id, sources, query, options, use_sample_bands=confirmed)
+        request = replace(request, band_search=False)
         controller = analysis
     outcome = controller.run(request)
     matches = outcome.result.matches
     saved = None
     if action == RUN_MATCH and profile and profile.selected_results:
-        saved = _score(replace(profile, results=matches))
+        saved = _score(replace(profile, results=matches), priority, cache)
 
     def apply():
         if not controller.apply_if_current(outcome):
             return False
         if saved is not None:
             profile.saved_gain = saved
+        if not document.state.ui.phase_search_options:
+            store_options(document, asdict(settings))
         return True
 
     message = f"{len(matches)} candidates"

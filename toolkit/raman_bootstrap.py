@@ -19,7 +19,7 @@ from vibrational_finder.apps.frontend_startup import (
     FRONTEND_ENV, available_frontends, choose_frontend, frontend_label, is_qt_package,
     read_frontend_preference, read_worker_limit, write_frontend_preference,
 )
-from vibrational_finder.core.app_paths import app_data_root, app_log_dir, sci_runtime_root
+from vibrational_finder.core.app_paths import app_data_root, app_log_dir, sci_runtime_root, migrate_profile
 from vibrational_finder.macos_runtime import native_python_command, runtime_is_usable
 
 _GUI = "vibrational_finder.apps.finder_gui_release"
@@ -37,7 +37,7 @@ def _tk_seed(sci: Path) -> Path | None:
     from setup_runtime import _python
 
     candidates = (
-        sys.executable, _python(sci / "raman-tk-env"),
+        sys.executable,
         *map(_python, shared_envs(sci)), *managed_pythons(sci), *discovered_pythons(),
         "/Library/Frameworks/Python.framework/Versions/3.15/bin/python3",
         "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
@@ -147,8 +147,11 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
                     allow_optional_missing=not getattr(options, "setup_only", False))
                 if not verified and not forced and tk_seed:
                     interactive = True
-                    error = ("Не найдена совместимая среда. " if desktop_setup.system_language() == "ru"
-                             else "No compatible environment found. ") + ", ".join(requested)
+                    if frontend == "qt":
+                        error = desktop_setup.QT_SETUP_NEEDED
+                    else:
+                        error = ("Не найдена совместимая среда. " if desktop_setup.system_language() == "ru"
+                                 else "No compatible environment found. ") + ", ".join(requested)
         except ValueError as exc:
             if forced or not tk_seed:
                 raise
@@ -222,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     if separator < len(args):
         arguments += args[separator + int(options.core_only):]
     sci = sci_runtime_root()
+    migrate_profile(sci)
     log = app_log_dir(sci) / "ir_raman_setup.log"
     python = None
     saved = None
@@ -296,9 +300,12 @@ def main(argv: list[str] | None = None) -> int:
                 if not shown:
                     if not options.choose_frontend and saved is None:
                         python = current_runtime("qt")
-                    if python is None:
+                        if python is not None:
+                            frontend = "qt"
+                    if frontend is None and not options.choose_frontend and tk_seed:
+                        frontend = "tkinter"
+                    if frontend is None:
                         raise ValueError("No chooser is available. Use --frontend NAME or --core-only.")
-                    frontend = "qt"
                 elif frontend is None:
                     return 0
                 else:
@@ -324,6 +331,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         command = ["-m", _CLI] if options.core_only else ["-m", _GUI, "--frontend", frontend]
         env = _environment(sci, frontend)
+        from setup_runtime import active_packages
+        packages = active_packages(sci, python)
+        if packages:
+            env["PYTHONPATH"] += os.pathsep + str(packages)
         env["RAMAN_UI_LANGUAGE"] = language
         if options.resolve_launch:
             # The native splash must watch the actual desktop process, not its parent.

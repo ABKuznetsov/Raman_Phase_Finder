@@ -144,6 +144,22 @@ class ReferenceKey:
     entry_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class ReferenceEditTarget:
+    """Pinned user-library entry. Its revision is checked again at commit."""
+
+    key: ReferenceKey
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceEditSnapshot:
+    """Lossless native card JSON, including profiles and extension fields."""
+
+    target: ReferenceEditTarget
+    document_json: str
+
+
 ReferenceSourceKind = Literal["literature", "database", "measurement", "calculation", "unknown"]
 
 
@@ -264,6 +280,43 @@ class ReferenceSourceInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceConnection:
+    kind: Literal["csv", "folder", "json", "rest"]
+    location: str
+    fields: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SourcePackageView:
+    key: str
+    label: str
+    cached: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SourceOperationView:
+    id: str
+    label: str
+    available: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class SourceSettingsRow:
+    id: str
+    name: str
+    category: Literal["builtin", "user", "plugin"]
+    status: str
+    enabled: bool
+    count: int | None = None
+    detail: str = ""
+    description: str = ""
+    website: str = ""
+    connection: SourceConnection | None = None
+    packages: tuple[SourcePackageView, ...] = ()
+    operations: tuple[SourceOperationView, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ReferenceCandidate:
     """Lightweight listing; None is unknown availability, False is absent."""
 
@@ -273,6 +326,8 @@ class ReferenceCandidate:
     revision: str | None = None
     has_bands: bool | None = None
     has_profiles: bool | None = None
+    source_name: str | None = None
+    laser_nm: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

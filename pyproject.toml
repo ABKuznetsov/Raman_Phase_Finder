@@ -1,6 +1,6 @@
 [project]
 name = "raman-phase-finder"
-version = "1.0.4"
+version = "1.0.5"
 description = "Raman Phase Finder spectroscopy search-match toolkit."
 requires-python = ">=3.11,<3.16"
 dependencies = [
@@ -24,6 +24,9 @@ research = [
 ]
 plugin-catalog = [
     "PyNaCl>=1.6.2,<2",
+]
+figure-export = [
+    "matplotlib>=3.8",
 ]
 
 [project.scripts]

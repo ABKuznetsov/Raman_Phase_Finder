@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from vibrational_finder.models import ObservedSpectrum, SpectralBand, VibrationalMatchResult
-from vibrational_finder.raman_gain import GainWindow, gain_band_is_strong
-from vibrational_finder.services.phase_deconvolution import phase_reference_bands, retained_raman_evidence
+
+if TYPE_CHECKING:
+    from vibrational_finder.raman_gain import GainWindow
 
 
 def copy_spectral_bands(bands: Iterable[SpectralBand]) -> list[SpectralBand]:
@@ -26,6 +28,8 @@ def raman_gain_evidence(
     spectrum: ObservedSpectrum, accepted: list[VibrationalMatchResult], *, background_corrected: bool = False,
 ) -> tuple[list[SpectralBand], GainWindow] | None:
     """Automatic Gain can count only stable, unresolved bands of the measured trace."""
+    from vibrational_finder.raman_gain import gain_band_is_strong
+
     evidence = _retained_raman_gain_evidence(spectrum, accepted, background_corrected=background_corrected)
     if evidence is None:
         return None
@@ -36,6 +40,8 @@ def raman_gain_evidence(
 def _retained_raman_gain_evidence(
     spectrum: ObservedSpectrum, accepted: list[VibrationalMatchResult], *, background_corrected: bool = False,
 ) -> tuple[list[SpectralBand], GainWindow] | None:
+    from vibrational_finder.services.phase_deconvolution import phase_reference_bands, retained_raman_evidence
+
     phases = phase_reference_bands(spectrum, accepted)
     if not phases:
         return None

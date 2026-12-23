@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 import importlib.util
 
 import numpy as np
 
+from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.models import SignalKind, SignalTrace
-from vibrational_finder.core.scientific_options import BandDetectionOptions
+from vibrational_finder.core.scientific_options import BandDetectionOptions, NATIVE_BAND_DETECTOR, PreprocessingOptions
 from vibrational_finder.models import ReferenceBandSet, SpectralBand
+from vibrational_finder.plugin_api.processing import BAND_DETECTION_SLOT
 
 try:
     from scipy.signal import find_peaks, peak_widths
@@ -151,6 +154,25 @@ def detect_bands(trace: SignalTrace, options: BandDetectionOptions | None = None
         if normalized[i] > normalized[i - 1] and normalized[i] >= normalized[i + 1] and normalized[i] >= threshold:
             bands.append(SpectralBand(position=float(x[i]), intensity=float(normalized[i])))
     return _normalize_band_intensities(bands)
+
+
+def detect_project_bands(
+    trace: SignalTrace, options: BandDetectionOptions | None, generation: object,
+    preprocessing: PreprocessingOptions | None = None,
+) -> list[SpectralBand]:
+    """Cache the fixed SciPy path. Return new editable bands even on a hit."""
+    options = options or BandDetectionOptions()
+    step = ProcessingStep(generation)
+    if step.session is None or options.backend != "scipy" or options.fit_peaks or find_peaks is None:
+        return detect_bands(trace, options)
+
+    def peaks():
+        return tuple((b.position, b.intensity, b.width, b.prominence) for b in detect_bands(trace, options))
+
+    values = dict(detector=asdict(options), preprocessing=asdict(preprocessing) if preprocessing else None)
+    rows = step.evaluate(BAND_DETECTION_SLOT, NATIVE_BAND_DETECTOR, trace, trace.kind, values, peaks,
+                         representation="peaks")
+    return [SpectralBand(position=x, intensity=y, width=width, prominence=prom) for x, y, width, prom in rows]
 
 
 def extract_reference_band_set(

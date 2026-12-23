@@ -257,19 +257,22 @@ def _write_npy_blocks(
             or rows * ((columns + columns_per_block - 1) // columns_per_block) > store.max_blocks):
         raise ValueError("Raman map exceeds configured chunk store limits.")
 
-    def blocks() -> Iterator[bytes]:
-        for _ in range(rows):
-            for column in range(0, columns, columns_per_block):
-                checkpoint()
-                size = min(columns_per_block, columns - column) * spectrum_bytes
-                payload = source.read(size)
-                if len(payload) != size:
-                    raise ValueError("NPY map was truncated during import.")
-                yield payload
-        if source.read(1):
-            raise ValueError("NPY map grew during import.")
+    return store.write(iter_npy_blocks(source, rows, columns, spectrum_bytes, columns_per_block))
 
-    return store.write(blocks())
+
+def iter_npy_blocks(source: BinaryIO, rows: int, columns: int, spectrum_bytes: int,
+                    columns_per_block: int) -> Iterator[bytes]:
+    """Keep row boundaries identical for Core's chunk store and single-file projects."""
+    for _ in range(rows):
+        for column in range(0, columns, columns_per_block):
+            checkpoint()
+            size = min(columns_per_block, columns - column) * spectrum_bytes
+            payload = source.read(size)
+            if len(payload) != size:
+                raise ValueError("NPY map was truncated during import.")
+            yield payload
+    if source.read(1):
+        raise ValueError("NPY map grew during import.")
 
 
 def _check_import_options(spectra_per_block: int, intensity_unit: str) -> None:

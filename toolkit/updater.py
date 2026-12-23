@@ -25,12 +25,13 @@ def _arch(value):
     return {"amd64": "x86_64", "aarch64": "arm64", "x64": "x86_64"}.get(value, value)
 
 
-def _url(data, asset):
-    return f"{GITHUB_URL}/releases/download/v{data['version']}/{asset.name}"
+def _url(version, asset):
+    return f"{GITHUB_URL}/releases/download/v{version}/{asset.name}"
 
 
-def installer(data, system, cpu) -> Asset:
-    _version(data.get("version"))
+def installer(data, system, cpu) -> tuple[Asset, str]:
+    default_version = data.get("version")
+    _version(default_version)
     if system not in _TARGETS or _arch(cpu) not in {"x86_64", "arm64"}:
         raise ValueError("Unsupported operating system or architecture")
     target, extensions = _TARGETS[system]
@@ -50,10 +51,12 @@ def installer(data, system, cpu) -> Asset:
                 continue
             if not str(record.get("name")).lower().endswith(extensions):
                 continue
+            version = record.get("version", default_version)
+            _version(version)
             item = Asset(record["name"], record.get("sha256"), record.get("size_bytes"))
-            if record.get("url") != _url(data, item):
+            if record.get("url") != _url(version, item):
                 raise ValueError("Only official GitHub release assets are accepted")
-            return item
+            return item, version
     raise ValueError(f"No compatible installer for {target}/{cpu}. See {GITHUB_URL}/releases")
 
 
@@ -69,11 +72,14 @@ def update(sci: Path, *, install: bool) -> int:
     if _version(data.get("version")) <= _version(APP_VERSION):
         print(f"Raman {APP_VERSION} is up to date.")
         return 0
-    asset = installer(data, sys.platform, platform.machine())
-    print(f"Raman {APP_VERSION} -> {data['version']}: {asset.name}")
+    asset, version = installer(data, sys.platform, platform.machine())
+    if _version(version) <= _version(APP_VERSION):
+        print(f"Raman {APP_VERSION} is up to date.")
+        return 0
+    print(f"Raman {APP_VERSION} -> {version}: {asset.name}")
     if install:
-        pool = raman_profile_root(sci) / "updates" if sys.platform == "win32" else sci / "updates" / "raman"
-        path = asset.obtain(pool, _url(data, asset))
+        pool = raman_profile_root(sci) / "updates"
+        path = asset.obtain(pool, _url(version, asset))
         if sys.platform == "win32":
             import os
             os.startfile(str(path))

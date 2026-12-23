@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -23,15 +24,17 @@ from vibrational_finder.ui import language as i18n
 from vibrational_finder.apps.interface_settings import read_scale
 from vibrational_finder.ui.language import caption
 from vibrational_finder.core.models import SignalKind
+from vibrational_finder.band_controller import band_target
+from vibrational_finder.band_plot import measured_band_options, project_measured_bands
 from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model.presentation import DesktopPresentation
+from vibrational_finder.interface_model.reference_browsing import reference_card_text
 from vibrational_finder.interface_model.elements import ElementFilter
 from vibrational_finder.interface_model.panels import ACCEPTED, CANDIDATES
 from vibrational_finder.metadata import APP_NAME
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.plugin_api.background import BASELINE_SLOT
 from vibrational_finder.plugin_api.processing import BAND_DETECTION_SLOT, SMOOTHING_SLOT
-from vibrational_finder.plot_export.metadata import CanvasLayer, canvas_item_tag
 from vibrational_finder.plot_view_commands import plot_aspect_mode
 from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.project_model import observed_by_id, observed_spectra
@@ -60,8 +63,10 @@ from vibrational_finder.ui.theme import is_dark_theme, window_style
 from vibrational_finder.ui.vibrational_plot import (
     SpectrumPlotCanvas, create_vibrational_plot_widget, layout_band_annotations, show_observed_spectrum,
     show_reference_layers, show_subtraction_experiment, show_subtraction_layers,
+    show_catalog_preview,
 )
-from vibrational_finder.ui.spectrum_legends import LegendSample, PhaseLegendEntry, REFERENCE_COLOR, show_spectrum_legends
+from vibrational_finder.plot_legends import reference_legend_entries, subtraction_legend_entries
+from vibrational_finder.ui.spectrum_legends import show_spectrum_legends
 from vibrational_finder.ui.workspace_preferences import WorkspacePreferences, WorkspaceState
 from vibrational_finder.ui.layout_state import SplitterLayoutState, normalize_splitter_ratios
 from vibrational_finder.services.spectroscopy_source_catalog import SpectroscopySourceCatalog
@@ -175,7 +180,6 @@ class SpectroscopyFinderWindow(
         plot_layout.addWidget(self.plot_canvas, 1)
         plot_layout.addWidget(self.plot_control_bar)
         self.band_information_card = BandInformationCard(self.plot_host)
-        self._selected_band_index: int | None = None
         self.center_splitter = QSplitter(Qt.Orientation.Vertical)
         self.center_splitter.setObjectName("centerSplitter")
         self._layout_state.register("center_splitter", self.center_splitter)
@@ -211,6 +215,16 @@ class SpectroscopyFinderWindow(
         details_layout = QVBoxLayout(self.compound_details_panel)
         details_layout.setContentsMargins(6, 6, 6, 6)
         details_layout.addWidget(self.sample_metadata_panel)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.reference_card_details = QLabel(reference_card_text(None))
+        self.reference_card_details.setObjectName("referenceCardDetails")
+        self.reference_card_details.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.reference_card_details.setWordWrap(True)
+        self.reference_card_details.setTextFormat(Qt.TextFormat.PlainText)
+        self.reference_card_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        scroll.setWidget(self.reference_card_details)
+        details_layout.addWidget(scroll, 1)
 
         self.right_tabs = QTabWidget()
         self.right_tabs.setObjectName("analysisSidebar")
@@ -225,7 +239,7 @@ class SpectroscopyFinderWindow(
         self._background_lane = BackgroundTaskLane()
         self.source_settings_panel = SourceSettingsPanel(
             self.source_catalog, settings=self.workspace_preferences.settings, defer_refresh=defer_source_settings,
-            reference_lane=self._background_lane,
+            reference_lane=self._background_lane, document=self.document,
         )
         self.source_settings_dialog = QDialog(self)
         self.source_settings_dialog.setObjectName("sourceSettingsDialog")
@@ -409,6 +423,7 @@ class SpectroscopyFinderWindow(
             elif action == REFRESH_REFERENCE_SOURCES:
                 affected = self.source_catalog.refresh_plugin_sources(registry, plugin_id)
                 self.source_settings_panel.refresh_activated_sources(affected)
+                self._analysis_sources_changed()
             elif action == "match_ranker":
                 self.auto_search_setup.refresh_match_rankers()
             elif action in (REFRESH_BACKGROUND_METHODS, REFRESH_PROCESSING_METHODS):
@@ -436,9 +451,20 @@ class SpectroscopyFinderWindow(
             self.set_active_spectrum(None)
 
     def set_active_spectrum(self, spectrum_id: str | None, *, prepare_gain: bool = True) -> None:
-        selection = select_spectrum(
-            self.document, spectrum_id, before_change=self._cancel_previous_spectrum_selection,
-        )
+        try:
+            selection = select_spectrum(
+                self.document, spectrum_id, before_change=self._cancel_previous_spectrum_selection,
+            )
+        except (OSError, ValueError) as exc:
+            active = self.document.active_spectrum()
+            if active is not None:
+                blocked = self.project_tree.blockSignals(True)
+                try:
+                    self.project_tree.select_object("spectrum", active.id)
+                finally:
+                    self.project_tree.blockSignals(blocked)
+            QMessageBox.warning(self, i18n.tr("Open project"), i18n.tr(str(exc)))
+            return
         if selection is None:
             return
         self._refresh_spectrum_selection(self.document.active_spectrum("analysis"), prepare_gain=prepare_gain)
@@ -464,15 +490,13 @@ class SpectroscopyFinderWindow(
             blocked = self.project_tree.blockSignals(True)
             self.project_tree.select_object("spectrum", spectrum.id)
             self.project_tree.blockSignals(blocked)
-            metadata = dict(self.project.sample_metadata.get(spectrum.id, {}))
-            metadata.setdefault("name", spectrum.name)
-            metadata.setdefault("source_path", spectrum.source_path)
-            metadata.setdefault("method", spectrum.kind.value.upper())
-            self.sample_metadata_panel.set_metadata(metadata, spectrum_name=spectrum.name)
+            from vibrational_finder.interface_model.measurement import measurement_view
+
+            self.sample_metadata_panel.set_measurement(measurement_view(self.project, spectrum))
         elif hasattr(self, "sample_metadata_panel"):
             self.sample_metadata_panel.clear()
-        self._selected_band_index = None
-        self.band_information_card.hide()
+        if self.band_controller.selected() is None:
+            self.band_information_card.set_view(None)
         self._redraw_active_spectrum()
         if hasattr(self, "processing_controller"):
             self._refresh_processing_controls()
@@ -482,50 +506,61 @@ class SpectroscopyFinderWindow(
             self._refresh_accepted_components_workspace()
 
     def _redraw_active_spectrum(self, *, preserve_view: bool = False, preserve_x_range: bool = False) -> None:
+        from vibrational_finder.apps.accepted_phases import hidden_accepted_phases
+        from vibrational_finder.plot_projection import project_spectra_for_display
+
+        if self.band_information_card.isVisible():
+            self.band_information_card.set_view(self.band_controller.selected_card())
+        if self._redraw_axis_calibration_preview(preserve_view=preserve_view, preserve_x_range=preserve_x_range):
+            self._redraw_plugin_layers(False)
+            return
         if self._redraw_native_background_preview(preserve_view=preserve_view, preserve_x_range=preserve_x_range):
             self._redraw_plugin_layers(False)
             return
         if self._redraw_smoothing_preview(preserve_view=preserve_view, preserve_x_range=preserve_x_range):
             self._redraw_plugin_layers(False)
             return
+        previous = self.spectrum_plot.viewRange() if preserve_view or preserve_x_range else None
         spectrum = self.document.active_spectrum("plot")
+        detected = self._band_detection_preview()
         subtraction = getattr(self, "_phase_subtraction_preview", None) if spectrum is not None else None
         if subtraction is not None:
             derived = replace(spectrum, x=list(subtraction.x), y=list(subtraction.corrected))
             primary, overlays = self._display_spectrum(derived), ()
-        elif spectrum is None and self.project.working_references:
-            primary, overlays = None, ()
         else:
-            primary, overlays = self._spectra_for_plot(spectrum)
+            primary, overlays = project_spectra_for_display(self.project, spectrum, reveal_active=detected is not None)
         active_visible = spectrum is not None and primary is not None and primary.id == spectrum.id
         displayed = ((primary, 0.0), *overlays) if primary is not None else ()
         axis_spectra = tuple(observed for observed, _ in displayed)
         axes_changed = tuple(item.id for item in axis_spectra) != tuple(item.id for item in self._plot_axis_spectra)
         self._plot_axis_spectra = axis_spectra
-        bands = self.project.sample_bands.get(primary.id, []) if primary is not None and subtraction is None else []
         settings = self.project.ui.plot_view_settings
-        label_options = {
-            "show_mode_labels": bool(settings.get("layer_reference_mode_labels_visible", True)),
-            "show_assignment_labels": bool(settings.get("layer_reference_assignment_labels_visible", False)),
-        }
+        from vibrational_finder.plot_view_commands import reference_plot_options
+
+        reference_options = reference_plot_options(settings)
+        band_plot = None
+        if subtraction is None:
+            traces = ((trace.id, trace.x, trace.y, offset) for trace, offset in displayed)
+            if detected is not None:
+                band_plot = detected.plot(traces, settings, plot_node=self.document.workbench.plot_node)
+            else:
+                band_plot = project_measured_bands(
+                    traces, self.project.sample_bands, selected=self.band_controller.selected(),
+                    plot_node=self.document.workbench.plot_node,
+                    editable_spectrum_id=spectrum.id if spectrum is not None else None,
+                    **measured_band_options(settings, inspect=self._search_mode == "bands"),
+                )
         show_observed_spectrum(
             self.spectrum_plot,
             primary,
-            plot_node=self.document.workbench.plot_node,
-            defer_empty_range=primary is None,
+            defer_navigation=True,
             preview=subtraction is not None,
-            bands=bands,
-            selected_band_index=self._selected_band_index if active_visible else None,
-            show_band_labels=active_visible and (
-                self._search_mode == "bands" or bool(settings.get("layer_peak_labels_visible", False))
-            ),
-            on_band_selected=self.select_band if active_visible else None,
+            band_plot=band_plot,
+            on_band_selected=self.select_band if band_plot and band_plot.markers and not band_plot.preview else None,
             preserve_view=preserve_view,
             preserve_x_range=preserve_x_range,
             overlays=overlays,
-            overlay_bands=self.project.sample_bands,
             all_observed_black=bool(settings.get("all_observed_black", False)),
-            **label_options,
         )
         preview = getattr(self, "_preview_result", None)
         if not settings.get("layer_preview_peak_positions_visible", True):
@@ -557,27 +592,22 @@ class SpectroscopyFinderWindow(
                     normalization=normalization, exportable=True, background=background,
                     experiment=(subtraction.x, subtraction.measured) if experiment_visible else None,
                     residual_visible=residual_visible,
+                    hidden_phases=hidden_accepted_phases(self.project.profile_states.get(observed.id))
+                    if subtraction is not None else frozenset(),
                 )
-                entries = [PhaseLegendEntry(key, name, color, drawn_samples[key])
-                           for key, (name, color) in phase_info.items() if key in drawn_samples]
-                if "" in drawn_samples:
-                    entries.append(PhaseLegendEntry("subtraction-unassigned", "Unassigned bands", "#515661", drawn_samples[""]))
-                if background is not None and settings.get("subtraction_background_visible", True):
-                    entries.insert(0, PhaseLegendEntry("subtraction-background", "Background", "#778392",
-                                                       (LegendSample("dot"),)))
                 show_subtraction_experiment(
                     self.spectrum_plot, observed, subtraction, normalization,
                     experiment_visible=experiment_visible, residual_visible=residual_visible,
                 )
-                if experiment_visible:
-                    entries.insert(0, PhaseLegendEntry("subtraction-experiment", "Experiment", "#47434b",
-                                                       (LegendSample("line"),)))
-                if residual_visible:
-                    color = "#000000" if settings.get("all_observed_black", False) else (
-                        "#d81b60" if observed.kind == SignalKind.RAMAN else "#008ca8"
-                    )
-                    entries.insert(0, PhaseLegendEntry("subtraction-residual", "Residual", color, (LegendSample("dash"),)))
-                phases_by_spectrum[observed.id] = entries
+                color = "#000000" if settings.get("all_observed_black", False) else (
+                    "#d81b60" if observed.kind == SignalKind.RAMAN else "#008ca8"
+                )
+                phases_by_spectrum[observed.id] = list(subtraction_legend_entries(
+                    phase_info, drawn_samples, background=background is not None
+                    and settings.get("subtraction_background_visible", True)
+                    and settings.get("layer_background_visible", True),
+                    experiment=experiment_visible, residual=residual_visible, residual_color=color,
+                ))
                 if subtraction is not None:
                     continue
             profile = self.project.profile_states.get(observed.id) if observed is not None else None
@@ -606,39 +636,27 @@ class SpectroscopyFinderWindow(
                 observed=observed,
                 preview_key=preview_key,
                 preserve_view=primary is not None or (preserve_view and bool(self.project.working_references)),
-                show_profiles=bool(settings.get("layer_phase_profiles_visible", True)),
                 show_preview_profile=self._show_candidate_profile,
-                show_bands=bool(settings.get("layer_phase_ticks_visible", True)),
-                show_peak_markers=bool(settings.get("layer_reference_peak_markers_visible", False)),
-                show_reference_ticks=bool(settings.get("layer_reference_shift_ticks_visible", True)),
                 display_offset=offset,
                 clear_existing=False,
                 fit_markers=not preserve_view,
                 observed_bands=self.project.sample_bands.get(observed.id, ()) if observed is not None else (),
                 relative_reference_profiles=observed is None and spectrum is None and bool(self.project.working_references),
-                **label_options,
+                **reference_options,
             )
             entries = phases_by_spectrum.setdefault(observed.id, []) if observed is not None else working_legend
-            entries.extend(
-                PhaseLegendEntry(candidate.key, candidate.name or candidate.entry_id,
-                                 self.project.candidate_colors.get(candidate.key, REFERENCE_COLOR),
-                                 drawn_samples.get(candidate.key, ()))
-                for candidate in (result.candidate for result in accepted)
-                if observed is not None or candidate.key in drawn_samples
-            )
-        if primary is not None and not preserve_view and any(
-            (tag := canvas_item_tag(item)) is not None
-            and (tag.layer in {CanvasLayer.REFERENCE_BANDS, CanvasLayer.REFERENCE_TICKS, CanvasLayer.ASSIGNED_BANDS}
-                 or str(tag.object_id).startswith("subtraction-"))
-            for item in self.spectrum_plot.plotItem.items
-        ):
-            kept_x = self.spectrum_plot.viewRange()[0] if preserve_x_range else None
-            self.spectrum_plot.autoRange(padding=.045)
-            _, (bottom, top) = self.spectrum_plot.viewRange()
-            self.spectrum_plot.setYRange(bottom, top + (top - bottom) * .10, padding=0)
-            if kept_x is not None:
-                self.spectrum_plot.setXRange(*kept_x, padding=0)
+            entries.extend(reference_legend_entries(accepted, visible_keys, self.project.candidate_colors,
+                                                    drawn_samples, standalone=observed is None))
+        catalog_preview = getattr(self, "_reference_preview", None)
+        if catalog_preview is not None and settings.get("layer_preview_peak_positions_visible", True):
+            show_catalog_preview(self.spectrum_plot, catalog_preview, primary,
+                                 show_profiles=reference_options["show_profiles"], show_bands=reference_options["show_bands"])
         self._apply_plot_appearance(spectrum=primary)
+        self._redraw_plugin_layers(
+            active_visible and not overlays and subtraction is None and detected is None
+            and not normalized and not self._in_multi_spectra_mode(),
+        )
+        self.spectrum_plot.refresh_navigation(previous=previous, x_only=preserve_x_range and not preserve_view)
         show_spectrum_legends(
             self.spectrum_plot, [observed for observed, _ in displayed], phases_by_spectrum,
             settings=settings, multi=self._in_multi_spectra_mode() and subtraction is None,
@@ -651,9 +669,6 @@ class SpectroscopyFinderWindow(
             view.sigResized.connect(self._reposition_band_annotations)
             self._band_annotation_layout_wired = True
         self._reposition_band_annotations()
-        self._redraw_plugin_layers(
-            active_visible and not overlays and subtraction is None and not normalized and not self._in_multi_spectra_mode(),
-        )
         if axes_changed:
             self._sync_plot_settings_dialog()
 
@@ -661,26 +676,36 @@ class SpectroscopyFinderWindow(
         if self.spectrum_plot.isVisible():
             layout_band_annotations(self.spectrum_plot)
 
-    def select_band(self, index: int) -> None:
-        spectrum = self.active_spectrum()
-        if spectrum is None:
+    def select_band(self, target) -> None:
+        if type(target) is int:
+            spectrum = self.active_spectrum()
+            if spectrum is None:
+                return
+            target = band_target(spectrum.id, target)
+        try:
+            resolved = self.band_controller.select(target, before_focus=self._cancel_previous_spectrum_selection)
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(i18n.tr(str(exc)), 5000)
             return
-        bands = self.project.sample_bands.get(spectrum.id, [])
-        if not 0 <= index < len(bands):
+        if resolved is None:
             return
-        self._selected_band_index = index
-        self._redraw_active_spectrum(preserve_view=True)
+        selection, index, _ = resolved
+        if selection.changed:
+            self._refresh_spectrum_selection(selection.spectrum, prepare_gain=False)
+        else:
+            self._redraw_active_spectrum(preserve_view=True)
         if self._active_processing_key == "bands" and hasattr(self._active_processing_panel, "select_band_row"):
             self._active_processing_panel.select_band_row(index)
-        self.band_information_card.set_band(spectrum, bands[index], index)
+        if not self.band_information_card.isVisible():
+            self.band_information_card.set_view(self.band_controller.selected_card())
         self.band_information_card.show_anchored()
 
     def _sample_metadata_edited(self, metadata: dict[str, str]) -> None:
+        from vibrational_finder.interface_model.measurement import edit_measurement
+
         spectrum = self.active_spectrum()
-        if spectrum is None or self.project.sample_metadata.get(spectrum.id) == metadata:
+        if spectrum is None or not edit_measurement(self.document, spectrum.id, metadata):
             return
-        self.project.sample_metadata[spectrum.id] = dict(metadata)
-        self.document.mark_changed()
         if self.project.ui.plot_view_settings.get("bottom_axis_scale") == "nm" or (
             self.project.ui.plot_view_settings.get("top_axis_scale") == "nm"
         ):
@@ -723,6 +748,7 @@ class SpectroscopyFinderWindow(
 
     def clear_search_view(self) -> None:
         self.composition_panel.query_edit.clear()
+        self._invalidate_reference_browse()
         self.candidate_workspace.set_results([])
 
     def capture_workspace_state(self) -> WorkspaceState:

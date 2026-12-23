@@ -14,6 +14,8 @@ from typing import Literal
 
 from vibrational_finder.core.models import SpectralBand
 from vibrational_finder.layers.bands import reference_peak_label
+from vibrational_finder.plugin_api.common import ArtifactRef
+from vibrational_finder.plugin_api.plot_legends import LegendSample
 
 
 class CanvasLayer(StrEnum):
@@ -77,7 +79,8 @@ class PlotMarkers:
     brush: str | None = None
     use_cache: bool | None = None
     hoverable: bool = False
-    band_index: int | None = None
+    band_target: ArtifactRef | None = None
+    selected: bool = False
     ignore_bounds: bool = False
     z: int | None = None
 
@@ -90,20 +93,7 @@ class PlotLabel:
     color: str
     anchor_y: float
     tag: CanvasItemTag
-
-
-@dataclass(frozen=True, slots=True)
-class LegendSample:
-    kind: str
-    text: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class PhaseLegendEntry:
-    key: str
-    name: str
-    color: str
-    samples: tuple[LegendSample, ...] = ()
+    selected: bool = False
 
 
 PlotItem = PlotCurve | PlotMarkers | PlotLabel

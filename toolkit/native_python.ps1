@@ -20,7 +20,7 @@ if (Test-Path -LiteralPath $sci -PathType Container) {
     }
     $choices += @($shared)
 }
-$choices += @("$sci\python\python.exe", "$sci\raman-core-env\Scripts\python.exe", "$root\.venv\Scripts\python.exe")
+$choices += "$sci\python\python.exe"
 foreach ($version in '314','313','312','311','315') {
     $choices += "$env:LOCALAPPDATA\Programs\Python\Python$version\python.exe"
     $choices += "$env:ProgramFiles\Python$version\python.exe"

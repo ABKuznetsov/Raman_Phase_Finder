@@ -10,7 +10,9 @@ from PySide6.QtWidgets import (
 )
 
 from vibrational_finder.ui import language as i18n
-from vibrational_finder.plugin_api.background import ParameterSpec, Scalar, normalize_parameters
+from vibrational_finder.interface_model.method_editor import editor_parameters
+from vibrational_finder.interface_model.plugin_presentation import panel_result_views
+from vibrational_finder.plugin_api.background import ParameterSpec, Scalar
 from vibrational_finder.plugin_api.ui import PanelDescriptor, PanelResultView
 from vibrational_finder.plugin_host.presentation_dispatch import PresentationAction
 
@@ -38,14 +40,11 @@ class _ParameterForm(QWidget):
             self._edits[field.id] = edit
 
     def values(self) -> dict[str, Scalar]:
-        values = {}
-        for field in self._schema:
-            text = self._edits[field.id].text().strip()
-            try:
-                values[field.id] = int(text) if field.kind == "integer" else float(text)
-            except ValueError as exc:
-                raise ValueError(f"{field.label}: enter a valid {field.kind}.") from exc
-        return normalize_parameters(self._schema, values)
+        return editor_parameters(self, {key: edit.text().strip() for key, edit in self._edits.items()})
+
+    @property
+    def parameters(self):
+        return self._schema
 
 
 class PluginPanelView(QWidget):
@@ -90,12 +89,8 @@ class PluginPanelView(QWidget):
 
             button.clicked.connect(execute)
             layout.addWidget(group)
-        for result in panel.result_views[:12] if isinstance(panel.result_views, tuple) else ():
-            if not isinstance(result, PanelResultView) or result.renderer not in ("summary", "table", "plot"):
-                continue
-            if not isinstance(result.title, str):
-                continue
-            button = QPushButton((result.title[:256] or "View saved result").replace("&", "&&"))
+        for result in panel_result_views(panel):
+            button = QPushButton(result.title.replace("&", "&&"))
             button.clicked.connect(lambda _checked=False, selected=result: show_result(selected))
             layout.addWidget(button)
         if close is not None:

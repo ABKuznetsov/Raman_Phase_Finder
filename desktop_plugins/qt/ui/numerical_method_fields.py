@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections import Counter
-
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QWidget
 
-from vibrational_finder.plugin_api.background import MethodRef, normalize_parameters
-from vibrational_finder.plugin_host.background_releases import BackgroundMethodSpec
+from vibrational_finder.plugin_api.background import MethodRef
+from vibrational_finder.interface_model.method_editor import editor_parameters, method_choices
+from vibrational_finder.plugin_api.frontend import ProcessingMethod
 
 
 def select_method_choice(combo: QComboBox, method: MethodRef) -> bool:
@@ -21,19 +20,14 @@ def select_method_choice(combo: QComboBox, method: MethodRef) -> bool:
 
 
 def refresh_method_choices(
-    combo: QComboBox, native_count: int, methods: tuple[BackgroundMethodSpec, ...],
+    combo: QComboBox, native_count: int, methods: tuple[ProcessingMethod, ...],
 ) -> None:
     selected = combo.currentData()
-    labels = [f"{spec.label} ({spec.method.version})" for spec in methods]
-    distinct = Counter(label.casefold() for label in labels)
     with QSignalBlocker(combo):
         while combo.count() > native_count:
             combo.removeItem(native_count)
-        for label, spec in zip(labels, methods, strict=True):
-            method = spec.method
-            if distinct[label.casefold()] > 1:
-                label += f" — {method.plugin_id} / {method.contribution_id}"
-            combo.addItem(label, method)
+        for label, spec in method_choices(methods):
+            combo.addItem(label, spec.method)
         combo.setCurrentIndex(next((i for i in range(combo.count()) if combo.itemData(i) == selected), 0))
 
 
@@ -44,11 +38,11 @@ class NumericalMethodFields(QWidget):
         super().__init__()
         self.form = QFormLayout(self)
         self.form.setContentsMargins(0, 0, 0, 0)
-        self._spec: BackgroundMethodSpec | None = None
+        self._spec: ProcessingMethod | None = None
         self._fields: dict[str, QLineEdit] = {}
         self.hide()
 
-    def select(self, spec: BackgroundMethodSpec | None) -> None:
+    def select(self, spec: ProcessingMethod | None) -> None:
         if self._spec == spec:
             return
         self._spec = spec
@@ -70,11 +64,4 @@ class NumericalMethodFields(QWidget):
     def parameters(self, method: MethodRef) -> dict[str, float | int]:
         if self._spec is None or self._spec.method != method:
             raise ValueError("Select an external method first.")
-        values = {}
-        for field in self._spec.parameters:
-            text = self._fields[field.id].text()
-            try:
-                values[field.id] = int(text) if field.kind == "integer" else float(text)
-            except ValueError as exc:
-                raise ValueError(f"{field.label}: enter a valid {field.kind}.") from exc
-        return normalize_parameters(self._spec.parameters, values)
+        return editor_parameters(self._spec, {key: edit.text() for key, edit in self._fields.items()})

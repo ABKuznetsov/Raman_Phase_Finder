@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 
 APP_NAME = "Raman Phase Finder"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 HOST_VERSION = os.environ.get("RAMAN_HOST_VERSION", APP_VERSION)
 AUTHOR = "Artem B. Kuznetsov"
 INSTITUTE = "Institute of Geology and Mineralogy SB RAS"

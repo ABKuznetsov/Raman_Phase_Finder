@@ -6,7 +6,11 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from vibrational_finder.services.reference_card_io import read_reference_card, validate_reference_card, write_json_atomic
+from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.component_store import file_lock
+from vibrational_finder.services.reference_card_io import (
+    read_reference_card, reference_revision, validate_reference_card, write_json_atomic,
+)
 
 
 _LIBRARY_FORMAT = "vibrational-user-library"
@@ -17,6 +21,7 @@ class UserReferenceStore:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.path = root / "user_library.json"
+        self._lock_path = root / "user_library.lock"
 
     def _load(self) -> dict[str, dict]:
         try:
@@ -62,16 +67,26 @@ class UserReferenceStore:
         with _LOCK:
             records, migrated = self._collect()
             if migrated and migrate:
-                self._write(records)
+                with file_lock(self._lock_path):
+                    records, migrated = self._collect()
+                    if migrated:
+                        self._write(records)
             return records
 
-    def save(self, payload: dict, *, card_id: str | None = None, migrate: bool = True) -> str:
+    def save(
+        self, payload: dict, *, card_id: str | None = None, migrate: bool = True, expected_revision: str | None = None,
+    ) -> str:
         validate_reference_card(payload)
-        with _LOCK:
+        with _LOCK, file_lock(self._lock_path):
             records = self._collect()[0] if migrate else self._load()
             if card_id is not None and card_id not in records:
                 raise ValueError("This reference no longer exists in the user library.")
+            if expected_revision is not None and (
+                card_id is None or expected_revision != reference_revision(records[card_id])
+            ):
+                raise ValueError("This reference changed in another editor. Reopen it before saving.")
             identifier = card_id or uuid4().hex
             records[identifier] = payload
+            checkpoint()
             self._write(records)
             return identifier
