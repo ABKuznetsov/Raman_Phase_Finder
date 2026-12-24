@@ -152,6 +152,9 @@ class RamanMapReader:
         )
 
 
+_VOLUME_AXES = (("z", "um"), ("y", "um"), ("x", "um"), ("raman-shift", "cm-1"))
+
+
 class RamanVolumeReader:
     """Read calibrated Z/XY selections from a trusted (Z, Y, X, Raman shift) manifest.
 
@@ -164,6 +167,13 @@ class RamanVolumeReader:
         raman_shift: Sequence[float], *, x_um: Sequence[float], y_um: Sequence[float], z_um: Sequence[float],
         intensity_unit: str, dtype: _DType = "f64", max_output_bytes: int = _DEFAULT_ROI_LIMIT,
     ) -> None:
+        self._configure(shape, raman_shift, x_um, y_um, z_um, dtype, intensity_unit)
+        array = _chunked_array(store, manifest, shape, dtype, max_output_bytes)
+        self._blocks = lambda: store.iter_blocks(manifest)
+        self._read = lambda slices: run_core_task(
+            lambda: array.read(slices), memory_bytes=array.plan(slices).working_bytes)
+
+    def _configure(self, shape, raman_shift, x_um, y_um, z_um, dtype, intensity_unit):
         _validate_shape(shape, 4)
         if dtype not in ("f32", "f64") or not isinstance(intensity_unit, str):
             raise ValueError("Expected a supported Raman map dtype and text intensity unit.")
@@ -172,13 +182,55 @@ class RamanVolumeReader:
         self._y = _spatial_axis(y_um, height, "Y")
         self._z = _spatial_axis(z_um, depths, "Z")
         self._axis = _calibrated_axis(raman_shift, count)
-        self._array = _chunked_array(store, manifest, shape, dtype, max_output_bytes)
+        self._shape = shape
         self._dtype = dtype
-        self._intensity_unit = intensity_unit
+        self.intensity_unit = intensity_unit
 
     @property
     def shape(self) -> tuple[int, int, int, int]:
-        return self._array.descriptor.shape
+        return self._shape
+
+    def export_grid(self, path):
+        from scientific_core.data import ScientificAxis, ScientificDataDescriptor
+        from vibrational_finder.plugin_host.scientific_sdk import export_grid
+
+        vectors = (self._z, self._y, self._x, self._axis)
+        axes = tuple(ScientificAxis(key, unit, -1 if values[-1] < values[0] else 1)
+                     for (key, unit), values in zip(_VOLUME_AXES, vectors))
+        labels = ScientificDataDescriptor("intensity", self.intensity_unit, axes)
+        if self._blocks is None:
+            raise ValueError("This volume is already stored as a Core grid.")
+        return export_grid(path, self._blocks(), labels, vectors, dtype=self._dtype)
+
+    @classmethod
+    def from_file(cls, file):
+        """Borrow an open ProjectFile. Only axis vectors and requested windows are read."""
+        entries = file.arrays()
+        arrays = {ref: desc for ref, desc, _ in entries}
+        candidates = [(ref, d, labels) for ref, d, labels in entries if labels and len(d.shape) == 4
+                      and labels.quantity == "intensity" and d.byte_order == "little"
+                      and tuple((a.quantity, a.unit) for a in labels.axes) == _VOLUME_AXES]
+        if len(candidates) != 1:
+            raise ValueError("Select a single calibrated Raman volume.")
+        ref, desc, labels = candidates[0]
+        grid = file.grid(ref)
+        if grid is None or grid.missing or grid.uncertainty:
+            raise ValueError("For masked or uncertain samples use the SDK read_grid function.")
+        if desc.dtype not in _FORMATS or desc.item_size != _FORMATS[desc.dtype][1]:
+            raise ValueError("Unsupported volume precision.")
+        def vector(key, n):
+            d = arrays[key]
+            if (d.dtype, d.item_size, d.byte_order, d.shape) != ("f64", 8, "little", (n,)):
+                raise ValueError("Invalid volume calibration.")
+            raw = file.read_array(key, (slice(0, n),), max_output_bytes=_DEFAULT_ROI_LIMIT).payload
+            return unpack_from(f"<{n}d", raw)
+        z, y, x, shift = (vector(k, n) for k, n in zip(grid.coordinates, desc.shape, strict=True))
+        self = cls.__new__(cls)
+        self._configure(desc.shape, shift, x, y, z, desc.dtype, labels.unit)
+        self._blocks = None
+        self._read = lambda slices: run_core_task(
+            lambda: file.read_array(ref, slices, max_output_bytes=_DEFAULT_ROI_LIMIT))
+        return self
 
     @property
     def x_um(self) -> tuple[float, ...]:
@@ -209,10 +261,10 @@ class RamanVolumeReader:
         x = _bounded(columns, width)
         shift = _bounded(channels, count)
         slices = (slice(z_index, z_index + 1), y, x, shift)
-        selected = run_core_task(lambda: self._array.read(slices), memory_bytes=self._array.plan(slices).working_bytes)
+        selected = self._read(slices)
         region = RamanMapRegion(
             (y.start, x.start, shift.start), selected.shape[1:], self._axis[shift],
-            self._intensity_unit, self._dtype, selected.payload,
+            self.intensity_unit, self._dtype, selected.payload,
         )
         return RamanVolumeSlice(z_index, self._z[z_index], self._x[x], self._y[y], region)
 

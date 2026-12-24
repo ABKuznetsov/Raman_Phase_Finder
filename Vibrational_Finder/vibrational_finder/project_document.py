@@ -13,7 +13,7 @@ from vibrational_finder.core.incremental_processing import ProcessingSession
 from vibrational_finder.core.map_results import MapResults
 from vibrational_finder.core.models import SignalTrace
 from vibrational_finder.interface_model.commands import Command
-from vibrational_finder.interface_model.workspace_actions import VISIBILITY
+from vibrational_finder.interface_model.workspace_actions import UI_FIELDS, VISIBILITY
 from vibrational_finder.models import ObservedSpectrum, SpectralBand
 from vibrational_finder.project_model import append_observed_spectrum
 from vibrational_finder.project_state import VibrationalProjectState
@@ -69,27 +69,18 @@ class ProjectSaveRequest:
         return save_project(self.snapshot, self.path, overwrite=self.overwrite)
 
 
-@dataclass(frozen=True, slots=True)
-class _ImportStep:
-    spectrum_id: str
-    prior_active_id: str | None
-    prior_content_revision: int
-
-
 @dataclass(slots=True)
 class ProjectDocument:
-    """Runtime lifecycle state around the portable spectroscopy project model."""
+    """A working view of one Core project plus its save location and transient tools."""
 
     state: VibrationalProjectState
     path: Path | None = None
-    revision: int = 0
     saved_revision: int = 0
     _generation: object = field(default_factory=ProcessingSession, init=False, repr=False, compare=False)
     map_results: MapResults = field(default_factory=MapResults, init=False, repr=False, compare=False)
-    _content_revision: int = field(init=False, repr=False, compare=False)
     _saved_content_revision: int = field(init=False, repr=False, compare=False)
-    _import_history: list[_ImportStep] = field(default_factory=list, init=False, repr=False, compare=False)
     _analysis_mode: str = field(init=False, repr=False, compare=False)
+    _recipes: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _workbench: CoreWorkbench | None = field(default=None, init=False, repr=False, compare=False)
     band_selection: tuple[str, SpectralBand] | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -99,9 +90,12 @@ class ProjectDocument:
             from vibrational_finder.interface_model.workbench import CoreWorkbench
 
             self._workbench = CoreWorkbench(self.state)
+        self._workbench.history.recovery = True
         return self._workbench
 
     def close_workbench(self) -> None:
+        self._recipes.clear()
+        self.state._scp_session = None
         if self._workbench is not None:
             self._workbench.close()
             self._workbench = None
@@ -119,42 +113,53 @@ class ProjectDocument:
         self.sync_spectrum_index()
 
     def workspace_edit(self, command: str, value):
-        """A standalone document has no desktop or external SDK dependency."""
-        return self._workbench.edit(command, value) if self._workbench is not None else value
+        committed = self._workbench.edit(command, value)
+        if command == VISIBILITY:
+            self.state.visible_observed_keys = committed
+        else:
+            setattr(self.state.ui, UI_FIELDS[command], committed)
 
     def __post_init__(self) -> None:
         self.state.normalize()
         self._restore_analysis_mode()
         if self.path is not None:
             self.path = Path(self.path).absolute()
-        self._content_revision = self.revision
         self._saved_content_revision = self.saved_revision
+        from vibrational_finder.interface_model.workbench import CoreWorkbench
+        self._workbench = CoreWorkbench(self.state)
+
+    @property
+    def revision(self):
+        return self._workbench.history.revision
+
+    @property
+    def _content_revision(self):
+        return self._workbench.history.entry()["content"]
 
     @property
     def dirty(self) -> bool:
-        return self.revision != self.saved_revision
+        return self._content_revision != self._saved_content_revision
 
     def replace_state(self, state: VibrationalProjectState, *, path: Path | None) -> None:
         state.normalize()
         replacement = type(self._workbench)(state) if self._workbench is not None else None
+        if replacement is not None:
+            replacement.history.recovery = self._workbench.history.recovery
         self.close_workbench()
         self._workbench = replacement
         self.state = state
         self._restore_analysis_mode()
         self.path = Path(path).absolute() if path is not None else None
-        self.revision = 0
         self.saved_revision = 0
-        self._content_revision = 0
         self._saved_content_revision = 0
         self._generation = ProcessingSession()
         self.band_selection = None
         self.map_results = MapResults()
-        self._import_history.clear()
 
     def active_spectrum(self, view: str = "project") -> ObservedSpectrum | None:
         key = self.state.active_spectrum_key
         if self._workbench is not None or view != "project":
-            key = self.workbench.selected_id(view)
+            key = self._workbench.selected_id(view)
         return self._spectrum_by_id(key)
 
     def focus_spectrum(self, spectrum_id: str | None) -> ObservedSpectrum | None:
@@ -178,30 +183,25 @@ class ProjectDocument:
         visible = self._visible_ids(spectrum_ids)
         if visible == self.state.visible_observed_keys:
             return False
-        self.state.visible_observed_keys = set(self.workspace_edit(VISIBILITY, sorted(visible)))
-        self.mark_changed()
+        self.workspace_edit(VISIBILITY, sorted(visible))
         return True
 
     def set_display_mode(self, mode: str) -> bool:
         if self.state.ui.display_mode == mode:
             return False
-        self.state.ui.display_mode = self.workspace_edit(Command.DISPLAY_MODE, mode)
-        self.mark_changed()
+        self.workspace_edit(Command.DISPLAY_MODE, mode)
         return True
 
     def set_display_offset(self, percent: int) -> bool:
         if self.state.ui.multi_offset == percent:
             return False
-        self.state.ui.multi_offset = self.workspace_edit(Command.DISPLAY_OFFSET, percent)
-        self.mark_changed()
+        self.workspace_edit(Command.DISPLAY_OFFSET, percent)
         return True
 
     def set_display_normalization(self, enabled: bool) -> bool:
         if (self.state.ui.normalization_mode != "none") == enabled:
             return False
-        enabled = self.workspace_edit(Command.NORMALIZE_DISPLAY, enabled)
-        self.state.ui.normalization_mode = "max" if enabled else "none"
-        self.mark_changed()
+        self.workspace_edit(Command.NORMALIZE_DISPLAY, enabled)
         return True
 
     @property
@@ -221,76 +221,80 @@ class ProjectDocument:
             mode = "auto" if active is not None and (active.residual_results or active.saved_gain is not None) else "search"
         self._analysis_mode = mode
 
-    def capture_workspace(
-        self, *, visible_spectrum_ids: Iterable[str], display_mode: str, offset_percent: int,
-        normalized: bool, aspect_mode: str, tree_expansion: Mapping[str, bool],
-    ) -> VibrationalProjectState:
-        """Capture adapter values for saving without registering a new edit."""
-        state = self.state
-        state.visible_observed_keys = self._visible_ids(visible_spectrum_ids)
-        ui = state.ui
-        ui.display_mode = display_mode
-        ui.multi_offset = offset_percent
-        ui.normalization_mode = "max" if normalized else "none"
-        ui.plot_view_settings = {**deepcopy(ui.plot_view_settings), "aspect_mode": aspect_mode}
-        ui.tree_expansion_state = dict(tree_expansion)
-        ui.search_mode = "auto" if self.analysis_mode == "auto" else "search"
-        self.normalize_workspace()
-        return state
+    def recovery_status(self, *, retry=False):
+        if self._workbench is None:
+            return "durable"
+        history = self._workbench.history
+        return history.retry() if retry else history.status
+
+    def navigate(self, direction):
+        self._restore(self._workbench.history.move(direction))
+
+    def _restore(self, restored):
+        restored._file_token = self.state._file_token
+        restored._scp_session = self.state._scp_session
+        restored._legacy_archive = self.state._legacy_archive
+        self.state = restored
+        self._generation = ProcessingSession()
+        self._recipes.clear()
+        self.map_results = MapResults()
+        self.band_selection = None
+        if self._content_revision == self._saved_content_revision:
+            self.saved_revision = self.revision
+        self._restore_analysis_mode()
+        self.sync_spectrum_index()
 
     def mark_changed(self) -> None:
         """A non-import edit sets a new content revision and ends import undo."""
-        self.revision += 1
-        self._content_revision = self.revision
-        self._import_history.clear()
+        self._commit("edit")
+
+    def _commit(self, kind):
+        history = self._workbench.history
+        try:
+            history.record(self.state, kind)
+        except Exception:
+            # Drop uncommitted adapter changes if validation or Core admission failed.
+            self._restore(history.project_view())
+            raise
 
     def mark_saved(self, path: Path, *, revision: int | None = None) -> None:
         self.path = Path(path).absolute()
         self.saved_revision = self.revision if revision is None else revision
         self._saved_content_revision = self._content_revision if self.saved_revision == self.revision else self.saved_revision
+        if self._workbench is not None:
+            self._workbench.history.saved_content(self._saved_content_revision)
 
     @property
     def can_undo_import(self) -> bool:
-        return bool(self._import_history)
+        return self._workbench.history.entry()["kind"] == "import"
 
     def import_observed(self, spectrum: ObservedSpectrum, *, metadata: Mapping[str, str] | None = None) -> None:
-        existing_active = self.state.active_spectrum_key
-        previous_content = self._content_revision
         append_observed_spectrum(self.state, spectrum)
         if metadata:
             self.state.sample_metadata[spectrum.id] = dict(metadata)
         self.state.active_spectrum_key = spectrum.id
         self.sync_spectrum_index()
-        self.revision += 1
-        self._content_revision = self.revision
-        self._import_history.append(_ImportStep(spectrum.id, existing_active, previous_content))
+        self._commit("import")
 
     def undo_import(self) -> bool:
-        if not self._import_history:
+        if not self.can_undo_import:
             return False
-        step = self._import_history.pop()
-        state = self.state
-        spectrum_id = step.spectrum_id
-        state.raman_spectra = [item for item in state.raman_spectra if item.id != spectrum_id]
-        state.spectrum_order_ids.remove(spectrum_id)
-        state.visible_observed_keys.discard(spectrum_id)
-        state.original_observed.pop(spectrum_id, None)
-        state.sample_metadata.pop(spectrum_id, None)
-        if state.active_spectrum_key == spectrum_id:
-            state.active_spectrum_key = step.prior_active_id
-        self.sync_spectrum_index()
-        self.revision += 1
-        self._content_revision = step.prior_content_revision
-        if self._content_revision == self._saved_content_revision:
-            self.saved_revision = self.revision
+        self.navigate("undo")
         return True
 
     def prepare_save(self, path: str | Path | None = None, *, overwrite: bool = True) -> ProjectSaveRequest:
         target = Path(path).absolute() if path is not None else self.path
         if target is None:
             raise ValueError("A project path is required for the first save.")
+        # Legacy plugin callbacks can still modify the working view directly.
+        # Publish such changes once, then export the selected immutable Core revision.
+        self._workbench.history.record(self.state, "sync")
+        snapshot = self._workbench.history.project_view(exporting=True)
+        snapshot._file_token = self.state._file_token
+        snapshot._scp_session = self.state._scp_session
+        snapshot._legacy_archive = self.state._legacy_archive
         return ProjectSaveRequest(
-            snapshot_project(self.state), target, overwrite, self.revision, self._content_revision, self._generation,
+            snapshot, target, overwrite, self.revision, self._content_revision, self._generation,
         )
 
     def complete_save(self, request: ProjectSaveRequest, saved: Path) -> bool:
@@ -300,7 +304,13 @@ class ProjectDocument:
             from vibrational_finder.io.project_sqlite import rebind_axes
 
             rebind_axes(self.state, saved)
+        self.state._scp_session = request.snapshot._scp_session
         self.state._file_token = request.snapshot._file_token
+        if request.snapshot.plugin_data:
+            saved_assets = {a: a for a in request.snapshot.plugin_data}
+            self.state.plugin_data = tuple(saved_assets.get(a, a) for a in self.state.plugin_data)
+            if self._workbench is not None:
+                self._workbench.history.rebind_assets(saved_assets)
         if request.snapshot.maps:
             # A user can select a different region while a save is in flight.
             from dataclasses import replace
@@ -317,5 +327,7 @@ class ProjectDocument:
         self.state._legacy_archive = False
         self.path = saved
         self._saved_content_revision = request.content_revision
+        if self._workbench is not None:
+            self._workbench.history.saved_content(self._saved_content_revision)
         self.saved_revision = self.revision if request.content_revision == self._content_revision else request.revision
         return True

@@ -76,7 +76,10 @@ def _download_options() -> set[str]:
 
     if offline() or not reachable("https://pypi.org/simple/numpy/"):
         return set()
-    available = {"numpy", "scipy", "formats"}
+    available = {"numpy", "scipy"}
+    # A partial PyPI outage for instrument readers must not block a basic Qt launch.
+    if sys.platform != "darwin" or reachable("https://pypi.org/simple/h5py/"):
+        available.add("formats")
     if reachable("https://pypi.org/simple/pyside6-essentials/") and reachable("https://pypi.org/simple/pyqtgraph/"):
         available.add("qt")
     return available
@@ -95,18 +98,20 @@ def selection(options: set[str], removed: str = "") -> set[str]:
 
 def inventory(root: Path, sci: Path):
     """Keep environments separate when checking whether a download is needed."""
-    from setup_runtime import _candidate_roots, active_packages
-    from runtime_candidates import environment_info
+    from setup_runtime import _candidate_roots
+    from runtime_candidates import environment_info, legacy_packages, managed_runtime
 
     common = [Path(sys.executable)]
     cache = {}
     result = {}
     for frontend in ("qt", "tkinter"):
-        paths = [_python(home) for home in _candidate_roots(root, sci, frontend)]
+        paths = [_python(home) for home in _candidate_roots(sci)]
+        if sys.platform == "darwin" and (bound := managed_runtime(sci, frontend)):
+            paths.insert(0, bound)
         result[frontend] = []
         for path in paths or common:
             if path not in cache:
-                cache[path] = environment_info(path, active_packages(sci, path))
+                cache[path] = environment_info(path, legacy_packages(sci, path))
             if cache[path].get("python"):
                 result[frontend].append(cache[path])
     return result
@@ -291,7 +296,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
               foreground="#bf3450")
     auto_qt = first_run and not error
     if auto_qt and not offline():
-        current = current | {"qt", "formats"}
+        current = current | {"qt"}
     local_qt = local_formats = False
     flags = {k: tk.BooleanVar(win, k in current) for k in OPTIONS}
     desktop_choices = {}
@@ -320,7 +325,8 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
             if found:
                 note = "Библиотеки найдены в Sci. Проверим их при запуске." if ru else "Packages found in Sci. Raman will verify them at startup."
             else:
-                note = "Недостающие библиотеки установятся через pip." if ru else "Missing packages will be installed via pip."
+                note = ("Недостающие библиотеки установятся в общую среду Sci."
+                        if ru else "Missing packages will be installed in the shared Sci environment.")
         details.configure(text=note)
         fit()
 
@@ -351,6 +357,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         "qt": t("Preparing Qt interface…"),
         "check": t("Checking environments…"),
         "pip": "Подключаемся к PyPI…" if ru else "Connecting to PyPI…",
+        "manager": "Sci Manager готовит окружение…" if ru else "Sci Manager is preparing the environment…",
         "resolve": "Проверяем зависимости" if ru else "Resolving dependencies",
         "download": "Скачиваем" if ru else "Downloading",
         "cached": "Берём из кэша" if ru else "Using cached package",
@@ -382,7 +389,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
             events.put(("done", result))
 
     def waiting_for_qt():
-        return check_downloads and auto_qt and not local_formats and (
+        return check_downloads and auto_qt and not local_qt and (
             checking or ("qt" not in available and environments is None)
         )
 
@@ -391,7 +398,10 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
             use_qt = local_qt or "qt" in available
             for key in ("qt", "numpy", "scipy"):
                 flags[key].set(use_qt)
-            flags["formats"].set(use_qt and (local_formats or "formats" in available))
+            # A clean Mac uses the bundled Python. Never propose changing a shared
+            # pandas 3 installation to satisfy an optional instrument reader.
+            fresh_mac = mac_package and not (sci / "env").exists() and not local_qt
+            flags["formats"].set(use_qt and (local_formats or (fresh_mac and "formats" in available)))
             refresh()
         else:
             controls(not busy)
@@ -482,6 +492,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                     else:
                         phase = steps[value]
             elif stop.is_set() or kind == "done":
+                bar.stop()
                 if not stop.is_set():
                     answer = value, workers.current()
                 win.destroy()
@@ -491,10 +502,11 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 bar.grid_remove()
                 status.set("")
                 if mac_package or (check_downloads and flags["qt"].get()):
-                    for key in downloads:
-                        flags[key].set(False)
-                    refresh()
                     value = ("Можно запустить Tk без загрузок. " if ru else "You can start Tk without downloads. ") + value
+                if mac_package and flags["formats"].get():
+                    hint = ("Для повтора без приборных форматов снимите галочку «Дополнительные форматы». "
+                            if ru else "To retry without instrument readers, uncheck Additional import formats. ")
+                    value = hint + value
                 failure.set(value[:320])
                 error_label.grid()
                 fit()

@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import partial
 
+from vibrational_finder.plugin_api.project_storage import PROJECT_SCOPES
 from vibrational_finder.cancellation import JobCancelled
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.plugin_api.background import SpectrumView, normalize_parameters
@@ -13,6 +14,7 @@ from vibrational_finder.plugin_api.common import BandView
 from vibrational_finder.plugin_api.runtime import RUNTIME_INVOKE, InvocationContinuation, InvocationResult
 from vibrational_finder.plugin_api.ui import ActionRequest, ActionResult, UIContext
 from vibrational_finder.plugin_host.analysis_dispatch import AnalysisDispatcher
+from vibrational_finder.plugin_host.project_storage import StorageSession
 from vibrational_finder.plugin_host.data_access import DataAccessSession
 from vibrational_finder.plugin_host.presentation_dispatch import PresentationAuthorization, PresentationDispatcher
 from vibrational_finder.plugin_host.runtime_invoke import InvocationSession, PendingInvocation
@@ -86,8 +88,11 @@ def prepare_action(dispatcher, route, document, spectrum, values, releases):
             ScientificStepExecutor(releases(), AnalysisDispatcher(registry=dispatcher.registry, store=dispatcher.store)),
             snapshot, require_current_data,
         )
+    storage = None
+    if document is not None and any(authorization.allows(s) for s in PROJECT_SCOPES):
+        storage = StorageSession(authorization, document.state.plugin_data, require_current_data)
     return PresentationRun(authorization, ActionRequest(context, parameters), generation, revision, spectrum,
-                           runtime=runtime, data_access=data_access)
+                           runtime=runtime, data_access=data_access, storage=storage)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +104,11 @@ class PresentationRun:
     spectrum: ObservedSpectrum | None = field(repr=False, compare=False)
     runtime: InvocationSession | None = field(default=None, repr=False, compare=False)
     data_access: DataAccessSession | None = field(default=None, repr=False, compare=False)
+    storage: StorageSession | None = field(default=None, repr=False, compare=False)
+
+    def commit_storage(self, document):
+        if self.storage is not None:
+            self.storage.commit(document)
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,7 +172,7 @@ class PresentationWork:
             data = stack.enter_context(run.data_access.open()) if run.data_access is not None else None
             result = self.dispatcher.invoke_authorized(
                 run.authorization, run.request, runtime=collector.runtime if collector is not None else None,
-                data=data,
+                data=data, storage=stack.enter_context(run.storage.open()) if run.storage else None,
                 continuation=stage.resume.result if stage.resume is not None else None,
                 on_result=stage.resume.callback if stage.resume is not None else None,
             )

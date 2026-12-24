@@ -285,6 +285,14 @@ _PAYLOAD_KINDS = {
 ARTIFACT_KINDS = frozenset(_PAYLOAD_KINDS.values())
 
 
+def artifact_kind(payload: ArtifactPayload) -> str:
+    """Resolve only canonical typed outputs, never opaque plugin bytes."""
+    try:
+        return _PAYLOAD_KINDS[type(payload)]
+    except KeyError as exc:
+        raise ValueError("Expected a standard scientific result.") from exc
+
+
 def _check_ref(ref: object) -> None:
     if (type(ref) is not ArtifactRef or type(ref.id) is not str or not _KEY.fullmatch(ref.id)
             or type(ref.kind) is not str or ref.kind not in ARTIFACT_KINDS):
@@ -361,7 +369,7 @@ class ScientificArtifact:
 
     def __post_init__(self) -> None:
         _check_ref(self.ref)
-        if self.ref.kind != _PAYLOAD_KINDS.get(type(self.payload)):
+        if self.ref.kind != artifact_kind(self.payload):
             raise ValueError("The artifact kind does not match its result payload.")
         _text(self.title, _LABEL_LIMIT, "Artifact title", required=True)
         _check_method(self.method)

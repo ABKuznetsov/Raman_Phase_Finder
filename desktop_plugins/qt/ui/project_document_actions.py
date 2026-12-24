@@ -391,15 +391,9 @@ class ProjectDocumentActionsMixin:
         return saved
 
     def collect_project_state(self) -> VibrationalProjectState:
-        display = self._plot_display_settings()
-        return self.document.capture_workspace(
-            visible_spectrum_ids=self.project.visible_observed_keys,
-            display_mode=display.mode,
-            offset_percent=display.offset_percent,
-            normalized=display.normalized,
-            aspect_mode=self._plot_aspect_mode(),
-            tree_expansion=self.project_tree.expansion_state(),
-        )
+        # Commands already committed plot settings and selection. Only expansion is local.
+        self.project.ui.tree_expansion_state = dict(self.project_tree.expansion_state())
+        return self.project
 
     def apply_project_state(
         self, state: VibrationalProjectState, *, path: Path | None = None, take_ownership: bool = False,
@@ -414,6 +408,22 @@ class ProjectDocumentActionsMixin:
         self._cancel_project_workflow()
         restored = state if take_ownership else snapshot_project(state)
         self.document.replace_state(restored, path=path)
+        self._display_document()
+
+    def navigate_project(self, direction):
+        if not self.document.workbench.history.available(direction):
+            return
+        self._cancel_folder_import(announce=False)
+        self._cancel_project_open()
+        self._cancel_project_workflow()
+        try:
+            self.document.navigate(direction)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return
+        self._display_document()
+
+    def _display_document(self):
         self.project = self.document.state
         if hasattr(self, "_analysis_project_replaced"):
             self._analysis_project_replaced()

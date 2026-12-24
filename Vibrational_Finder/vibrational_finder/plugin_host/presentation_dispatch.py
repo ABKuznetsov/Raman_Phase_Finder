@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 
+from vibrational_finder.plugin_api.project_storage import PROJECT_SCOPES
 from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.core.app_paths import app_data_root
 from vibrational_finder.plugin_api.background import MethodRef, ParameterSpec, normalize_parameters
@@ -49,7 +50,7 @@ class PresentationAuthorization:
     workspace_id: str | None = None
 
     def allows(self, scope: str) -> bool:
-        if scope in (RUNTIME_INVOKE, *ARTIFACT_PAYLOAD_READ_SCOPES) and (
+        if scope in (RUNTIME_INVOKE, *ARTIFACT_PAYLOAD_READ_SCOPES, *PROJECT_SCOPES) and (
             self.entry.release is None or self.grants is None
         ):
             return False
@@ -335,6 +336,7 @@ class PresentationDispatcher:
         *, compute: HostComputeContext | None = None, runtime: RuntimeInvoke | None = None,
         continuation: InvocationResult | None = None, on_result: InvocationContinuation | None = None,
         data: DataAccess | None = None,
+        storage=None,
     ) -> ActionResult:
         checkpoint()
         self.require_current(authorization)
@@ -353,8 +355,10 @@ class PresentationDispatcher:
                 raise ValueError("An action using runtime invocation must implement resume.")
         context = request.context
         scoped = self.require_context(authorization, binding.descriptor.availability, context)
+        if storage is not None and not any(authorization.allows(s) for s in PROJECT_SCOPES):
+            raise PermissionError("Plugin project storage access denied.")
         arguments = ActionRequest(
-            scoped, normalize_parameters(binding.descriptor.parameters, request.parameters), runtime=runtime, data=data,
+            scoped, normalize_parameters(binding.descriptor.parameters, request.parameters), runtime=runtime, data=data, storage=storage,
         )
         compute = HostComputeContext() if compute is None else compute
         try:

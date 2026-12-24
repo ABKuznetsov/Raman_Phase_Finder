@@ -1,7 +1,6 @@
 """Typed desktop edits. Core accepts an immutable value before Raman publishes it."""
 
 import json
-from uuid import uuid4
 
 from vibrational_finder.plot_view_commands import valid_plot_patch
 from .commands import Command
@@ -11,10 +10,30 @@ VISIBILITY = "raman.spectrum.visibility"
 APPEARANCE = "raman.plot.appearance"
 
 
-def register_edits(app, spectrum_refs, project_id):
-    from scientific_core import ObjectId, ObjectRevision, RevisionId, RevisionRef, SchemaRef
+UI_FIELDS = {
+    APPEARANCE: "plot_view_settings",
+    Command.NORMALIZE_DISPLAY: "normalization_mode",
+    Command.DISPLAY_MODE: "display_mode",
+    Command.DISPLAY_OFFSET: "multi_offset",
+}
+
+
+def update_section(key, value, ui):
+    if key == VISIBILITY:
+        return "visible_observed_keys", value
+    field = UI_FIELDS[key]
+    if key == APPEARANCE:
+        ui[field].update(value)
+    elif key == Command.NORMALIZE_DISPLAY:
+        ui[field] = "max" if value else "none"
+    else:
+        ui[field] = value
+    return "ui", ui
+
+
+def register_edits(app, spectrum_refs, project_id, prepare):
+    from scientific_core import SchemaRef
     from scientific_core.commands.actions import Action
-    from scientific_core.project import ProjectChange
     from scientific_core.schema import SchemaDescriptor
 
     def visible(keys):
@@ -36,10 +55,6 @@ def register_edits(app, spectrum_refs, project_id):
         schema = SchemaRef(key, 1)
         app.schemas.register(SchemaDescriptor(schema, title, "json"))
         app.schemas.register_validator(schema, lambda data, check=validate: check(json.loads(data.payload)))
-
-        def prepare(state, parameters, object_id=ObjectId(key)):
-            ref = RevisionRef(object_id, RevisionId(uuid4().hex))
-            return ProjectChange(state.revision, select=(ref,), revisions=(ObjectRevision(ref, parameters),))
 
         app.actions.register(Action(key, title, schema), prepare,
                              available=lambda state: state.revision.project_id == project_id)

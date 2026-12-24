@@ -6,6 +6,7 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 from vibrational_finder.models import ObservedSpectrum
+from vibrational_finder.core.recipe_history import RecipeHistory, cursor_for, history
 from vibrational_finder.plugin_api.background import SpectrumView
 from vibrational_finder.plugin_host.background_history import background_input_digest, spectrum_view_for_background
 from vibrational_finder.processing_state import (
@@ -39,6 +40,7 @@ class PreparedTransform:
     state: SpectrumProcessingState
     original: ObservedSpectrum
     needs_embed: bool
+    change: object
 
 
 class SpectrumProcessingController:
@@ -128,13 +130,14 @@ class SpectrumProcessingController:
             result = replace(current, x=x, y=list(current.y))
         else:
             result, original, needs_embed = self._display_result(spectrum_id, state)
-        return PreparedTransform(generation, revision, result, state, original, needs_embed)
+        change = cursor_for(self.document, spectrum_id).validate(operation)
+        return PreparedTransform(generation, revision, result, state, original, needs_embed, change)
 
     def apply_transform(self, preview: PreparedTransform) -> ObservedSpectrum:
         if preview.generation is not self.document._generation or preview.revision != self.document.revision:
             raise ValueError("The spectrum or project changed. Preview again.")
         return self._commit_result(preview.spectrum.id, preview.spectrum, preview.state,
-                                   preview.original, preview.needs_embed)
+                                   preview.original, preview.needs_embed, change=preview.change)
 
     def phase_subtraction_operation(
         self,
@@ -297,12 +300,13 @@ class SpectrumProcessingController:
         *,
         expected_processing_revision: int,
         expected_input_digest: str,
+        preview=None,
     ) -> ObservedSpectrum:
         """Apply the exact displayed background result to the same live input."""
         if operation.materialized_background is None:
             raise ValueError("The operation does not contain a saved background result.")
         return self._commit_materialized(
-            spectrum_id, operation, expected_processing_revision, expected_input_digest, "background",
+            spectrum_id, operation, expected_processing_revision, expected_input_digest, "background", preview,
         )
 
     def commit_materialized_smoothing(
@@ -312,17 +316,18 @@ class SpectrumProcessingController:
         *,
         expected_processing_revision: int,
         expected_input_digest: str,
+        preview=None,
     ) -> ObservedSpectrum:
         """Apply the exact displayed smoothing result to the same live input."""
         if operation.materialized_smoothing is None:
             raise ValueError("The operation does not contain a saved smoothing result.")
         return self._commit_materialized(
-            spectrum_id, operation, expected_processing_revision, expected_input_digest, "smoothing",
+            spectrum_id, operation, expected_processing_revision, expected_input_digest, "smoothing", preview,
         )
 
     def _commit_materialized(
         self, spectrum_id: str, operation: ProcessingOperation,
-        expected_processing_revision: int, expected_input_digest: str, method: str,
+        expected_processing_revision: int, expected_input_digest: str, method: str, preview,
     ) -> ObservedSpectrum:
         material, samples = operation.materialized, operation.materialized_samples
         if material is None or samples is None:
@@ -337,21 +342,30 @@ class SpectrumProcessingController:
             raise ValueError(f"The spectrum input changed. Preview the {method} again.")
         state = self._state_with_operation(spectrum_id, operation)
         original, needs_embed = self._original(spectrum_id)
-        from vibrational_finder.services.core_background import PreparedBackgroundResult
-
-        background = operation.materialized_background
-        if background is not None and isinstance(background.background_result, PreparedBackgroundResult):
-            accepted = background.background_result.accept(self.document._generation, spectrum_id, revision, background)
-            stored = replace(background, background_result=accepted)
-            state.operations[-1] = replace(operation, materialized_background=stored)
-            samples = accepted.input, accepted.corrected
+        if preview is not None and preview is not operation:
+            raise ValueError("The operation does not match the preview.")
         view, output = samples
         result = replace(current, x=list(view.x), y=list(output))
-        return self._commit_result(spectrum_id, result, state, original, needs_embed)
+        return self._commit_result(spectrum_id, result, state, original, needs_embed, preview=preview)
 
     def can_undo(self, spectrum_id: str) -> bool:
         profile = self._profile(spectrum_id)
         return bool(profile is not None and profile.processing.operations)
+
+    def can_redo(self, spectrum_id):
+        cursor = self.document._recipes.get(spectrum_id)
+        profile = self._profile(spectrum_id)
+        return bool(cursor and profile and cursor.revision == profile.processing.revision
+                    and cursor.session.status()["redo"] is not None)
+
+    def redo(self, spectrum_id):
+        if not self.can_redo(spectrum_id):
+            raise ValueError("No processing step to redo.")
+        profile = self._profile(spectrum_id)
+        cursor = history(self.document, spectrum_id, profile.processing)
+        state = SpectrumProcessingState(list(cursor.target("redo")), profile.processing.revision + 1)
+        result, original, needs_embed = self._display_result(spectrum_id, state)
+        return self._commit_result(spectrum_id, result, state, original, needs_embed, move="redo")
 
     def undo(self, spectrum_id: str) -> ObservedSpectrum:
         current = self._current(spectrum_id)
@@ -359,7 +373,7 @@ class SpectrumProcessingController:
         if profile is None or not profile.processing.operations:
             return current
         state = SpectrumProcessingState(
-            operations=profile.processing.operations[:-1],
+            operations=list(history(self.document, spectrum_id, profile.processing).target("undo")),
             revision=profile.processing.revision + 1,
         )
         samples = profile.processing.operations[-1].materialized_samples
@@ -370,7 +384,7 @@ class SpectrumProcessingController:
             saved_input, _ = samples
             result = replace(current, x=list(saved_input.x), y=list(saved_input.y),
                              x_unit=saved_input.x_unit, y_unit=saved_input.y_unit)
-        return self._commit_result(spectrum_id, result, state, original, needs_embed)
+        return self._commit_result(spectrum_id, result, state, original, needs_embed, move="undo")
 
     def reset(self, spectrum_id: str) -> ObservedSpectrum:
         current = self._current(spectrum_id)
@@ -388,6 +402,7 @@ class SpectrumProcessingController:
         state: SpectrumProcessingState,
         original: ObservedSpectrum,
         needs_embed: bool,
+        *, move=None, preview=None, change=None,
     ) -> ObservedSpectrum:
         spectra = self.project.raman_spectra
         index = next((i for i, spectrum in enumerate(spectra) if spectrum.id == spectrum_id), None)
@@ -395,9 +410,24 @@ class SpectrumProcessingController:
             raise ValueError(f"Unknown observed spectrum: {spectrum_id!r}.")
 
         profile = self.project.profile_states.get(spectrum_id)
-        if profile is None:
-            profile = SpectrumProfileState()
-            self.project.profile_states[spectrum_id] = profile
+        profile = profile or SpectrumProfileState()
+        if move or state.operations:
+            cursor = history(self.document, spectrum_id, profile.processing)
+            if move:
+                cursor.move(move, state.operations)
+            else:
+                # A rolled recipe no longer has the same first step. Rebase before navigating.
+                if len(cursor.current) == MAX_PROCESSING_OPERATIONS:
+                    rebased = RecipeHistory(state)
+                    self.document._recipes[spectrum_id] = rebased
+                    cursor.close()
+                    cursor = rebased
+                else:
+                    cursor.record(state.operations, preview=preview, change=change)
+            cursor.revision = state.revision
+        elif spectrum_id in self.document._recipes:
+            self.document._recipes.pop(spectrum_id).close()
+        self.project.profile_states[spectrum_id] = profile
         spectra[index] = result
         if needs_embed:
             self.project.original_observed[spectrum_id] = deepcopy(original)

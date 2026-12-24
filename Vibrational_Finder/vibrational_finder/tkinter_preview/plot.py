@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from itertools import pairwise
 from math import ceil, floor, isfinite, log10
 from tkinter import font as tkfont
 import tkinter as tk
@@ -14,7 +14,9 @@ from vibrational_finder.band_plot import (
     measured_band_hit, measured_band_size, place_band_label,
 )
 from vibrational_finder.core.display import WindowRefreshRate
-from vibrational_finder.core.plot_runtime import FrameLoop, MotionWindow, ScreenSeries, frame_rate_text
+from vibrational_finder.core.plot_runtime import (
+    FrameLoop, MotionWindow, ScreenSeries, SpectrumRuler, frame_rate_text, sample_range,
+)
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.plot_legends import LegendViewport
 from vibrational_finder.plugin_api.plot_bands import BandLabelView, BandPlotView
@@ -82,6 +84,14 @@ class _Series:
         self._can_sample = self.ascends
         self.label = ""
 
+    def screen(self):
+        if self._can_sample and self._screen is None:
+            # Plugin polylines can contain vertical edges (duplicate X).
+            self._can_sample = all(a < b for a, b in pairwise(self.x))
+            if self._can_sample:
+                self._screen = ScreenSeries(self.x, self.y)
+        return self._screen
+
     def visible_points(self, lo: float, hi: float, pixels: int, *, full: bool = False) -> Iterator[tuple[float, float]]:
         x, y = self.x, self.y
         if not x:
@@ -89,9 +99,8 @@ class _Series:
         if self.ascends:
             if x[0] > hi or x[-1] < lo:
                 return
-            # Keep crossing segments continuous at both viewport edges.
-            start = max(0, bisect_left(x, lo) - 1)
-            end = min(len(x), bisect_right(x, hi) + 1)
+            span = sample_range(x, lo, hi)
+            start, end = span.start, span.stop
         else:
             start, end = 0, len(x)
         bins = max(1, pixels)
@@ -99,13 +108,9 @@ class _Series:
             for i in range(start, end):
                 yield x[i], y[i]
             return
-        if self._can_sample and self._screen is None:
-            # Plugin polylines can contain vertical edges (duplicate X).
-            self._can_sample = all(x[i - 1] < x[i] for i in range(1, len(x)))
-            if self._can_sample:
-                self._screen = ScreenSeries(x, y)
-        if self._screen is not None:
-            yield from self._screen.visible(lo, hi, bins).points
+        screen = self.screen()
+        if screen is not None:
+            yield from screen.visible(lo, hi, bins).points
             return
         # Preserve the original traversal for non-monotone plugin polylines.
         step = ceil((end - start) / bins)
@@ -165,6 +170,7 @@ class SpectrumPlot(ttk.Frame):
         self._canvas = tk.Canvas(self, background=_PAPER, highlightthickness=0, width=520, height=350)
         self._canvas.pack(fill="both", expand=True)
         self._on_cursor = on_cursor
+        self._ruler = SpectrumRuler()
         self._appearance = resolve_plot_view_settings({})
         self._wavelength = None
         self._kind = "raman"
@@ -347,7 +353,11 @@ class SpectrumPlot(ttk.Frame):
     def export_eps(self, path):
         self._canvas.update_idletasks()
         self._draw()
-        self._canvas.postscript(file=str(path), colormode="color")
+        self._canvas.delete("plot-cursor")
+        try:
+            self._canvas.postscript(file=str(path), colormode="color")
+        finally:
+            self._draw_cursor()
 
     def capture_figure(self):
         from .figure_capture import FigureCapture
@@ -409,6 +419,7 @@ class SpectrumPlot(ttk.Frame):
         self._spectrum, self._layers = spectrum, layers
         if new_trace and getattr(self, "_reference_cards", ()):
             self._render_reference_cards()
+        self._leave(None)
         self._series.clear()
         self._marks.clear()
         self._annotations.clear()
@@ -548,10 +559,26 @@ class SpectrumPlot(ttk.Frame):
             self._on_cursor(text)
 
     def _leave(self, _event):
+        self._ruler.reset()
         self._report_cursor("")
         if self._cursor_x is not None:
             self._cursor_x = None
-            self._queue_draw()
+            self._canvas.delete("plot-cursor")
+
+    def _draw_cursor(self):
+        """Update just the temporary lines. Never replot a spectrum for a mouse move."""
+        canvas = self._canvas
+        canvas.delete("plot-cursor")
+        if self._cursor_x is None:
+            return
+        left, top, right, bottom = self._box()
+        lo, hi = self._view[0]
+        if hi <= lo or right <= left or bottom <= top:
+            return
+        for value, dash in ((self._ruler.start, (1, 4)), (self._cursor_x, (3, 3))):
+            if value is not None and lo <= value <= hi:
+                x = left + (value - lo) * (right - left) / (hi - lo)
+                canvas.create_line(x, top, x, bottom, fill=self._axis_color, dash=dash, tags="plot-cursor")
 
     def _motion(self, event: tk.Event) -> None:
         fractions = self._fractions(event)
@@ -562,12 +589,19 @@ class SpectrumPlot(ttk.Frame):
         x = xlo + fractions[0] * (xhi - xlo)
         y = ylo + fractions[1] * (yhi - ylo)
         context = self._wavelength if self._appearance.bottom_axis_scale == "nm" else None
+        main = self._series[0] if self._experiment and self._series else None
+        measuring = event.state & 1 and main and self._layer_visible(main.layer)
+        reading = self._ruler.read(main.screen() if measuring else None, (xlo, xhi), x, context)
+        delta = ""
+        if reading:
+            x, y, delta = reading
         value = plot_axis_value(x, context)
         label = f"{value:.7g}" if value is not None else "—"
-        self._report_cursor(f"x: {label} {'nm' if context else self._spectrum.x_unit}   y: {y:.7g} {self._spectrum.y_unit}".rstrip())
-        if self._appearance.cursor_vertical_line_visible:
-            self._cursor_x = x
-            self._queue_draw()
+        self._report_cursor(f"x: {label} {'nm' if context else self._spectrum.x_unit}   y: {y:.7g} {self._spectrum.y_unit}   {delta}".rstrip())
+        position = x if reading or self._appearance.cursor_vertical_line_visible else None
+        if position is not None or self._cursor_x is not None:
+            self._cursor_x = position
+            self._draw_cursor()
 
     def _double_click(self, event: tk.Event) -> None:
         if self.legends.hit(event.x, event.y) or measured_band_hit(self._band_hits, event.x, event.y):
@@ -872,10 +906,8 @@ class SpectrumPlot(ttk.Frame):
                 x = sx(self._band_drag_x)
                 canvas.create_line(x, top, x, bottom, fill=BAND_LINE, dash=(4, 3))
 
-        if not exporting and settings.cursor_vertical_line_visible and self._cursor_x is not None:
-            x = sx(self._cursor_x)
-            if left <= x <= right:
-                canvas.create_line(x, top, x, bottom, fill=self._axis_color, dash=(3, 3))
+        if not exporting and (settings.cursor_vertical_line_visible or self._ruler.anchor is not None):
+            self._draw_cursor()
         full_width, full_height = self._canvas.winfo_width(), self._canvas.winfo_height()
         for rect in ((0, 0, full_width, top), (0, top, left, bottom),
                      (right, top, full_width, bottom), (0, bottom, full_width, full_height)):

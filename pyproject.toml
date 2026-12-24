@@ -1,6 +1,6 @@
 [project]
 name = "raman-phase-finder"
-version = "1.0.5"
+version = "1.0.6"
 description = "Raman Phase Finder spectroscopy search-match toolkit."
 requires-python = ">=3.11,<3.16"
 dependencies = [
@@ -48,7 +48,7 @@ exclude = ["vibrational_finder.benchmark*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-"vibrational_finder" = ["resources/scientific_core-0.2.1b5-py3-none-any.whl", "resources/plugin-author*.txt", "resources/toolbar.png"]
+"vibrational_finder" = ["resources/scientific_core-0.2.1b6-py3-none-any.whl", "resources/plugin-author*.txt", "resources/toolbar.png"]
 "desktop_plugins.qt.ui" = ["assets/*.svg"]
 "desktop_plugins.ru" = ["messages.json", "update.json"]
 "desktop_plugins.qt" = ["update.json"]

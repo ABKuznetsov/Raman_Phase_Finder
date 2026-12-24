@@ -9,6 +9,7 @@ from pathlib import Path
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.scientific_core_runtime import CORE_VERSION, require_scientific_core
 from vibrational_finder.io.scientific_artifact_codec import decode_artifact_payload, encode_artifact_payload
+from vibrational_finder.metadata import APP_VERSION
 from vibrational_finder.plugin_api.artifacts import (
     ArtifactDiagnostics, ScalarResult, ScientificArtifact, SpectrumResult, TableColumn, TableResult,
 )
@@ -18,6 +19,7 @@ from vibrational_finder.plugin_host.method_catalog import register_artifact_sche
 from vibrational_finder.project_series import new_project_object_id
 
 
+INTENSITY_SUMMARY = MethodRef("raman", "raman.artifacts.intensity-summary", APP_VERSION, None)
 _PROJECT = "raman.intensity-summary"
 _OUTPUTS = (("maximum", "scalar", "Maximum intensity"), ("extrema", "table", "Intensity extrema"))
 
@@ -36,18 +38,20 @@ def summarize_saved_spectrum(
         raise ValueError("Select a saved spectrum for the intensity summary.")
     checkpoint()
     require_scientific_core()
+    from scientific_core.sdk import Application
+
+    with Application() as app:
+        return _summarize(app, source, method)
+
+
+def register_summary(app, method):
     from scientific_core import ContentFingerprint, ObjectId, ObjectRevision, RevisionId, RevisionRef, SchemaRef, Snapshot
     from scientific_core.contracts import OperationContract, Port
     from scientific_core.plugins import Extension
-    from scientific_core.project import ProjectChange
-    from scientific_core.provenance import Binding, MethodIdentity
+    from scientific_core.provenance import MethodIdentity
     from scientific_core.registry import Capability
     from scientific_core.release import Release
-    from scientific_core.runtime import ValidationPolicy
     from scientific_core.schema import SchemaDescriptor
-    from scientific_core.sdk import Application
-
-    app = Application()
     spectrum_schema = register_artifact_schema(app.schemas, "spectrum")
     parameters_schema = SchemaRef("raman.intensity-summary.parameters", 1)
     schemas = {role: register_artifact_schema(app.schemas, kind) for role, kind, _ in _OUTPUTS}
@@ -99,9 +103,6 @@ def summarize_saved_spectrum(
             for role, payload in (("maximum", maximum), ("extrema", extrema))
         )
 
-    opened = app.store.create(_PROJECT)
-    frozen = ObjectRevision(new_ref(source.ref.id), Snapshot(spectrum_schema, _encoded(source.payload)))
-    app.commands.apply("capture-saved-spectrum", ProjectChange(opened.revision, revisions=(frozen,)))
     app.contracts.register(contract)
     code = Path(__file__).read_bytes()
     fingerprint = ContentFingerprint("raw-bytes-v1", sha256(code).hexdigest())
@@ -112,11 +113,24 @@ def summarize_saved_spectrum(
     )
     app.plugins.install(Extension(release, ((capability, calculate),)), code)
     app.permissions.grant(release, "execute", contract.ref)
-    app.permissions.grant(release, "read", frozen.ref)
+    return app.plugins.select(capability), spectrum_schema, Snapshot(parameters_schema, b"{}"), new_ref
+
+
+def _summarize(app, source, method):
+    from scientific_core import ObjectRevision, Snapshot
+    from scientific_core.project import ProjectChange
+    from scientific_core.provenance import Binding
+    from scientific_core.runtime import ValidationPolicy
+
+    selection, spectrum_schema, parameters, new_ref = register_summary(app, method)
+    opened = app.store.create(_PROJECT)
+    frozen = ObjectRevision(new_ref(source.ref.id), Snapshot(spectrum_schema, _encoded(source.payload)))
+    app.commands.apply("capture-saved-spectrum", ProjectChange(opened.revision, revisions=(frozen,)))
+    app.permissions.grant(selection.release, "read", frozen.ref)
     run_id = new_project_object_id("run")
     change = app.runtime.prepare(
-        _PROJECT, run_id, app.plugins.select(capability), (Binding("spectrum", frozen.ref),),
-        Snapshot(parameters_schema, b"{}"), validation=ValidationPolicy.REQUIRED,
+        _PROJECT, run_id, selection, (Binding("spectrum", frozen.ref),),
+        parameters, validation=ValidationPolicy.REQUIRED,
     )
     checkpoint()
     app.commands.apply(run_id, change)
@@ -132,3 +146,74 @@ def summarize_saved_spectrum(
             diagnostics=ArtifactDiagnostics(backend="scientific_core", backend_version=CORE_VERSION),
         ))
     return results[0], results[1]
+
+
+def summarize_series(state, directory, *, max_steps=None):
+    """One deterministic input per spectrum. Resume only the identical ordered series."""
+    require_scientific_core()
+    from scientific_core import ObjectRevision, Snapshot
+    from scientific_core import SchemaRef
+    from scientific_core.identity import ContractRef
+    from scientific_core.project import ProjectChange
+    from scientific_core.resources import Resources
+    from scientific_core.workflow.adaptive import PlanLimits, PlanStep
+    from scientific_core.workflow.incremental import Calculation, SelectedInput
+
+    from vibrational_finder.core.task_runtime import resource_host
+    from vibrational_finder.plugin_host.background_history import spectrum_view_for_background
+    from vibrational_finder.plugin_host.scientific_sdk import instrument_project
+
+    n = len(state.raman_spectra)
+    if not n:
+        raise ValueError("Select a project containing spectra.")
+    directory = Path(directory)
+    create = not (directory / "journal").exists()
+    with instrument_project(directory, create=create) as project:
+        app = project.journal.app
+        session = project.session
+        method, schema, params, make_ref = register_summary(app, INTENSITY_SUMMARY)
+        steps = []
+        for i, trace in enumerate(state.raman_spectra):
+            checkpoint()
+            payload = _encoded(SpectrumResult(spectrum_view_for_background(trace)))
+            name = f"input-{i}"
+            key = sha256(trace.id.encode() + b"\0" + payload).hexdigest()
+            ref = session.object_id(name)
+            prior = session.command_receipt(name)
+            if prior is None and session.command_receipt("series") is not None:
+                raise ValueError("The series changed. Choose a new working directory.")
+            if prior is None:
+                row = ObjectRevision(make_ref(name), Snapshot(schema, payload))
+                session.apply(name, ProjectChange(session.current().revision, (row.ref,), revisions=(row,)))
+            saved = session.read(name)
+            if saved.snapshot.payload != payload:
+                raise ValueError("The series changed. Choose a new working directory.")
+            app.permissions.grant(method.release, "read", saved.ref)
+            calc = Calculation("s" + key, method, (SelectedInput("spectrum", ref),), params, method.release.digest)
+            steps.append(PlanStep(calc, 60000, Resources(1, max(1 << 20, len(payload) * 16))))
+        identity = sha256("".join(step.name for step in steps).encode()).hexdigest()
+        if session.command_receipt("series") is None:
+            marker = ObjectRevision(make_ref("series"), Snapshot(SchemaRef("raman.series", 1), identity.encode()))
+            session.apply("series", ProjectChange(session.current().revision, (marker.ref,), revisions=(marker,)))
+        if session.read("series").snapshot.payload != identity.encode():
+            raise ValueError("The series changed. Choose a new working directory.")
+        allowance = sum(step.resources.memory_bytes for step in steps)
+        options = dict(rule=ContractRef("raman.series.summary", 1), limits=PlanLimits(n, 1, n*60000, allowance),
+                       authorize=lambda s: s.calculation.selection == method)
+        try:
+            flow = project.plan("summary", **options)
+        except KeyError as exc:
+            if exc.args != ("summary",):
+                raise
+            flow = project.plan("summary", steps=tuple(steps), **options)
+        host = resource_host()
+        workers = max(1, min(n, host.limits.slots, host.limits.memory_bytes // max(s.resources.memory_bytes for s in steps)))
+        result = flow.run(max_steps=max_steps, max_workers=workers)
+        rows = []
+        for trace, step in zip(state.raman_spectra, steps):
+            if step.name in result.outputs:
+                outputs = {b.role: app.store.revisions.get(b.ref) for b in result.outputs[step.name]}
+                table = decode_artifact_payload("table", json.loads(outputs["extrema"].snapshot.payload))
+                rows.append(dict(id=trace.id, minimum=table.rows[0][1:], maximum=table.rows[1][1:],
+                                 x_unit=trace.x_unit, y_unit=trace.y_unit))
+        return dict(total=n, completed=len(rows), spectra=rows)

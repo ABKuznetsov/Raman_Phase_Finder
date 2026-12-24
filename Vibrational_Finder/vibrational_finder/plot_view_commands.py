@@ -130,8 +130,7 @@ def apply_plot_view_command(document: ProjectDocument, changes: Mapping[str, obj
         return False
     from vibrational_finder.interface_model.workspace_actions import APPEARANCE
 
-    stored.update(document.workspace_edit(APPEARANCE, updates))
-    document.mark_changed()
+    document.workspace_edit(APPEARANCE, updates)
     return True
 
 

@@ -19,6 +19,7 @@ def build_finder_menu_bar(owner) -> QMenuBar:
 
     invoke = owner.desktop_commands.invoke
 
+    history = {}
     submenus = []
     for descriptor in descriptors:
         menu = menus[descriptor.id]
@@ -49,8 +50,10 @@ def build_finder_menu_bar(owner) -> QMenuBar:
                 caption(owner._fullscreen_controller.action, entry.tooltip, "setToolTip")
             else:
                 action = caption(QAction(owner), entry.label_key)
-                if entry.shortcut and sys.platform == "darwin":
+                if entry.shortcut and (sys.platform == "darwin" or entry.command in (Command.UNDO_PROJECT, Command.REDO_PROJECT)):
                     action.setShortcut(QKeySequence("Ctrl+" + entry.shortcut))
+                if entry.command in (Command.UNDO_PROJECT, Command.REDO_PROJECT):
+                    history[entry.command] = action
                 action.triggered.connect(owner.presentation.callback(f"menu.{descriptor.id}", entry.command))
                 menu.addAction(action)
                 if entry.command is Command.PLUGIN_MATCH:
@@ -69,6 +72,41 @@ def build_finder_menu_bar(owner) -> QMenuBar:
     owner._finder_tools_menu = menus["tools"]
     owner._plugin_analysis_menu_action = None
     owner._cancel_plugin_analysis_action = None
+
+    from PySide6.QtWidgets import QPushButton
+    from vibrational_finder.core.document_history import RECOVERY_LABELS
+    from vibrational_finder.interface_model.language import tr
+
+    recovery = QPushButton()
+    recovery.clicked.connect(lambda: owner.document.recovery_status(retry=True))
+    owner.statusBar().addPermanentWidget(recovery)
+    recovery.hide()
+
+    def sync_history():
+        available = set(owner.document.workbench.history_actions())
+        for key, item in history.items():
+            item.setEnabled(key in available)
+
+    def refresh():
+        state = owner.document.recovery_status()
+        if state != timer.last_status:
+            timer.last_status = state
+            recovery.setVisible(state != "durable")
+            recovery.setEnabled(state == "failed")
+            recovery.setText(tr(RECOVERY_LABELS[state]) if state != "durable" else "")
+        desk = owner.document._workbench
+        if desk is not None and (desk is not timer.source or desk.changed()):
+            timer.source = desk
+            sync_history()
+
+    from PySide6.QtCore import QTimer
+    timer = owner._history_timer = QTimer(owner)
+    timer.last_status = None
+    timer.source = None
+    timer.timeout.connect(refresh)
+    timer.start(120)
+    menus["edit"].aboutToShow.connect(sync_history)
+    refresh()
     return menu_bar
 
 

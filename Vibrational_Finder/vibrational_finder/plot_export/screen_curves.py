@@ -11,7 +11,9 @@ from PySide6.QtGui import QImage, QPainter, QTransform
 from PySide6.QtWidgets import QLabel, QStatusBar
 from shiboken6 import isValid
 
-from vibrational_finder.core.plot_runtime import FrameLoop, MotionWindow, ScreenSeries, frame_rate_text
+from vibrational_finder.core.plot_runtime import (
+    CurveRefinement, FrameLoop, MotionWindow, ScreenSeries, frame_rate_text, sample_range,
+)
 
 
 def register_curve(item):
@@ -113,6 +115,8 @@ class _Display(QObject):
         self._rate_label = None
         self.frames = FrameLoop(self.draw, self.schedule, self.cancel, refresh_rate=self.refresh_rate,
                                 on_rates=self.report_rates)
+        self.refining = QTimer(self)
+        self.refining.timeout.connect(self._refine)
         view.sigRangeChanged.connect(self._navigate)
         view.sigResized.connect(self.request)
         view.destroyed.connect(self.frames.close)
@@ -160,6 +164,9 @@ class _Display(QObject):
         self.changed(item)
 
     def changed(self, item):
+        if getattr(item, "_refiner", None) is not None:
+            item._refiner.close()
+        item._refiner = None
         item._raman_screen.hide()
         item.curve.setOpacity(1.)
         item._raman_series = None
@@ -172,7 +179,7 @@ class _Display(QObject):
                 or not isinstance(item.opts["connect"], str) or item.opts["connect"] == "pairs"
                 or not np.isfinite(x).all() or not np.isfinite(y).all() or not (x[1:] > x[:-1]).all()):
             return
-        item._raman_series = ScreenSeries(x.tolist(), y.tolist())
+        item._raman_series = ScreenSeries(x, y)
         self.request()
 
     def request(self, *_):
@@ -194,6 +201,39 @@ class _Display(QObject):
         view = self.parent()
         widget = view.getViewWidget()
         return max(1, round(view.width() * (widget.devicePixelRatioF() if widget else 1.)))
+
+    def _refine(self):
+        if self.exporting:
+            return
+        pending = False
+        for item in tuple(self.items):
+            if not isValid(item) or item._refiner is None:
+                continue
+            engine = item._refiner
+            if item.getViewBox() is not self.parent():
+                engine.close()
+                item._refiner = None
+                continue
+            try:
+                result = engine.poll()
+                pending |= engine.navigation.busy
+                if result is None:
+                    continue
+                data, final = result
+                xy = np.frombuffer(data, dtype=np.float64).reshape(-1, 2)
+                item._raman_screen.setData(xy[:, 0], xy[:, 1], pen=item.opts["pen"])
+                item._raman_screen.show()
+                item.curve.setOpacity(0.)
+                if final:
+                    view = engine.target
+                    item._raman_window = MotionWindow(view.start, view.end, view.width)
+            except (ValueError, RuntimeError, MemoryError):
+                engine.close()
+                item._refiner = None
+                item._raman_screen.hide()
+                item.curve.setOpacity(1.)
+        if not pending:
+            self.refining.stop()
 
     def draw(self):
         view = self.parent()
@@ -218,11 +258,23 @@ class _Display(QObject):
             if stop - first > pixels:
                 window = item._raman_window = MotionWindow.around(lo, hi, pixels)
                 left, right, width = window.left, window.right, window.pixels
-                first, stop = bisect_left(times, left), bisect_right(times, right)
-            if stop - first <= 4 * width:
-                # A slice retains every sample plus the two crossing segments.
-                indices = slice(max(0, first - 1), stop + 1)
-            else:
+            if len(times) > 65536 and stop - first > 4 * pixels:
+                from scientific_core.plot import PlotViewport
+                from vibrational_finder.core.task_runtime import resource_host
+
+                target = PlotViewport(float(left), float(right), width, 1)
+                if item._refiner is None:
+                    group = self.frames.app.resources(resource_host())
+                    item._refiner = CurveRefinement(item._raman_series, group, target)
+                item._refiner.request(target)
+                if not self.refining.isActive():
+                    self.refining.start(12)
+                continue
+            if item._refiner is not None:
+                item._refiner.close()
+                item._refiner = None
+            indices = sample_range(times, left, right)
+            if indices.stop - indices.start > 4 * width:
                 curve = item._raman_series.visible(left, right, width)
                 indices = np.asarray(curve.indices, dtype=np.intp)
             screen.setData(item.xData[indices], item.yData[indices], pen=pen)

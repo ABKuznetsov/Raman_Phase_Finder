@@ -64,7 +64,7 @@ def _button(
 TOOLBAR = ToolbarSpec(
     buttons=(
         _button("new", Command.PROJECT_NEW, "New project", "Create a project"),
-        _button("open", Command.PROJECT_OPEN, "Open project", "Open a Raman project (.rpff)"),
+        _button("open", Command.PROJECT_OPEN, "Open project", "Open a Raman project (.rpff or .scp)"),
         _button("save", Command.PROJECT_SAVE, "Save", "Save the current project"),
         _button("import", Command.IMPORT_SPECTRUM, "Import data", "Import Raman spectra"),
         _button("reference", Command.ADD_REFERENCE, "Add reference", "Create a reference card in User Library"),

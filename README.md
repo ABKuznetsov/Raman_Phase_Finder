@@ -8,7 +8,7 @@
 
 ## Download
 
-- [macOS 1.0.4 for Apple Silicon (unsigned PKG)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.4/Raman_Phase_Finder_macOS_1.0.4.pkg)
+- [macOS 1.0.6 for Apple Silicon (unsigned PKG)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_macOS_1.0.6.pkg)
 - [Windows 1.0.5 for x64 (EXE)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.5/Raman_Phase_Finder_Setup_1.0.5.exe)
 - Linux: [run from source](#run-from-source) with Python 3.11 or 3.12.
 
@@ -93,7 +93,7 @@ Setup includes Python, Tk, Scientific Core, the Qt interface plugin and the Russ
 
 ### macOS
 
-**Apple Silicon, version 1.0.4.** Close Raman, run the 1.0.4 PKG and open Raman Phase Finder from Applications. The package includes Python, Tcl/Tk and the Russian translation. For offline use, select Tk and clear the optional downloads. Qt requires a connection to install missing libraries. Subsequent shell updates are available under **Help → Check for updates**.
+**Apple Silicon, version 1.0.6.** Close Raman, run the 1.0.6 PKG and open Raman Phase Finder from Applications. The package includes Python, Tcl/Tk and the Russian translation. For offline use, select Tk and clear the optional downloads. Qt requires a connection to install missing libraries. Use the full installer for the transition to 1.0.6. Subsequent shell updates are available under **Help → Check for updates**.
 
 **Earlier versions**
 
@@ -110,13 +110,108 @@ bash run_finder.sh
 
 ## Project files
 
-Portable `.rpff` projects store the spectra, analysis state, selected references and plot settings needed to reopen the work. Exported figures and the full external databases are separate. Older `.irff` projects are not directly compatible: open them with the original program or import the original Raman data into a new project.
+Portable `.rpff` projects store spectra, analysis state, selected references and plot settings. Exported figures and the full external databases are separate.
+
+RPFF v3 can also carry plugin data in an optional `plugin_data` section. The SDK requires plugins to publish standard results through `request.storage.publish()` and calibrated Raman cubes through `publish_map()`. Calculated spectra remain editable alongside the original result. Only plugin-specific data, such as a quantum chemistry solver checkpoint, belongs in `plugin_data`. Copy the saved project to another machine and open its standard spectra and maps as usual. Raman preserves the embedded data on save even when the plugin is absent. Install a compatible plugin to interpret its records. Plugin software is distributed separately. Older builds may discard the section on save, so keep the original file when working with them.
+
+Raman 1.0.6 writes RPFF v3 as one SQLite file through Scientific Core. Open the file in place while working. The desktop loads the active spectrum first and reads other measurements as needed. Save commits changed blocks together. After an interrupted save, reopen the project to recover the last committed version. Keep any temporary SQLite rollback journal beside the file until recovery completes.
+
+- Use **File → Open project version…** to browse the most recent 100 saves. Save an earlier version to make it current while keeping later work in the history.
+- History may contain removed spectra and metadata. Use **File → Save project as…** to share a new file containing only the current state. Close the project before copying or moving its file.
+- ZIP-based RPFF v2 projects open for import. Save them under a new name. Older releases cannot open v3. For older `.irff` files, use the original program or import the original Raman data.
+
+### Scientific Core files
+
+Choose **Save project as…** and enter a filename ending in `.scp` to store a Raman project in Scientific Core 0.2.1b6. Use `.rpff` for standard spectra in Raman 1.0.5. Keep a separate 1.0.6 copy with maps and plugin data. Both formats support saved versions. Undo and redo operate on the selected spectrum during editing. A new edit replaces the redo branch.
+
+For a calibrated volume, run `raman-finder volume cube.npy axes.npz --roi 0 0 2 0 2 --export-scp cube.scp`. The axes archive contains `z_um`, `y_um`, `x_um` and `shift_cm1`. Reopen a slice with `raman-finder volume cube.scp --roi 0 0 2 0 2`. These standalone volumes use the volume command or the host SDK. The desktop opens Raman project files.
+
+### Raman maps (2D)
+
+In 1.0.6, choose **File → Raman maps (2D)…** in either Qt or Tk. Import an NPY 1.0 or 2.0 array with dimensions **Y × X × channels** in C order. Use finite little-endian float32 or float64 values. Import requires NumPy. Tk can reopen saved maps and calculate new selections without NumPy.
+
+1. Enter the first Raman shift and the channel step in cm⁻¹, or select a UTF-8 text file with one strictly increasing or decreasing shift per channel. For rectangular pixels, enter both X and Y steps in µm. Leave both blank for pixel coordinates.
+2. Set the band limits and choose **Update map**. Color represents the arithmetic mean of the sampled intensities in the closed interval. The initial image covers all channels. The color scale spans the current image.
+3. Click one pixel, drag a rectangle or use **Coordinates…**. Indices start at zero in the upper left corner. X increases to the right and Y increases downwards. Both corners are included. The graph shows the full spectrum averaged over all selected pixels. Physical coordinates refer to the selection center with the first pixel center at the origin.
+4. Choose **Keep maps** to apply the changes or **Add spectrum to project** to also create an independent measurement with the map revision and coordinates in its metadata. Save the project normally. The file contains the measured blocks, calibration, current band image and selection. Reopen the map from the same File menu, even if the original NPY has moved.
+
+Each map supports up to 4,194,304 pixels, 8 GiB of sample data and 131,072 row-local blocks. One spectrum must fit within 1 MiB. Unsaved imports use temporary disk space. Changes to a selection reuse the stored measurements.
+
+**Whole map** computes the mean of every pixel. Raman keeps recent region spectra and band images in a bounded Scientific Core cache. Returning to the same region or the same measured channels can skip reading the cube. Changing the file or reopening the project invalidates that cache.
+
+### Exporting figures
+
+In 1.0.6, Qt and Tk share figure export settings and remember the last options used. Export the current plot as layered SVG, vector PDF, PNG or JPG. Set the physical width and the height follows the plot's aspect ratio. For PNG and JPG, set the resolution. JPG also has a quality setting. SVG can keep labels editable or convert them to paths.
+
+On Windows, Tk exports all four formats offline with the base Python and Tk runtime. On macOS and Linux, editable SVG works in Tk without additional packages. Install the `figure-export` extra in the Raman environment for PDF, PNG, JPG and SVG with text converted to paths (`python -m pip install ".[figure-export]"` from the source directory).
+
+### Plot settings
+
+In Tk and Qt, **View → Plot settings** controls the four axes, title, grid, colors and layer visibility. The project stores these settings and figure exports use them. **Save as default** applies the current settings to new projects in either shell. For a Raman spectrum in cm⁻¹, wavelength labels use the measured laser wavelength saved with the spectrum.
+
+In both shells, the wheel zooms around the pointer on both axes. Hold the left mouse button and drag to pan. A horizontal scroll moves the X axis. Double-click the plot or choose **View → Fit plot** to show the full spectrum.
+
+Hold **Shift** and move over the active spectrum to measure between two samples. The dotted line marks the first sample. The readout shows the signed differences Δx and ΔI using the displayed trace before screen downsampling. On a wavelength axis, Δx is in nm. Move without Shift to clear the measurement. The guides are excluded from figure export.
+
+### Accepted phases
+
+Use the accepted-results table to change a phase color, toggle its visibility or clear the current list. Select several rows with Ctrl or Shift and use the context menu to export them to a folder. Export writes the original reference profiles and bands as RREF, JSON or an enabled reference codec. Batch exports use numbered filenames when a name is already taken.
+
+### Reusing calculations
+
+Raman 1.0.6 shares the built-in **Processing** forms across Qt and Tk. In Tk select a panel, adjust its controls, preview the result and apply or cancel it. Double-click a measured band cell to edit it. Phase deconvolution requires an accepted phase. Numerical processing needs NumPy and SciPy. You can edit measured bands manually in offline Tk without either package.
+
+Use **Calibrate** below the spectrum or open **Axis calibration** in **Processing**. Enter a positive or negative offset in the spectrum's X-axis unit, preview the corrected range and apply the displayed result. Undo processing to restore the previous axis. Tk can preview and apply calibration without NumPy or SciPy.
+
+Qt and Tk use the same parameter descriptions for approved smoothing, background and band detection plugins. Use **Refresh methods** in Tk after a plugin change. In **Phase deconvolution**, choose a peak model and version, then control profiles, individual components, markers and labels for each phase. Display changes leave the fit intact. **Save spectrum** adds the residual to the project and keeps the original measurement. Saved curves remain viewable without the model plugin.
+
+Scientific Core can reuse arPLS, built-in smoothing and fixed SciPy band detection within the open project. For example, changing the detection threshold keeps the background and smoothed spectrum. Sample values, units, numerical settings, upstream results and solver versions determine reuse. The project file records the requested workflow outputs and their provenance. Temporary caches stay in memory. External workers and database ranking still run on each request.
+
+### Running a project without a desktop
+
+The project command accepts a saved RPFF and writes a separate file. It prints a JSON report with the selected spectrum and output identifiers. With no recipe it records the intensity maximum and extrema table. A workflow JSON must have one spectrum input and its methods must be available and approved.
+
+~~~sh
+raman-finder project input.rpff --output summary.rpff
+raman-finder project input.rpff --map 1 --pixels "12 8 24 19" --output region.rpff
+raman-finder project input.rpff --workflow processing.json --output processed.rpff
+~~~
+
+Map numbers start at 1. Omit the pixel coordinates to average the whole map. In a source checkout on Windows, use `run_finder.bat --core-only -- project input.rpff --output summary.rpff`.
+
+### Working with Scientific Core 0.2.1b6
+
+Use **Edit → Undo** and **Redo** for project changes. A map preview leaves the document unchanged until you apply it. After an abrupt exit, launch without a file to open the last completed unsaved snapshot as a separate project in the Raman data folder under `Recovered`. An unfinished calculation is not a saved edit.
+
+While a recovery copy is pending, the status area shows **Saving recovery copy…**. If the disk write fails, free up space and select **Recovery copy failed. Retry**. This saves the current state without adding an undo step. Use Save As to keep a separate file before closing if recovery is unavailable.
+
+* `raman-finder commands sample.rpff` lists available local actions, the project tree, processing panels and scientific result IDs. Supply one or more JSON steps to edit a copy. Each step runs against the latest view and waits for its job to finish. A rejected step stops the batch before publication.
+* `raman-finder series sample.rpff --work run1 --max-steps 10` computes intensity extrema for up to ten spectra. Repeat without the step limit to resume. Use a separate working directory for a changed series.
+* `raman-finder trace sample.scp --map 1 0 0 3` inspects the first map at row 0, column 0, channel 3. For a volume use `raman-finder trace volume.scp Z Y X CHANNEL`. Array indices start at zero. Full provenance tracing can require temporary storage for the project.
+* `raman-finder sdk --output raman-sdk.json` generates an offline catalog of shell and project actions, schemas, registered summary contracts and a method template. The file must be new. Trusted Python integrations can use `map_plan` for incremental 2D virtual image updates and `volume_surface` to build a 3D mesh from a calibrated slice in `vibrational_finder.plugin_host.scientific_sdk`.
+
+For example, preview a calibration shift, apply it and write a new project.
+
+```sh
+raman-finder commands sample.rpff \
+  --step '{"action_id":"raman.processing.preview","parameters":{"section":"calibration","offset":2.125}}' \
+  --step '{"action_id":"raman.processing.apply","targets":["preview"]}' \
+  --output calibrated.scp
+```
+
+A target may be a `{"kind":"spectrum","id":"…"}` object or a current handle such as `active`, `project`, `preview` or `selected-result`. The output path must be unused. Desktop dialogs, update management and arbitrary plugin routes remain outside this batch interface.
 
 ## Architecture and Plugin SDK
 
 ![Raman Shell, the plugin layer and Scientific Core](docs/architecture.png)
 
 **Raman Shell** manages the desktop interface and projects. **Scientific Core** runs calculations and manages computing resources. The **Plugin SDK** lets you extend both from a single plugin.
+
+The Core project session owns the current revision, undo and redo branches, and immutable blocks for spectra, results, metadata and display settings. Map cubes and deferred axes keep their verified storage references. The desktop session handles selection and UI requests separately. Raman materializes a working view for scientific code and plugin compatibility. An explicit save synchronizes remaining direct changes before exporting the selected revision. The asynchronous recovery file is independent of undo and redo.
+
+The shared map screen declares the controls and their placement in `interface_model/map_screen.py`. The host dispatches actions, checks availability and sends changes to the renderer. A frontend can declare its capabilities and use a numerical summary without a canvas. See the Frontend profile in the Plugin Author SDK for the rendering and state update contracts.
+
+The [Plugin Author SDK](Vibrational_Finder/vibrational_finder/resources/plugin-author-guide.txt) describes the permissions and storage methods for standard results and plugin-specific records.
 
 For example, you can add a toolbar button that runs a calculation on a saved spectrum and displays the result in a custom panel.
 
@@ -125,6 +220,12 @@ For example, you can add a toolbar button that runs a calculation on a saved spe
 - **Add your own methods.** Implement an algorithm or combine methods into a reusable workflow.
 
 Open **Plugin center → Save plugin SDK (.txt)…** to export the full API reference or a shorter guide for your type of plugin.
+
+### Instrument integrations
+
+Trusted host code can use `vibrational_finder.plugin_host.scientific_sdk.instrument_project` with a dedicated local directory. Use `create=True` once. The session provides `action_catalog()`, `subscribe()`, `preview_queue()` and `command_receipt()`. Poll a task returned by `start()` and commit only a ready result. Call `confirm()` after the user accepts a preview. On reopening, `recover_confirmed()` reconciles saved confirmations. Ordinary desktop previews are temporary.
+
+Use `recording()` for instrument packets and `plan()` for a resumable adaptive workflow. The module also provides `export_grid()`, `read_grid()` and `trace_value()`. A grid window includes coordinate vectors and optional missing and uncertainty masks. Value tracing follows declared dependencies and requires an authorization callback. External plugin workers continue to use the scoped plugin API.
 
 ## Author and license
 

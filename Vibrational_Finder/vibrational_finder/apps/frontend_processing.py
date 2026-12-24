@@ -53,6 +53,7 @@ class Proposal:
     commit: Callable[[], object]
     spectrum: "ObservedSpectrum | None" = None
     band_detection: "BandDetectionPreview | None" = None
+    reject: Callable[[], None] | None = None
 
 
 def band_table(spectrum_id, bands):
@@ -81,6 +82,7 @@ def prepare(doc, section, params, target, *, provider=None, releases=None):
     """Run on the worker. No mutation until the host accepts this exact proposal."""
     from vibrational_finder.processing_controller import SpectrumProcessingController
 
+    reject = None
     state = stamp(doc)
     spectrum = doc.active_spectrum()
     key = spectrum.id
@@ -114,28 +116,21 @@ def prepare(doc, section, params, target, *, provider=None, releases=None):
                                                    releases if provider is not None else None)
         view = request.spectrum
         outcome = NumericalPreviewWork.run(request)
+        if request.cursor is not None:
+            def reject():
+                request.cursor.reject(outcome.operation)
         result = outcome.result
-        if slot == BASELINE_SLOT:
-            from vibrational_finder.plugin_host.background_history import MaterializedBackground
-            from vibrational_finder.processing_state import ProcessingOperation
+        if slot in (BASELINE_SLOT, SMOOTHING_SLOT):
+            def commit():
+                request.commit(controller, outcome.operation)
 
-            material = MaterializedBackground(method, request.input_digest, values, result)
-            operation = ProcessingOperation("materialized_background", materialized_background=material)
+        if slot == BASELINE_SLOT:
             message = " · ".join(result.estimate.warnings)
             curve("raman.background.baseline", "Estimated background", view.x, result.estimate.baseline, replace=False)
             curve("raman.background.corrected", "Corrected spectrum", view.x, result.corrected)
-
-            def commit():
-                controller.commit_materialized_background(
-                    key, operation, expected_processing_revision=request.processing_revision,
-                    expected_input_digest=request.input_digest)
         elif slot == SMOOTHING_SLOT:
             message = " · ".join(result.warnings)
-            saved = request.materialize(result)
             curve("raman.processing.smooth", section.title_key, view.x, result.y)
-
-            def commit():
-                request.commit_smoothing(controller, saved)
         else:
             detected = BandDetectionPreview.from_outcome(outcome)
             message = detected.message
@@ -151,6 +146,9 @@ def prepare(doc, section, params, target, *, provider=None, releases=None):
         commands = BackgroundCommands(doc)
         power = params["log10_lambda"] if params["method"] == "arpls" else None
         preview = run_background_preview(commands.prepare_preview(log10_lambda=power))
+        def reject():
+            preview.request.cursor.reject(preview.operation)
+
         result = preview.material.background_result
         message = " · ".join(result.estimate.warnings)
         curve("raman.background.baseline", "Estimated background", result.input.x, result.estimate.baseline, replace=False)
@@ -183,5 +181,5 @@ def prepare(doc, section, params, target, *, provider=None, releases=None):
     return Proposal(
         state, ProcessingPreview(target, section.key, freeze_parameters(params), message, provider,
                                  band_detection=detected.view if detected is not None else None),
-        tuple(layers), checked_commit, output, detected,
+        tuple(layers), checked_commit, output, detected, reject,
     )

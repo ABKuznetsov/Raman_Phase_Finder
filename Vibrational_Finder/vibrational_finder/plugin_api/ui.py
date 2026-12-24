@@ -1,4 +1,4 @@
-"""Declarative UI contributions and read-only action requests for SDK v1.
+"""Declarative UI contributions and scoped action requests for SDK v1.
 
 Descriptors identify contributions; they do not activate them or grant access.
 The host resolves IDs, checks context and permissions, and validates all
@@ -15,6 +15,7 @@ from typing import Literal, Protocol, TypeAlias
 from .background import ParameterSpec, SpectrumView
 from .common import ArtifactRef, BandView, ComputeContext, Parameters, freeze_parameters
 from .data_access import DataAccess
+from .project_storage import ProjectStorage
 from .runtime import InvocationResult, RuntimeInvoke
 
 
@@ -125,6 +126,7 @@ class ActionRequest:
     parameters: Parameters = field(default_factory=dict)
     runtime: RuntimeInvoke | None = None
     data: DataAccess | None = None
+    storage: ProjectStorage | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "parameters", freeze_parameters(self.parameters))

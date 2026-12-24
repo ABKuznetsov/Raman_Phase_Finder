@@ -22,7 +22,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     choice.add_argument("--choose-frontend", action="store_true", help="Choose again and save the desktop interface.")
     choice.add_argument("--list-frontends", action="store_true", help="List installed desktop interfaces and exit.")
     parser.add_argument("--smoke-test", action="store_true")
-    parser.add_argument("files", nargs="*", help="One .rpff project or Raman spectra to import")
+    parser.add_argument("files", nargs="*", help="One .rpff or .scp project or Raman spectra to import")
     arguments = list(sys.argv[1:] if argv is None else argv)
     # Intermixed parsing must not reinterpret literal file paths as options.
     separator = arguments.index("--") if "--" in arguments else len(arguments)
@@ -57,6 +57,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     parser.error("No desktop interface is installed. Use the raman-finder command for headless operation.")
                 name = choices[0]
 
+        if not args.files and not args.smoke_test:
+            from vibrational_finder.core.document_history import recover_document
+            recovered = recover_document()
+            if recovered:
+                args.files.append(str(recovered))
         set_current_frontend(name)
         if "RAMAN_UI_LANGUAGE" not in os.environ:
             from vibrational_finder.interface_model.language import load_saved_language

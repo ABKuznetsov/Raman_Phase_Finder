@@ -17,6 +17,10 @@ from vibrational_finder.plot_legends import LegendSpectrum, LegendTrace, LegendV
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.plot_legends import PhaseLegendEntry
 
+# Installed Qt plugins can still use the imports from before the legend model moved.
+from vibrational_finder.plot_legends import REFERENCE_COLOR as REFERENCE_COLOR
+from vibrational_finder.plugin_api.plot_legends import LegendSample as LegendSample
+
 
 class _LegendText(pg.TextItem):
     def __init__(self, rows, entries, color, *, font_size, text_color, anchor, on_move=None) -> None:

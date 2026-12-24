@@ -29,7 +29,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.plot_bands import BAND_PREVIEW_LAYER
 from vibrational_finder.plugin_api.frontend import (
-    SAVE_PROJECT, UNDO_IMPORT, FETCH_REFERENCE, EDIT_MEASUREMENT, MOVE_PLOT_LEGEND, SELECT_BAND, DELETE_PLOT_BAND,
+    SAVE_PROJECT, FETCH_REFERENCE, EDIT_MEASUREMENT, MOVE_PLOT_LEGEND, SELECT_BAND, DELETE_PLOT_BAND,
     ACCEPT_PHASE, BAND_SEARCH_RESULTS, CANCEL_ANALYSIS, CANCEL_PLUGIN_ACTION, LIST_MATCH_METHODS,
     RUN_BAND_SEARCH, LIST_REFERENCE_SOURCES, CANCEL_PHASE_SEARCH, SET_PHASE_SEARCH_OPTIONS,
     FrontendCommand, FrontendHost, FrontendView,
@@ -42,7 +42,7 @@ from . import appearance
 from .controls import PlotControls, Toolbar
 from .plot import SpectrumPlot
 from .reference_files import (
-    IMPORT_REFERENCE, LIST_FORMATS, SEARCH_REFERENCES, ReferenceFileActions, export_filename,
+    SEARCH_REFERENCES, ReferenceFileActions, export_filename,
 )
 from .sidebar import AnalysisSidebar
 
@@ -244,7 +244,8 @@ class RamanDesktop:
                 callback = self.presentation.callback("menu." + group.id, entry.command)
                 accelerator = ""
                 if entry.shortcut:
-                    root.bind(f"<{modifier}-KeyPress-{entry.shortcut.lower()}>", callback)
+                    key = "Shift-KeyPress-Z" if entry.shortcut == "Shift+Z" else "KeyPress-" + entry.shortcut.lower()
+                    root.bind(f"<{modifier}-{key}>", callback)
                     accelerator = ("Command+" if modifier == "Command" else "Ctrl+") + entry.shortcut
                 native.add_command(label=entry.label, command=callback, accelerator=accelerator)
                 menu_label(native, entry.label_key)
@@ -364,6 +365,8 @@ class RamanDesktop:
         footer = ttk.Frame(root)
         footer.grid(row=3, column=0, sticky="ew")
         ttk.Label(footer, textvariable=self.plot.frame_rate, padding=(8, 6)).pack(side="right")
+        self._recovery = ttk.Button(footer, command=lambda: self.host.recovery_status(retry=True))
+        self._recovery_state = None
         ttk.Label(footer, textvariable=self.status, padding=(10, 6)).pack(side="left", fill="x", expand=True)
 
     def _initial_split(self, event):
@@ -729,6 +732,17 @@ class RamanDesktop:
         self.refresh()
         if not self._source_choices_loaded and LIST_REFERENCE_SOURCES in self._active_actions:
             self._source_choices_loaded = self._submit(LIST_REFERENCE_SOURCES)
+        if hasattr(self.host, "recovery_status"):
+            from vibrational_finder.core.document_history import RECOVERY_LABELS
+            state = self.host.recovery_status()
+            if state != self._recovery_state:
+                self._recovery_state = state
+                if state == "durable":
+                    self._recovery.pack_forget()
+                else:
+                    self._recovery.configure(text=tr(RECOVERY_LABELS[state]),
+                                             state="normal" if state == "failed" else "disabled")
+                    self._recovery.pack(side="right")
         self._poll_id = self.root.after(140, self.start_polling)
 
     def _apply(self, view: FrontendView, patch=None) -> None:
@@ -900,7 +914,7 @@ class RamanDesktop:
             self._submit(SAVE_PROJECT)
             return
         path = filedialog.asksaveasfilename(parent=self.root, title=tr("Save project as…"),
-                                           defaultextension=".rpff", filetypes=(("Raman", "*.rpff"),),
+                                           defaultextension=".rpff", filetypes=(("Raman", "*.rpff *.scp"),),
                                            confirmoverwrite=False)
         if path:
             if Path(path).exists():
@@ -1319,7 +1333,7 @@ class RamanDesktop:
     def open_project(self, *, history=False) -> None:
         if OPEN in self._active_actions:
             path = filedialog.askopenfilename(parent=self.root, title=tr("Open project version…" if history else "Open Raman project"),
-                                               filetypes=((tr("Raman project"), "*.rpff"),))
+                                               filetypes=((tr("Raman project"), "*.rpff *.scp"),))
             parameters = {}
             if path and history:
                 from vibrational_finder.io import project_history

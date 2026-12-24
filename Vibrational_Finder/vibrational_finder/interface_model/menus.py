@@ -53,7 +53,11 @@ MENUS = (
         MenuEntry(Command.EXPORT_FIGURE, "Export publication figure…"),
     )),
     MenuDescriptor("edit", "Edit", (
+        MenuEntry(Command.UNDO_PROJECT, "Undo project edit", shortcut="Z"),
+        MenuEntry(Command.REDO_PROJECT, "Redo project edit", shortcut="Shift+Z"),
+        MenuEntry(None),
         MenuEntry(Command.UNDO_PROCESSING, "Undo processing"),
+        MenuEntry(Command.REDO_PROCESSING, "Redo processing"),
         MenuEntry(Command.RESET_PROCESSING, "Reset processing"),
     )),
     MenuDescriptor("view", "View", (

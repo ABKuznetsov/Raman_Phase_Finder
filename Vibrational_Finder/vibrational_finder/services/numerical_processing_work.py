@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING
 
 from vibrational_finder.cancellation import current_cancel_event
 from vibrational_finder.core.incremental_processing import ProcessingStep
+from vibrational_finder.core.recipe_history import cursor_for
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.core.scientific_options import BandDetectionOptions, NATIVE_BAND_DETECTOR, native_smoothing_method
 from vibrational_finder.core.task_runtime import run_core_task
@@ -20,7 +21,9 @@ from vibrational_finder.plugin_api.processing import (
 from vibrational_finder.plugin_host.background_history import background_input_digest, spectrum_view_for_background
 from vibrational_finder.plugin_host.numerical_methods import execute_numerical_method
 from vibrational_finder.plugin_host.smoothing_history import MaterializedSmoothing
-from vibrational_finder.processing_state import MATERIALIZED_SMOOTHING_OPERATION, ProcessingOperation
+from vibrational_finder.processing_state import (
+    MATERIALIZED_BACKGROUND_OPERATION, MATERIALIZED_SMOOTHING_OPERATION, ProcessingOperation,
+)
 
 if TYPE_CHECKING:
     from vibrational_finder.plugin_host.background_releases import BackgroundReleases
@@ -47,6 +50,7 @@ class NumericalPreviewRequest:
     parameters: Mapping[str, Scalar]
     releases: BackgroundReleases | None = None
     document_revision: int | None = None
+    cursor: object = None
 
     @classmethod
     def snapshot(cls, document, spectrum, slot, method, parameters, releases=None):
@@ -55,22 +59,31 @@ class NumericalPreviewRequest:
         return cls(document._generation, spectrum.id, profile.processing.revision if profile else 0,
                    background_input_digest(view), view, spectrum.kind, slot, method,
                    freeze_parameters(parameters), releases,
-                   document.revision if slot == BAND_DETECTION_SLOT else None)
+                   document.revision if slot == BAND_DETECTION_SLOT else None,
+                   None if slot == BAND_DETECTION_SLOT else cursor_for(document, spectrum.id))
 
     def materialize(self, result: SmoothingResult) -> MaterializedSmoothing:
         return MaterializedSmoothing(self.method, self.input_digest, self.parameters, self.spectrum, result)
 
-    def commit_smoothing(self, controller, saved: MaterializedSmoothing):
-        operation = ProcessingOperation(MATERIALIZED_SMOOTHING_OPERATION, materialized_smoothing=saved)
-        return controller.commit_materialized_smoothing(
-            self.spectrum_id, operation, expected_processing_revision=self.processing_revision,
-            expected_input_digest=self.input_digest)
+    def prepare_result(self, result):
+        from vibrational_finder.plugin_host.background_history import MaterializedBackground
+        if isinstance(result, BackgroundResult):
+            material = MaterializedBackground(self.method, self.input_digest, self.parameters, replace(result))
+            return ProcessingOperation(MATERIALIZED_BACKGROUND_OPERATION, materialized_background=material)
+        return ProcessingOperation(MATERIALIZED_SMOOTHING_OPERATION, materialized_smoothing=self.materialize(result))
+
+    def commit(self, controller, operation):
+        apply = (controller.commit_materialized_background if operation.materialized_background is not None
+                 else controller.commit_materialized_smoothing)
+        return apply(self.spectrum_id, operation, preview=operation,
+                     expected_processing_revision=self.processing_revision, expected_input_digest=self.input_digest)
 
 
 @dataclass(frozen=True, slots=True)
 class NumericalPreviewOutcome:
     request: NumericalPreviewRequest
     result: SmoothingResult | BandDetectionResult | BackgroundResult
+    operation: ProcessingOperation | None = None
 
 
 def as_project_bands(result: BandDetectionResult, method: MethodRef) -> list[SpectralBand]:
@@ -97,7 +110,7 @@ class NumericalPreviewWork:
         self.apply_if_current = apply
 
     @staticmethod
-    def run(request: NumericalPreviewRequest) -> NumericalPreviewOutcome:
+    def run(request: NumericalPreviewRequest, *, recorded_parameters=None) -> NumericalPreviewOutcome:
         event = current_cancel_event.get()
 
         def calculate():
@@ -108,4 +121,10 @@ class NumericalPreviewWork:
             )
 
         execution = run_core_task(calculate)
-        return NumericalPreviewOutcome(request, execution.result)
+        if recorded_parameters is not None:
+            request = replace(request, parameters=freeze_parameters(recorded_parameters))
+        operation = None
+        if request.cursor is not None:
+            operation = request.cursor.preview(lambda: request.prepare_result(execution.result),
+                                               len(request.spectrum.x), request.processing_revision)
+        return NumericalPreviewOutcome(request, execution.result, operation)

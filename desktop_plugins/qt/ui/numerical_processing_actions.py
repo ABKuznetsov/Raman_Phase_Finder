@@ -38,6 +38,10 @@ class NumericalProcessingActionsMixin:
         self.numerical_processing_job_controller.failed_for_request.connect(self._numerical_preview_failed)
 
     def _clear_numerical_preview(self) -> None:
+        request = self._numerical_preview_request
+        if request is not None and request.cursor is not None:
+            request.cursor.reject(getattr(self, "_smoothing_operation", None))
+        self._smoothing_operation = None
         self._numerical_preview_request = None
         self._numerical_preview_panel = None
         self._numerical_preview_result = None
@@ -133,7 +137,8 @@ class NumericalProcessingActionsMixin:
             return False
         try:
             if isinstance(panel, SmoothPanel) and isinstance(result, SmoothingResult):
-                saved = request.materialize(result)
+                saved = outcome.operation.materialized_smoothing
+                self._smoothing_operation = outcome.operation
                 self._numerical_preview_result = saved
                 self._draw_smoothing_spectrum(self.active_spectrum(), saved, preserve_x_range=True)
                 message, warnings = "Preview ready", saved.result.warnings
@@ -185,7 +190,7 @@ class NumericalProcessingActionsMixin:
             if not isinstance(result, MaterializedSmoothing):
                 raise ValueError("No current smoothing preview to apply.")
             preview_range = self.spectrum_plot.viewRange()
-            request.commit_smoothing(self.processing_controller, result)
+            request.commit(self.processing_controller, self._smoothing_operation)
         except ValueError as exc:
             self._numerical_preview_failed(request, str(exc), "")
             return

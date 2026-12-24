@@ -6,7 +6,9 @@ from dataclasses import replace
 
 import pyqtgraph as pg
 from PySide6.QtCore import QPoint, QSettings, QSignalBlocker, Qt
-from PySide6.QtGui import QActionGroup
+from PySide6.QtGui import QActionGroup, QGuiApplication
+
+from vibrational_finder.core.plot_runtime import SpectrumRuler
 from PySide6.QtWidgets import QDialog, QInputDialog, QMenu, QVBoxLayout
 
 from vibrational_finder.ui import language as i18n
@@ -57,12 +59,30 @@ def saved_finder_plot_settings() -> dict:
     return defaults
 
 
+def _cursor_line(view, line, x, *, anchor=False):
+    if x is None:
+        if line is not None:
+            line.hide()
+        return line
+    if line is None:
+        style = Qt.PenStyle.DotLine if anchor else Qt.PenStyle.SolidLine
+        line = pg.InfiniteLine(angle=90, pen=pg.mkPen("#8f969e", style=style))
+        tag_canvas_item(line, layer=CanvasLayer.CURSOR, object_id="plot-anchor" if anchor else "plot-cursor",
+                        exportable=False)
+    if line.scene() is None:
+        view.addItem(line, ignoreBounds=True)
+    line.setPos(x)
+    line.show()
+    return line
+
+
 class PlotDisplayActionsMixin:
     def _init_plot_display_actions(self) -> None:
         controls = self.plot_control_bar
         self._plot_settings_dialog = None
         self._show_candidate_profile = False
-        self._plot_cursor = None
+        self._plot_cursor = self._plot_anchor = None
+        self._ruler = SpectrumRuler()
         self._plot_axis_spectra = ()
         self.spectrum_plot.on_band_edit = self._edit_plot_band
         self.spectrum_plot.scene().sigMouseMoved.connect(self._move_plot_cursor)
@@ -445,25 +465,34 @@ class PlotDisplayActionsMixin:
         if not (spectrum is not None or self.project.visible_working_reference_keys) or not (
             view.sceneBoundingRect().contains(position)
         ):
-            if self._plot_cursor is not None:
-                self._plot_cursor.hide()
+            for line in (self._plot_cursor, self._plot_anchor):
+                if line is not None:
+                    line.hide()
+            self._ruler.reset()
             self.plot_control_bar.set_cursor_readout()
             return
         point = view.mapSceneToView(position)
         axis = self.spectrum_plot.getAxis("bottom")
-        x = float(axis.display_values([point.x()])[0])
+        source = None
+        if spectrum is not None and QGuiApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
+            for item in self.spectrum_plot.listDataItems():
+                if (item.isVisible() and getattr(item, "_vibrational_owner_id", None) == spectrum.id
+                        and getattr(item, "_vibrational_layer", None) in
+                        (CanvasLayer.OBSERVED.value, CanvasLayer.PROCESSED.value)):
+                    source = getattr(item, "_raman_series", None)
+                    if source is not None:
+                        break
+        reading = self._ruler.read(source, view.viewRange()[0], point.x(), axis.wavelength_context)
+        raw, intensity, delta = reading or (point.x(), point.y(), "")
+        x = float(axis.display_values([raw])[0])
         self.plot_control_bar.set_cursor_readout(
-            position=x if math.isfinite(x) else None, intensity=point.y(),
+            position=x if math.isfinite(x) else None, intensity=intensity, delta=delta,
             kind=spectrum.kind if spectrum is not None else SignalKind.RAMAN,
             x_unit="nm" if axis.wavelength_context is not None else "cm⁻¹",
         )
-        if self.project.ui.plot_view_settings.get("cursor_vertical_line_visible", False):
-            if self._plot_cursor is None:
-                self._plot_cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen("#8f969e"))
-                tag_canvas_item(self._plot_cursor, layer=CanvasLayer.CURSOR, object_id="plot-cursor", exportable=False)
-                view.addItem(self._plot_cursor, ignoreBounds=True)
-            self._plot_cursor.setPos(point.x())
-            self._plot_cursor.show()
+        show = reading or self.project.ui.plot_view_settings.get("cursor_vertical_line_visible", False)
+        self._plot_cursor = _cursor_line(view, self._plot_cursor, raw if show else None)
+        self._plot_anchor = _cursor_line(view, self._plot_anchor, self._ruler.start, anchor=True)
 
     def _apply_plot_appearance(self, *, spectrum=None) -> None:
         settings = self._plot_settings_model()

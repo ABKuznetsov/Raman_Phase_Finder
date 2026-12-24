@@ -38,18 +38,18 @@ is at ZIP root and is not included in its own files map. Use ordinary files,
 forward-slash paths, and no links or undeclared assets. Bump version when
 changing a build. Do not fetch or install packages automatically.
 
-For trusted Python plugins, the optional runtime_requires object narrows the
-desktop's existing requirements. Example for a plugin with native modules
+Trusted Python plugins and numerical workers can declare runtime_requires.
+The launcher combines these requirements after the user has approved the build.
 
-    "runtime_requires": {"python": ">=3.11,<3.15", "PySide6": ">=6.6,<7"}
+    "runtime_requires": {"python": ">=3.11,<3.15", "numpy": ">=2,<3", "cristma": "==0.1.0b15"}
 
-Keys are python, PySide6 (alias PySide6-Essentials), pyqtgraph, numpy and
-scipy. Use comma-separated numeric bounds with >=, <=, >, <, == or !=.
-URLs, package sources and installer flags are rejected. Declare constraints
-only for components used by the target desktop. Omit the field for a plugin
-that works across the full supported range. The launcher checks enabled,
-approved builds for that desktop. Restart Raman to select another compatible
-environment after changing plugins. Libraries stay in their own interpreter.
+Use Python distribution names and comma-separated bounds with >=, <=, >, <,
+== or !=. PySide6 is an alias for PySide6-Essentials. Version bounds accept
+alpha, beta and release-candidate versions. URLs, package sources and pip
+flags are rejected. The launcher first checks existing Sci environments.
+It installs missing distributions in a shared Sci environment after setup
+is confirmed. A plugin should import libraries from the selected interpreter.
+Restart Raman after approving a build that adds a runtime requirement.
 
 Standalone packer (Python):
 ```python
@@ -141,7 +141,7 @@ release, API and declared (slot, id) items must exactly match the manifest.
 - Action capabilities: optional "data.spectrum.selected.read" or
   "data.bands.selected.read" supply selected science data when granted.
   "data.artifacts.references.read" exposes allowed saved artifact handles.
-  To use request.data_access add the handle scope and the corresponding
+  To use request.data add the handle scope and the corresponding
   "data.spectrum.block.read" or "data.reference_set.read". For
   request.runtime use the handle scope plus "runtime.invoke" and implement
   resume(request, result, context), even if supplying a success subscriber.
@@ -150,6 +150,50 @@ release, API and declared (slot, id) items must exactly match the manifest.
   method per callback; return without waiting. These are capabilities, not
   registration slots. Context-menu injection and direct project mutation
   are not public API.
+- Portable project data (RPFF v3 and SCP). Standard results come first.
+  Every result representable by a standard project object MUST be published
+  in that form. Store only the remaining plugin-specific data in plugin_data.
+  Do not duplicate standard results there or require a plugin to decode them.
+  This rule also applies to outputs of a calculation that has private state.
+  A temporary preview or a display overlay is not a saved result.
+
+  For ui.action, declare "ui.action.invoke" and the needed access scopes:
+    data.project.results.publish  append standard results, spectra and maps
+    data.project.plugin.read      list/read this plugin's own extra records
+    data.project.plugin.write     change this plugin's own extra records
+  The grants are independent. Only an approved installed release receives
+  request.storage. Check for None. Use it only inside invoke or resume.
+  The host assigns the plugin identity, version and result IDs. For example,
+  inside an authorized callback, with a SpectrumView and a binary checkpoint:
+
+    from vibrational_finder.plugin_api.artifacts import SpectrumResult, ScalarResult
+    storage = request.storage
+    ref = storage.publish("Calculated spectrum", SpectrumResult(view))
+    storage.publish("Energy", ScalarResult(12.4, "eV"), inputs=(ref,))
+    storage.put("checkpoint", (checkpoint_bytes,), format_id="lab.scf",
+                schema_version=1, metadata={"spectrum_id": ref.id})
+
+  publish accepts SpectrumResult, BandsResult, ScalarResult, TableResult,
+  ReferenceSetResult and AcceptedPhasesResult. Link earlier results via
+  inputs and supply method parameters via parameters. Published spectra
+  also create editable traces linked to the immutable calculation result.
+  Send a calibrated Raman cube to the standard map importer with NumPy:
+    map_id = storage.publish_map("Scan", npy_blocks, axis=shifts, pitch=(1., 1.))
+  Provide a C-order float32/64 NPY stream (Y, X, shift), one shift per
+  channel and optionally X/Y steps in micrometres. Only extra dimensions
+  or data with no standard equivalent belong in private records.
+  Supply streams as iterables of bytes. Use simple names unique per plugin.
+  Use portable formats. Never execute embedded content or trust paths.
+  With read access, storage.list() returns ProjectAsset descriptors including
+  name, format_id, schema_version, metadata, size, sha256 and plugin_version.
+  Check the schema before decoding. storage.read(name, offset, size) returns
+  exactly size bytes, at most 1 MiB per call. put replaces a named record.
+  storage.remove(name) removes it from the current revision. Earlier versions
+  may still contain it. Writes commit together after successful completion.
+  Use simple names without path separators (up to 200 characters), lowercase
+  ASCII format IDs with digits, dot, underscore or dash, positive integer
+  schema versions and JSON metadata objects up to 64 KiB. Project limits
+  are 4096 records, 256 GiB total payload and a 32 MiB index.
   Remote phase identification (integration proposal, no built-in service)
   Use an explicit ui.action with requires_spectrum=True and the selected
   spectrum read scope. Read request.context.spectrum only when present.
@@ -178,6 +222,161 @@ release, API and declared (slot, id) items must exactly match the manifest.
   FrontendProvider, not a factory. run(host) owns the loop and returns an
   exit code; use host.read_view and host.submit. A frontend is not a ZIP
   plugin or an action shortcut inside the active desktop.
+  The 2D map layout is host.describe_interface().maps. For the maps command,
+  open editor = host.begin_map_workspace(view.revision). Bind a MapRenderer
+  with ui = editor.bind(renderer), call ui.mount() once and schedule ui.tick()
+  every ui.spec.poll_ms on your UI thread. Always call editor.close() on exit.
+  Render each supplied row in order. Pass the control id to invoke on click,
+  choice or Enter. The host resolves submit, availability and all commands.
+  display receives text, a (names, index) pair for a choice, or None for
+  unchanged text. Refresh the canvas via ui.draw and forward press, move and
+  release in canvas pixels. Images use packed RGB. A zero-width box is filled.
+  Use ui.spec.calibration for field labels and defaults. A cancelled prompt
+  returns None. finish receives None on cancel, False on keep or True when a
+  spectrum was added. All cube access and calculation reuse stay in the host.
+  Pass the same FrontendCapabilities to host.describe_interface and editor.bind.
+  With canvas=False the host provides a numerical summary. It removes file and
+  coordinate prompts if file_picker or text_prompt is False. After mounting,
+  display is called only for changes. Poll host.read_patch(view.revision) for
+  desktop changes. Apply a returned patch with view = patch.apply(view).
+  A missing base revision supplies a fresh full view. None means no changes.
+  Older frontends may keep polling host.read_view.
+  Use host.describe_interface().processing_sections for the initial panel list.
+  With a spectrum selected, view.processing_panels supplies the same panels with
+  data-dependent defaults. Render fields in order. Store the first value of
+  each choice pair and translate the second. A boolean default means a checkbox.
+  For numbers use the range, step, decimals and odd flag. A nonempty methods
+  list limits a control to those values of the method field.
+  Only enable actions present in view.actions. Send a panel preview as
+  FrontendCommand("raman.processing.preview", view.revision,
+                  parameters={"section": panel.key, **values}).
+  After the job finishes, draw view.layers. A layer with replaces_trace=True
+  temporarily displays its curve in place of the active measurement. The
+  original stays in view.context.spectrum. Apply the displayed proposal with
+  FrontendCommand("raman.processing.apply", view.revision,
+                  targets=(view.processing_preview.target,)).
+  Use "raman.processing.cancel" with the same target to discard it. After a
+  form edit, preview again.
+
+  For external smoothing, background or band detection, offer the exact
+  releases in panel.methods for panel.method_slot. Render each method's
+  ParameterSpec entries, honoring the numeric range, step and odd_only.
+  FrontendCommand("raman.processing.preview", view.revision,
+                  processing_method=choice.method, parameters=values)
+  passes only the method parameters. Keep its version and digest. Require
+  the same method and values as view.processing_preview before applying.
+  The host checks approval again on apply. "raman.processing.methods"
+  refreshes the available methods and peak shapes and clears any proposal.
+
+  Use view.phase_editor for phase deconvolution. "raman.processing.phase-deconvolution"
+  fits accepted phases using the saved choice. "raman.processing.peak-shape"
+  accepts id and version from an available model and refits the active spectrum.
+  Keep the saved curves visible if their plugin is missing. For each trace or
+  row control, send "raman.processing.phase-display" with field, visible (bool)
+  and, only for a row, phase=row.key. The host updates layers without refitting.
+  While fitted, honor the experiment flag for the original trace unless a
+  processing or background preview is active. "raman.processing.save-phase-output"
+  saves the residual as a new spectrum and selects it. A saved_output view
+  contains the annotations for that derived trace.
+
+  The "raman.bands.measured" table holds confirmed rows. "raman.bands.add"
+  takes no arguments. "raman.bands.edit" accepts row (zero based), field and
+  text. The field keys in column order are position, intensity, width,
+  prominence, mode, assignment, symmetry, polarization, orientation,
+  source_comment and confidence. "raman.bands.delete" accepts row.
+  Refresh the revision after each edit.
+
+  The measurement card is view.measurement. Render its fields in order, use
+  multiline to choose the editor and submit "raman.measurement.edit" with
+  targets=(view.measurement.target,) and the changed text fields.
+
+  The Scientific results viewer uses view.scientific_results and
+  view.result_selection. The capture-spectrum, capture-bands, capture-references
+  and capture-phases actions under raman.results use the current project
+  selection. "raman.results.summarize-spectrum" takes a saved spectrum artifact.
+  "raman.results.methods" lists approved methods for one selected saved result.
+  Render view.analyses and submit "raman.results.run-method" with analysis_method
+  set to the selected release, targets in input-port order and its parameters.
+  "raman.workflow.list" lists installed recipes. "raman.workflow.open" reads a
+  selected JSON recipe and exposes view.workflow_recipe. Both calls prepare
+  choices without starting a calculation. "raman.workflow.run" takes the choice
+  target followed by one saved result per input, in port order. For local
+  recipes, workflow_methods may contain pairs of step ID and method from
+  step.alternatives. The file stays intact. Use view.workflow_outputs to locate
+  the saved output artifacts. Pass the current job target to
+  "raman.workflow.cancel" or "raman.results.cancel-method".
+  "raman.search.match-methods" lists approved Match scorers for the active
+  measurement. Submit "raman.search.plugin-match" with analysis_method and
+  an optional fresh reference_query to score filtered cards in the local
+  User Library. The score table appears among the saved scientific results.
+
+  "raman.search.identify" runs Match until the user accepts a phase. With
+  accepted phases it ranks the residual evidence, like "raman.search.next-component".
+  Both take an optional reference_query for text and elemental filters.
+  "raman.search.configure" saves band_source, peak_priority and match_ranker
+  in the project. Display view.phase_search_options when editing these fields.
+  Render the Match and Gain cells from the candidate table and use row.gain_score
+  for numeric Gain sorting. Submit the current row target to
+  "raman.candidate.accept" or "raman.result.remove". The worker recomputes
+  residual evidence and commits the selection only while the request is current.
+  Use the current job target to submit "raman.search.cancel".
+
+  "raman.sources.settings" refreshes view.source_settings. Each row has a
+  source ID, search flag, status, available operations and package choices.
+  "raman.sources.connect" takes a SourceConnection with kind csv, folder,
+  json or rest. Use an absolute path for local data and an HTTPS URL for a
+  remote source. Pass the current reference_source_id to edit a REST field
+  mapping at its existing endpoint. The selected ID is in view.source_selection.
+  "raman.sources.set-enabled" takes reference_source_id and a boolean enabled
+  parameter. Save the RPFF to retain the search selection for that project.
+  Connections are shared across projects and frontends. For maintenance send
+  "raman.sources.maintain" with operation set to update, build_index, clear or
+  clear_index. For update, send package when a choice is needed.
+  "raman.sources.cancel" takes the current maintenance job target.
+  "raman.sources.disconnect" takes reference_source_id and keeps the cache.
+  Use that ID with the reference search commands to browse the attached data.
+  For "raman.references.search", pass reference_source_id="enabled" to search
+  the project's enabled databases together, or provide one source ID.
+  Render the candidates and unavailable source labels from view.reference_search.
+  Use the same scope and query with next_cursor to load the following page.
+  "raman.references.fetch" accepts ReferenceFetchRequest with the chosen
+  candidate key and revision. Render its card and samples from view.reference_card.
+  To edit a User Library card, construct ReferenceEditTarget from a current
+  candidate's key and revision. Send it as reference_edit_target with
+  "raman.references.edit.open". Use view.reference_edit.document_json for
+  authoring. It preserves native profiles, bands, source associations and
+  extension fields that may be omitted from the read-only card view.
+  Submit "raman.references.edit.save" with the original target and the updated
+  reference_json. The library keeps the card ID and checks the original
+  revision at commit. Open the latest revision if the card has changed.
+  "raman.references.create" accepts the same JSON for a new card.
+
+  "raman.spectrum.import-folder" takes one selected directory. The spectrum
+  import action also accepts multiple explicitly selected files. The host
+  stages the batch before adding the readable files to the project.
+  The project tree exposes stable targets in view.project_tree. Pass one
+  target to "raman.project.rename" with the name parameter. Confirm removal
+  before sending "raman.project.delete" with a deletable target and no
+  parameters. Submit against the view that opened the dialog. Deleting a
+  series moves its spectra to No series. Deleting a spectrum removes its
+  measurement state from the project.
+
+  Declarative plugin UI is available in view.menus, view.panels,
+  view.workspaces and view.plugin_actions. Match each menu by target_id and
+  each panel by the action's route.panel_id. Render the action's descriptor
+  and use its enabled flag together with "raman.plugins.invoke" availability.
+  Submit "raman.plugins.invoke" with plugin_action=action.route and validated
+  parameters. In a workspace, add workspace_id to the panel's route. The host
+  requires the exact active release and the grants for that placement, panel
+  and workspace. Render view.layers and handle view.plugin_display once per
+  job. Its panel IDs and artifact references describe requested views.
+  "raman.plugins.cancel-action" takes the active plugin job target.
+  "raman.plugins.clear-overlays" takes no arguments.
+
+  Workspace regions are main, sidebar and bottom. The available host views
+  are "processing" and "scientific-results". Qt and Tk render the same SDK
+  declarations into their own controls. Code that adds native widgets to a
+  specific frontend has to run in that frontend.
 
 In the typed reference below, <factory> marks an omitted optional default
 provided by the constructor. Annotations in quotes are forward references.

@@ -15,6 +15,7 @@ MAP_SCREEN = MapScreenSpec(rows=(
     (MapControl("plot", "canvas", when="always", expand=True),),
     (MapControl("hint", "label", "Click a pixel or drag a rectangle to preview its mean spectrum.", expand=True),
      MapControl("selection", "label"), MapControl("whole", "button", "Whole map"),
+     MapControl("origin", "button", "Value origin"),
      MapControl("coordinates", "button", "Coordinates…")),
     (MapControl("status", "status", expand=True), MapControl("stop", "button", "Stop", "busy"),
      MapControl("cancel", "button", "Cancel", "always"), MapControl("keep", "button", "Keep maps", "idle"),

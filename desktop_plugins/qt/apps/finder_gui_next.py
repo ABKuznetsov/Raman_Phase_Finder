@@ -9,9 +9,9 @@ from collections.abc import Sequence
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from vibrational_finder.io.project_io import PROJECT_SUFFIXES
 from vibrational_finder.apps.startup_handshake import StartupHandshake
 from vibrational_finder.core.task_runtime import run_core_task
-from vibrational_finder.io import PORTABLE_PROJECT_SUFFIX
 from vibrational_finder.io.xy_loader import load_raman_spectrum
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.metadata import APP_NAME
@@ -38,13 +38,13 @@ def build_local_project(spectrum_paths: Sequence[str]) -> VibrationalProjectStat
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=APP_NAME)
-    parser.add_argument("files", nargs="*", help="One .rpff project or Raman spectra to import")
+    parser.add_argument("files", nargs="*", help="One .rpff or .scp project or Raman spectra to import")
     parser.add_argument("--smoke-test", action="store_true")
     args = parser.parse_args(argv)
     paths = [Path(file) for file in args.files]
-    projects = [path for path in paths if path.suffix.lower() == PORTABLE_PROJECT_SUFFIX]
+    projects = [path for path in paths if path.suffix.lower() in PROJECT_SUFFIXES]
     if projects and len(paths) != 1:
-        parser.error("Open one .rpff project at a time; import measurements after opening it.")
+        parser.error("Open one .rpff or .scp project at a time; import measurements after opening it.")
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     from vibrational_finder import metadata

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = str(ROOT / "Vibrational_Finder")
 sys.path.insert(0, SOURCES)
 
-from setup_runtime import find_ready_runtime, prepare_runtime
+from setup_runtime import find_ready_runtime, prepare_runtime, selected_libraries
 from vibrational_finder.apps.frontend_startup import (
     FRONTEND_ENV, available_frontends, choose_frontend, frontend_label, is_qt_package,
     read_frontend_preference, read_worker_limit, write_frontend_preference,
@@ -72,9 +72,11 @@ def _environment(sci: Path, frontend: str) -> dict[str, str]:
     data = app_data_root()
     env.update(IR_RAMAN_SCI_ROOT=str(sci), IR_RAMAN_DATA_DIR=str(data), PYTHONDONTWRITEBYTECODE="1")
     env["IR_RAMAN_LOG_DIR"] = str(app_log_dir(sci))
-    env.setdefault("IR_RAMAN_PHASE_FINDER_CACHE_DIR", str(data / "cache"))
+    from vibrational_finder.core.cache import app_cache_dir
+    env.setdefault("IR_RAMAN_PHASE_FINDER_CACHE_DIR", str(app_cache_dir(create=False)))
     env.setdefault("NUMBA_CACHE_DIR", str(Path(env["IR_RAMAN_PHASE_FINDER_CACHE_DIR"]) / "numba"))
-    env.setdefault("MPLCONFIGDIR", str(data.parent / "matplotlib"))
+    config = Path(env["IR_RAMAN_PHASE_FINDER_CACHE_DIR"]) if sys.platform == "darwin" else data.parent
+    env.setdefault("MPLCONFIGDIR", str(config / "matplotlib"))
     env.setdefault("IR_RAMAN_CHECK_UPDATES", "1")
     if limit := read_worker_limit():
         env.setdefault("RAMAN_MAX_WORKERS", str(limit))
@@ -119,7 +121,7 @@ def _runtime_wheelhouse(frontend: str) -> Path | None:
 def _desktop_setup(options, sci, log, tk_seed, choices):
     import desktop_setup
     from vibrational_finder.apps.distribution import component
-    from setup_runtime import _requirements, activate_runtime
+    from setup_runtime import _requirements
     from vibrational_finder.apps.frontend_startup import desktop_setup_confirmed, read_desktop_options
 
     previous = read_desktop_options()
@@ -143,7 +145,6 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
             if requested:
                 verified = find_ready_runtime(
                     ROOT, sci, frontend, features=selected, log_path=log,
-                    seed=tk_seed if frontend == "tkinter" else Path(sys.executable),
                     allow_optional_missing=not getattr(options, "setup_only", False))
                 if not verified and not forced and tk_seed:
                     interactive = True
@@ -170,18 +171,17 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
                 report(key)
                 component(ROOT, sci, key, stop=stop)
         seed = tk_seed if frontend == "tkinter" else Path(sys.executable)
-        staged = []
         if verified is not None and not interactive:
-            return frontend, verified, selected, staged
+            return frontend, verified, selected
         report("check")
         python = prepare_runtime(seed, app_root=ROOT, sci_root=sci, frontend=frontend, log_path=log,
                                  wheelhouse=_runtime_wheelhouse(frontend), features=selected,
-                                 report=report, stop=stop, defer_activation=staged.append if interactive else None)
-        return frontend, python, selected, staged
+                                 report=report, stop=stop, prefer_manager=interactive)
+        return frontend, python, selected
 
     if not interactive:
         try:
-            frontend, python, selected, _ = prepare(selected)
+            frontend, python, selected = prepare(selected)
         except (ValueError, OSError, HTTPException) as exc:
             if forced or options.language or not tk_seed:
                 raise
@@ -192,9 +192,7 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
                                      first_run=previous is None and not legacy)
         if ready is None:
             return None
-        (frontend, python, selected, staged), worker_limit = ready
-        for target in staged:
-            activate_runtime(target)
+        (frontend, python, selected), worker_limit = ready
         write_frontend_preference(frontend, available=choices, components=selected, setup_confirmed=True,
                                   worker_limit=worker_limit,
                                   requirements=_requirements(ROOT, frontend, selected))
@@ -246,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             from updater import update
             return update(sci, install=options.update)
         def current_runtime(name):
-            return find_ready_runtime(ROOT, sci, name, log_path=log, seed=Path(sys.executable),
+            return find_ready_runtime(ROOT, sci, name, log_path=log,
                                       allow_optional_missing=not options.setup_only)
 
         if options.core_only:
@@ -331,10 +329,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         command = ["-m", _CLI] if options.core_only else ["-m", _GUI, "--frontend", frontend]
         env = _environment(sci, frontend)
-        from setup_runtime import active_packages
-        packages = active_packages(sci, python)
-        if packages:
-            env["PYTHONPATH"] += os.pathsep + str(packages)
+        if python in selected_libraries:
+            env["PYTHONPATH"] += os.pathsep + str(selected_libraries[python])
         env["RAMAN_UI_LANGUAGE"] = language
         if options.resolve_launch:
             # The native splash must watch the actual desktop process, not its parent.

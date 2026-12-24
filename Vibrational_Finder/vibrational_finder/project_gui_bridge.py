@@ -5,20 +5,20 @@ from dataclasses import fields
 from pathlib import Path
 from typing import TypeVar
 
-from vibrational_finder.io.project_io import PORTABLE_PROJECT_SUFFIX
+from vibrational_finder.io.project_io import PORTABLE_PROJECT_SUFFIX, PROJECT_SUFFIXES
 
 
 _DataclassT = TypeVar("_DataclassT")
 
 
 def project_save_path(path: str) -> str:
-    if Path(path).suffix.lower() == PORTABLE_PROJECT_SUFFIX:
+    if Path(path).suffix.lower() in PROJECT_SUFFIXES:
         return path
     return f"{path}{PORTABLE_PROJECT_SUFFIX}"
 
 
 def project_save_filter() -> str:
-    return f"Raman Phase Finder projects (*{PORTABLE_PROJECT_SUFFIX})"
+    return f"Raman Phase Finder projects (*{PORTABLE_PROJECT_SUFFIX} *.scp)"
 
 
 def project_open_filter() -> str:

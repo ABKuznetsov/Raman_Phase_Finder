@@ -167,8 +167,11 @@ def _read_object(tx, key, limit):
 @contextmanager
 def map_reader(path):
     """Open one consistent read transaction per region, not per pixel."""
-    with _transaction(path) as tx:
-        yield lambda key, limit: _read_object(tx, key, limit)
+    with reader_at(path) as reader:
+        if reader.tx is None:
+            yield reader.get
+        else:
+            yield lambda key, limit: _read_object(reader.tx, key, limit)
 
 
 def _store_maps(writer, layers):
@@ -181,8 +184,7 @@ def _store_maps(writer, layers):
         data = layer.data
         image = layer.image
         if data.source != writer.existing:
-            for _, _, _, _, raw in data.blocks(data.extent):
-                writer.put(raw)
+            writer.map_blocks(data)
             image = layer.pixels()
         if data.source != writer.existing or not any(_rows(writer.tx, "present", (data.revision,))):
             writer.put(data.encode())
@@ -238,8 +240,8 @@ class _DeferredAxis(UserList):
     def __getattr__(self, name):
         if name != "data":
             raise AttributeError(name)
-        with _transaction(self.path) as tx:
-            values = _Reader(tx).axis(self.keys, self.count)
+        with reader_at(self.path) as reader:
+            values = reader.axis(self.keys, self.count)
         self.data = values
         return values
 
@@ -266,8 +268,8 @@ def materialize(trace, reader=None):
     x, y = trace.x, trace.y
     if isinstance(x, _DeferredAxis) and isinstance(y, _DeferredAxis) and x.pending and y.pending and x.path == y.path:
         if reader is None:
-            with _transaction(x.path) as tx:
-                materialize(trace, _Reader(tx))
+            with reader_at(x.path) as opened:
+                materialize(trace, opened)
             return
         trace.x, trace.y = reader.axis(x.keys, x.count), reader.axis(y.keys, y.count)
     elif isinstance(x, _DeferredAxis) or isinstance(y, _DeferredAxis):
@@ -303,13 +305,24 @@ class _Writer:
             self.seen.add(key)
         return key
 
+    def plugin_blocks(self, key, assets):
+        for asset in assets:
+            asset.copy_to(self)
+
+    def maps(self, layers):
+        return _store_maps(self, layers)
+
+    def map_blocks(self, data):
+        for _, _, _, _, raw in data.blocks(data.extent):
+            self.put(raw)
+
     def axis(self, values):
         if isinstance(values, _DeferredAxis) and values.pending:
             if values.path != self.existing:
                 # Save As copies verified blocks directly, without expanding
                 # every inactive measurement to lists of Python floats.
                 if values.path not in self.sources:
-                    self.sources[values.path] = _Reader(self.stack.enter_context(_transaction(values.path)))
+                    self.sources[values.path] = self.stack.enter_context(reader_at(values.path))
                 reader = self.sources[values.path]
                 for key, size in _blocks(values.keys, values.count):
                     if key not in self.seen:
@@ -433,8 +446,33 @@ def _version(tx, number=None):
 def history(path, limit=100):
     if type(limit) is not int or not 1 <= limit <= 10000:
         raise ValueError("Invalid version limit.")
+    if Path(path).suffix.lower() == ".scp":
+        with reader_at(Path(path)) as reader:
+            n = len(reader.versions)
+            return tuple(reader.version(i)[0] for i in range(n, max(0, n-limit), -1))
     with _transaction(Path(path)) as tx:
         return tuple(ProjectVersion(n, stamp) for n, stamp, _, _ in _rows(tx, "history", (limit,)))
+
+
+def encode_sections(state, writer):
+    manifest = encode_project_state(state, writer)
+    if state.maps:
+        manifest["raman_maps"] = writer.maps(state.maps)
+    if any(len(manifest[key]) > MAX_ITEMS for key in ("spectra", "original_observed", "profile_states")):
+        raise ValueError("Too many spectra in the Raman project.")
+    # Each top-level section has its own identity. A view change only
+    # publishes its settings and a small root, even for large result sets.
+    profiles = manifest.pop("profile_states")
+    sections = {name: writer.put(_json(value)) for name, value in manifest.items()}
+    sections["profile_states"] = writer.put(_json({
+        key: writer.put(_json(value)) for key, value in profiles.items()
+    }))
+    if state.plugin_data:
+        from .plugin_assets import index
+        sections["plugin_data"] = writer.put(index(state.plugin_data))
+        writer.plugin_blocks(sections["plugin_data"], state.plugin_data)
+    root = writer.put(_json(sections))
+    return root
 
 
 def store(state, path, *, new):
@@ -447,51 +485,60 @@ def store(state, path, *, new):
             tx.generation("head", expected=state._file_token)
             previous = _version(tx)[3]
         writer = _Writer(tx, None if new else path, stack)
-        manifest = encode_project_state(state, writer)
-        if state.maps:
-            manifest["raman_maps"] = _store_maps(writer, state.maps)
-        if any(len(manifest[key]) > MAX_ITEMS for key in ("spectra", "original_observed", "profile_states")):
-            raise ValueError("Too many spectra in the Raman project.")
-        # Each top-level section has its own identity. A view change only
-        # publishes its settings and a small root, even for large result sets.
-        profiles = manifest.pop("profile_states")
-        sections = {name: writer.put(_json(value)) for name, value in manifest.items()}
-        sections["profile_states"] = writer.put(_json({
-            key: writer.put(_json(value)) for key, value in profiles.items()
-        }))
-        root = writer.put(_json(sections))
+        root = encode_sections(state, writer)
         if previous == root:
             return state._file_token
-        token = uuid4().hex
-        tx.write("publish", [(datetime.now(timezone.utc).isoformat(), token, root)])
-        return token
+        return publish(tx, root)
+
+
+def publish(tx, root):
+    token = uuid4().hex
+    tx.write("publish", [(datetime.now(timezone.utc).isoformat(), token, root)])
+    return token
+
+
+@contextmanager
+def reader_at(path, lazy=False):
+    if path.suffix.lower() == ".scp":
+        from .core_project import open_reader
+        with open_reader(path, lazy) as reader:
+            yield reader
+    else:
+        with _transaction(path) as tx:
+            yield _Reader(tx, path if lazy else None)
 
 
 def _index(reader, revision):
-    root = _version(reader.tx, revision)[3]
+    root = reader.version(revision)[1] if reader.tx is None else _version(reader.tx, revision)[3]
     sections = json.loads(reader.get(root, 65536))
     if not isinstance(sections, dict) or not {"spectra", "project_id", "profile_states", "ui"} <= sections.keys():
         raise ValueError("Invalid RPFF project index.")
     return sections
 
 
+def decode_sections(reader, sections):
+    manifest = {name: json.loads(reader.get(key)) for name, key in sections.items() if name != "plugin_data"}
+    profiles = manifest["profile_states"]
+    if not isinstance(profiles, dict) or len(profiles) > MAX_ITEMS:
+        raise ValueError("Invalid RPFF profile index.")
+    manifest["profile_states"] = {name: json.loads(reader.get(key)) for name, key in profiles.items()}
+    if not isinstance(manifest["spectra"], list) or len(manifest["spectra"]) > MAX_ITEMS:
+        raise ValueError("Invalid RPFF spectrum index.")
+    originals = manifest.get("original_observed", [])
+    if not isinstance(originals, list) or len(originals) > MAX_ITEMS:
+        raise ValueError("Invalid RPFF spectrum index.")
+    return decode_project_state(manifest, reader)
+
+
 def load(path, *, revision=None, lazy=False):
-    with _transaction(path) as tx:
-        reader = _Reader(tx, path if lazy else None)
+    with reader_at(path, lazy) as reader:
         sections = _index(reader, revision)
-        manifest = {name: json.loads(reader.get(key)) for name, key in sections.items()}
-        profiles = manifest["profile_states"]
-        if not isinstance(profiles, dict) or len(profiles) > MAX_ITEMS:
-            raise ValueError("Invalid RPFF profile index.")
-        manifest["profile_states"] = {name: json.loads(reader.get(key)) for name, key in profiles.items()}
-        if not isinstance(manifest["spectra"], list) or len(manifest["spectra"]) > MAX_ITEMS:
-            raise ValueError("Invalid RPFF spectrum index.")
-        originals = manifest.get("original_observed", [])
-        if not isinstance(originals, list) or len(originals) > MAX_ITEMS:
-            raise ValueError("Invalid RPFF spectrum index.")
-        state = decode_project_state(manifest, reader)
-        if "raman_maps" in manifest:
-            state.maps = _load_maps(reader, manifest["raman_maps"], path)
+        state = decode_sections(reader, sections)
+        if "plugin_data" in sections:
+            from .plugin_assets import MAX_INDEX, decode
+            state.plugin_data = decode(reader.get(sections["plugin_data"], MAX_INDEX), path)
+        if "raman_maps" in sections:
+            state.maps = _load_maps(reader, json.loads(reader.get(sections["raman_maps"])), path)
         require_raman_project(state)
         if lazy:
             for trace in state.raman_spectra:
@@ -499,14 +546,14 @@ def load(path, *, revision=None, lazy=False):
                     state.ui.display_mode != "One" and trace.id in state.visible_observed_keys
                 ):
                     materialize(trace, reader)
-        state._file_token = tx.generation("head")
+        state._file_token = (reader.tx.generation("head") if reader.tx is not None
+                             else "scp:" + reader.file.info()["file_id"])
         return state
 
 
 def read_spectrum(path, spectrum_id, *, revision=None):
     """Read one processed measurement without decoding the rest of the document."""
-    with _transaction(Path(path)) as tx:
-        reader = _Reader(tx)
+    with reader_at(Path(path)) as reader:
         rows = json.loads(reader.get(_index(reader, revision)["spectra"]))
         if not isinstance(rows, list) or len(rows) > MAX_ITEMS:
             raise ValueError("Invalid RPFF spectrum index.")

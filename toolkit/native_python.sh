@@ -7,7 +7,12 @@ app_root="$(dirname "$toolkit_root")"
 platform="$(/usr/bin/uname -s)"
 native=()
 if [ "$platform" = Darwin ]; then
-    sci_root="${IR_RAMAN_SCI_ROOT:-$HOME/Library/Application Support/Sci}"
+    sci_root="${IR_RAMAN_SCI_ROOT:-${SCI_MANAGER_ROOT:-$HOME/Library/Application Support/Sci}}"
+    # The installed command and Finder must use the same offline launcher.
+    launcher="$app_root/../../MacOS/ir-raman-phase-finder"
+    if [ -f "$toolkit_root/python-target.txt" ] && [ -x "$launcher" ]; then
+        exec "$launcher" "$@"
+    fi
     if [ "$(/usr/sbin/sysctl -in hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
         native=(/usr/bin/arch -arm64)
     fi

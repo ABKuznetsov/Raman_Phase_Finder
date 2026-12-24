@@ -56,7 +56,7 @@ class FrontendPlugins:
             self._catalog_key = key
         return self._catalog
 
-    def apply_display(self, run, result, job):
+    def apply_display(self, run, result, job, document):
         layers = {
             item.layer_id: PluginLayer(FrontendLayer(item.layer_id, item.data), PluginLayerOrigin.from_run(run))
             for item in result.intents if isinstance(item, ShowPlotLayer)
@@ -65,6 +65,7 @@ class FrontendPlugins:
             raise ValueError("Too many plugin overlays. Clear them from the Plugins menu and try again.")
         panels = tuple(dict.fromkeys(item.panel_id for item in result.intents if isinstance(item, OpenPanel)))
         artifacts = tuple(dict.fromkeys(item.artifact for item in result.intents if isinstance(item, ShowArtifact)))
+        run.commit_storage(document)
         self.layers.update(layers)
         self.display = PluginDisplayEvent(job, panels, artifacts) if panels or artifacts else None
 

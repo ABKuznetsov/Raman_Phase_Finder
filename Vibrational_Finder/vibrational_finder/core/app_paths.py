@@ -19,6 +19,8 @@ def shared_plugins_root() -> Path | None:
 
 def sci_runtime_root() -> Path:
     configured = os.environ.get("IR_RAMAN_SCI_ROOT")
+    if sys.platform == "darwin" and not configured:
+        configured = os.environ.get("SCI_MANAGER_ROOT")
     if configured:
         return Path(configured)
     if sys.platform == "darwin":

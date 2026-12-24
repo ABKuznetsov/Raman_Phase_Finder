@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QPushButton,
     QScrollArea,
     QSplitter,
     QTabWidget,
@@ -35,7 +34,6 @@ from vibrational_finder.metadata import APP_NAME
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.plugin_api.background import BASELINE_SLOT
 from vibrational_finder.plugin_api.processing import BAND_DETECTION_SLOT, SMOOTHING_SLOT
-from vibrational_finder.plot_view_commands import plot_aspect_mode
 from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.project_model import observed_by_id, observed_spectra
 from vibrational_finder.project_state import VibrationalProjectState
@@ -117,9 +115,6 @@ class SpectroscopyFinderWindow(
         self.last_import_failures: list[str] = []
         self.workspace_preferences = workspace_preferences or WorkspacePreferences()
         restored_workspace = self.workspace_preferences.load()
-        self.project.ui.plot_view_settings.setdefault(
-            "aspect_mode", plot_aspect_mode({"aspect_mode": restored_workspace.plot_aspect_mode}),
-        )
         self._layout_state = SplitterLayoutState(self.workspace_preferences.settings)
         self.ui_density_factor = 1.0
         self._ui_scale_percent = restored_workspace.ui_scale_percent
@@ -991,6 +986,7 @@ class SpectroscopyFinderWindow(
         self._shutdown_analysis_jobs()
         super().closeEvent(event)
         if event.isAccepted():
+            self._history_timer.stop()
             self.desktop_commands.close()
             self.document.close_workbench()
 

@@ -1,8 +1,15 @@
-"""One live desktop per open project. No GUI types or scientific arrays."""
+"""A Core document session and a separate transient desktop, independent of GUI toolkits."""
 
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from weakref import finalize
+
+from vibrational_finder.core.cache import app_cache_dir
+from vibrational_finder.core.task_runtime import resource_host
 from dataclasses import replace
 from uuid import uuid4
 
@@ -21,13 +28,24 @@ class CoreWorkbench:
         require_scientific_core()
         from scientific_core.sdk import Application
 
-        self.app = Application()
+        contexts = ExitStack()
+        self.close = finalize(self, contexts.close)
+        self.app = contexts.enter_context(Application(history_host=resource_host()))
         try:
             self._refs = {}
             self._ids = {}
             self.project_id = uuid4().hex
             self._desktop_id = uuid4().hex
-            self._edits = register_edits(self.app, self._refs, self.project_id)
+            self.app.store.create(self._desktop_id)
+            self.app.store.create(self.project_id)
+            root = contexts.enter_context(TemporaryDirectory(dir=app_cache_dir(), prefix="workspace-"))
+            journal = contexts.enter_context(self.app.create_journal(Path(root) / "journal"))
+            self.session = contexts.enter_context(journal.project(self.project_id))
+            self.desktop = contexts.enter_context(journal.project(self._desktop_id))
+            from vibrational_finder.core.document_history import DocumentHistory
+            self.history = DocumentHistory(self.session, state, Path(root), contexts, self.app.store.revisions)
+            self._events = self.session.subscribe()
+            self._edits = register_edits(self.app, self._refs, self.project_id, self.history.prepare_edit)
             self._requests = register_requests(self.app, self._desktop_id, spec, self._edits)
             self.plan = build_plan(self.app, spec, {**self._edits, **self._requests})
             self._nodes = {n.instance_id: n for n in self.plan.walk()}
@@ -39,9 +57,7 @@ class CoreWorkbench:
             self.menus = tuple(menus[n.instance_id] for n in self._nodes["menus"].children)
             self.interface = replace(spec, menus=self.menus, right_tabs=self.tabs,
                                      main_split=self.split("workspace"), center_split=self.split("spectra"))
-            self.app.store.create(self._desktop_id)
-            self.app.store.create(self.project_id)
-            self.interaction = self.app.interaction(self.project_id, plan=self.plan, context="selection")
+            self.interaction = self.app.interaction(self._desktop_id, plan=self.plan, context="selection")
             self._views = {key: self.interaction.open_view(key) for key, node in self._nodes.items()
                            if any(b.context == "selection" for b in node.bindings)}
             self.sync_spectra(state)
@@ -66,7 +82,7 @@ class CoreWorkbench:
             ref = RevisionRef(ObjectId(uuid4().hex), RevisionId("identity"))
             added[key] = ObjectRevision(ref, Snapshot(SchemaRef("raman.selection", 1), json.dumps(key).encode()))
         if removed or added:
-            self.app.commands.apply(uuid4().hex, ProjectChange(
+            self.desktop.apply(uuid4().hex, ProjectChange(
                 self.interaction.current.revision, remove=tuple(self._refs[key].object_id for key in removed),
                 revisions=tuple(added.values()), select=tuple(item.ref for item in added.values()),
             ))
@@ -107,20 +123,28 @@ class CoreWorkbench:
         if schema is None and value is not None:
             raise ValueError(f"{key} takes no parameters")
         params = Snapshot(schema, json.dumps(value, allow_nan=False).encode()) if schema else None
-        accepted = self.app.actions.invoke(key, uuid4().hex, revision, params)
+        accepted = self.desktop.invoke(key, uuid4().hex, revision, params)
         ref, = accepted.refs
         action, argument = json.loads(self.app.store.revisions.get(ref).snapshot.payload)
         return DesktopRequest(source, Command(action), argument)
 
     def edit(self, command, value, *, expected=None):
-        from scientific_core import ObjectId, Snapshot
+        from scientific_core import Snapshot
 
         key = str(command)
         snapshot = Snapshot(self._edits[key], json.dumps(value, allow_nan=False).encode())
-        revision = self.interaction.current.revision if expected is None else expected
-        self.app.actions.invoke(key, uuid4().hex, revision, snapshot)
-        ref = self.app.store.selected(self.project_id, ObjectId(key))
-        return json.loads(self.app.store.revisions.get(ref).snapshot.payload)
+        revision = self.session.current().revision if expected is None else expected
+        return self.history.edit(key, snapshot, revision)
 
-    def close(self) -> None:
-        self.app.close()
+    def changed(self):
+        """Drain the project event stream without consuming the desktop request stream."""
+        return bool(self._events.poll())
+
+    def history_actions(self):
+        for direction, key in (("undo", Command.UNDO_PROJECT), ("redo", Command.REDO_PROJECT)):
+            if self.history.available(direction):
+                yield key
+
+    def action_catalog(self):
+        """Keep project edits separate from requests routed to a desktop control."""
+        return {"project": self.session.action_catalog(), "desktop": self.desktop.action_catalog()}

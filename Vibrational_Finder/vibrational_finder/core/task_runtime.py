@@ -31,7 +31,7 @@ def resource_host():
     from scientific_core.resources import MachineBudget, ResourceHost
 
     machine = MachineBudget.default()
-    limits = machine.limits
+    limits = replace(machine.limits, files=32)  # Local file leases for instrument recordings.
     try:
         cap = int(os.environ.get("RAMAN_MAX_WORKERS", "0"))
     except ValueError:
@@ -59,6 +59,22 @@ def wait_for_io(ready: Event, timeout: float) -> bool:
     return owner.wait_for(ready, timeout=timeout)
 
 
+def drive_queue(drive: Callable[[], _T], stop: Event) -> _T:
+    """Lend the grant while a Core queue is driven outside a managed worker."""
+    owner = _active_owner()
+    if owner is None:
+        return drive()
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="raman-queue") as coordinator:
+        future = coordinator.submit(drive)
+        try:
+            while not future.done():
+                checkpoint()
+                owner.wait_for(future, timeout=.05)
+            return future.result()
+        finally:
+            stop.set()
+
+
 def run_core_task(
     operation: Callable[[], _T], *, is_current: Callable[[], bool] | None = None,
     memory_bytes: int = _WORKING_BYTES,
@@ -67,6 +83,7 @@ def run_core_task(
     checkpoint()
     require_scientific_core()
     from scientific_core.runtime.context import ExecutionContext, current_execution
+    from scientific_core import resources
     from scientific_core.resources import Resources, ResourceBusy
     from scientific_core.sdk import Application
 
@@ -120,6 +137,11 @@ def run_core_task(
         with Application() as app:
             group = app.resources(resource_host())
             request = Resources(slots=1, memory_bytes=min(group.limits.memory_bytes, memory_bytes))
+            if hasattr(resources, "AdmissionTimeout"):
+                # Since b6 the machine budget can keep our place in the queue.
+                # This timeout only bounds admission, never the numerical work.
+                return group.run(execute, request=request, cancelled=cancelled, admission_timeout=5.0)
+            # A user can still select the previous SDK v1 core independently.
             deadline = monotonic() + 5.0
             while True:
                 if cancelled():
@@ -225,12 +247,6 @@ def map_calculations(
                 stop.set()
                 stream.close()
 
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="raman-batches") as coordinator:
-        future = coordinator.submit(drive)
-        try:
-            owner.wait_for(future)
-            future.result()
-        finally:
-            stop.set()
+    drive_queue(drive, stop)
     checkpoint()
     return [result for i in range(len(blocks)) for result in completed[i]]

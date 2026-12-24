@@ -3,7 +3,7 @@ from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model.phases import SEARCH_BUTTONS
 from vibrational_finder.interface_model.presentation import ClientAction, DesktopPresentation
 from vibrational_finder.plugin_api.frontend import (
-    SAVE_PROJECT, SELECT_SPECTRUM, UNDO_IMPORT, IMPORT_REFERENCE, LIST_REFERENCE_FORMATS, SEARCH_REFERENCES,
+    SAVE_PROJECT, UNDO_IMPORT, IMPORT_REFERENCE, LIST_REFERENCE_FORMATS, SEARCH_REFERENCES,
     RUN_BAND_SEARCH, LIST_MATCH_METHODS, LIST_REFERENCE_SOURCES, SET_PHASE_SEARCH_OPTIONS, CREATE_REFERENCE,
 )
 
@@ -11,6 +11,8 @@ from vibrational_finder.plugin_api.frontend import (
 def present_frontend(spec, client):
     """Adapt any FrontendHost client to the standard menu/toolbar renderer."""
     bindings = {
+        Command.UNDO_PROJECT: lambda: client.submit(Command.UNDO_PROJECT),
+        Command.REDO_PROJECT: lambda: client.submit(Command.REDO_PROJECT),
         Command.PROJECT_NEW: lambda: client.submit(Command.PROJECT_NEW),
         Command.PROJECT_OPEN: client.open_project,
         Command.PROJECT_SAVE: client.save_project,

@@ -147,6 +147,7 @@ class FinderPlotControlBar(QWidget):
         intensity: float | None = None,
         kind: SignalKind = SignalKind.UNKNOWN,
         x_unit: str = "",
+        delta: str = "",
     ) -> None:
         label = "Raman shift" if kind == SignalKind.RAMAN else "Wavenumber" if kind == SignalKind.FTIR else "Position"
         if x_unit == "nm":
@@ -158,6 +159,9 @@ class FinderPlotControlBar(QWidget):
         else:
             text = f"x: {position:.3f}    I: {intensity:.4g}"
             suffix = f": {position:.3f} {unit}    I: {intensity:.4g}"
+        if delta:
+            text += "   " + delta
+            suffix += "   " + delta
         self.cursor_position_status_label.setText(text)
         watch(self.cursor_position_status_label, "cursor", lambda widget: widget.setToolTip(tr(label) + suffix))
 

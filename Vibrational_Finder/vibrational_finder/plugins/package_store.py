@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import RLock
 from typing import TypeVar
 from zipfile import BadZipFile, ZipFile
+from vibrational_finder.plugin_api.project_storage import PROJECT_SCOPES
 from vibrational_finder.core.app_paths import app_data_root, shared_plugins_root
 
 from vibrational_finder.cancellation import JobCancelled
@@ -49,6 +50,7 @@ _NUMERICAL_ENTRYPOINT = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _PARAMETER_ID = re.compile(r"[a-zA-Z_][a-zA-Z_0-9-]{0,63}")
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 _STATE_LOCK = RLock()
+_AMCR_RUNTIME_DIR = re.compile(r"(?:\.retired-)?([0-9]+\.[0-9]+\.[0-9]+)")
 PYTHON_RUNTIME = "trusted_python"
 LINEAR_MATCH_RUNTIME = "linear_match_v1"
 BACKGROUND_WORKER_RUNTIME = "background_worker_v1"
@@ -104,7 +106,7 @@ LIVE_PYTHON_ACTIVATIONS = frozenset((*_SINGLE_SLOT_ACTIVATIONS, REFRESH_PRESENTA
 _PRESENTATION_SCOPES = {
     UI_ACTION_SLOT: frozenset((
         UI_ACTION_INVOKE, SELECTED_SPECTRUM_READ, SELECTED_BANDS_READ, ARTIFACT_REFERENCES_READ, RUNTIME_INVOKE,
-        *ARTIFACT_PAYLOAD_READ_SCOPES,
+        *ARTIFACT_PAYLOAD_READ_SCOPES, *PROJECT_SCOPES,
     )),
     UI_MENU_SLOT: frozenset((PLACEMENT_PERMISSIONS["menu.plugins"], PLACEMENT_PERMISSIONS["toolbar.search"])),
     UI_PANEL_SLOT: frozenset((PLACEMENT_PERMISSIONS["sidebar.processing"],)),
@@ -417,7 +419,7 @@ def _manifest(contents: bytes) -> PackageManifest:
             raise ValueError("Plugin contribution requires a slot and an ID.")
         access = item.get("access")
         if slot != UI_ACTION_SLOT and isinstance(access, list):
-            for action_scope in (RUNTIME_INVOKE, *ARTIFACT_PAYLOAD_READ_SCOPES):
+            for action_scope in (RUNTIME_INVOKE, *ARTIFACT_PAYLOAD_READ_SCOPES, *PROJECT_SCOPES):
                 if action_scope in access:
                     raise ValueError(f"Only UI actions can declare {action_scope!r} access.")
         key = (slot, item_id)
@@ -425,7 +427,7 @@ def _manifest(contents: bytes) -> PackageManifest:
             raise ValueError("Plugin contributions must be unique.")
         contributions.append(key)
     runtime = raw.get("runtime", PYTHON_RUNTIME)
-    if runtime == PYTHON_RUNTIME and "runtime_requires" in raw:
+    if (runtime == PYTHON_RUNTIME or runtime in NUMERICAL_WORKER_RUNTIMES) and "runtime_requires" in raw:
         from vibrational_finder.runtime_compat import plugin_constraints
         plugin_constraints(raw)
     if not isinstance(runtime, str):
@@ -457,7 +459,7 @@ def _manifest(contents: bytes) -> PackageManifest:
             raise ValueError("A data-only Match package may contain only one model and request only Match permission.")
         permissions = (MATCH_RANK,)
     elif runtime in NUMERICAL_WORKER_RUNTIMES:
-        keys = {"id", "version", "api_version", "sdk_version", "author", "name", "runtime", "permissions",
+        keys = {"id", "version", "api_version", "sdk_version", "author", "name", "runtime", "permissions", "runtime_requires",
                 "activation", "contributions", "files"}
         sdk_version = raw.get("sdk_version")
         if (
@@ -886,49 +888,93 @@ class PluginStore:
         with _STATE_LOCK:
             state = self._read_state()
             row = state[plugin_id]
+            PermissionStore(self.root).forget_plugin(plugin_id)
             row["removed"] = True
             self._save_state(state)
             # Legacy Python plugins may still import files from their installed
             # folders. Background workers already own detached source bytes.
             if self.runtime in NUMERICAL_WORKER_RUNTIMES:
                 try:
-                    self._clean_release_files(plugin_id, row["version"])
+                    self._clean_release_files(plugin_id, set())
                 except (OSError, ValueError) as exc:
                     raise OSError(f"The plugin was removed, but its release files could not be deleted: {exc}") from exc
 
-    def _clean_release_files(self, plugin_id: str, selected_version: str) -> None:
+    def _clean_release_files(self, plugin_id: str, keep: set[str]) -> None:
         # Removal is per profile. Never delete code shared with other accounts.
         root = self.root / plugin_id
-        if self.root.is_symlink() or root.is_symlink():
+        if self.root.is_symlink() or root.resolve() != root.absolute():
             raise ValueError("Plugin release storage cannot contain symbolic links.")
         if not root.is_dir():
             return
         for release in root.iterdir():
-            if not _VERSION.fullmatch(release.name) or release.is_symlink() or not release.is_dir():
+            if (release.name in keep or not _VERSION.fullmatch(release.name) or not release.is_dir()
+                    or release.resolve() != release.absolute()):
                 continue
             marker = release / ".archive-sha256"
             if (marker.is_symlink() or not marker.is_file() or marker.stat().st_size != 64
                     or not _HASH.fullmatch(marker.read_text(encoding="ascii"))):
                 continue
-            if self.runtime in NUMERICAL_WORKER_RUNTIMES:
-                try:
-                    manifest = read_installed_manifest(release)
-                except (FileNotFoundError, ValueError):
-                    continue  # Do not delete unrecognized or ambiguous directories.
-                if ((manifest.id, manifest.version) != (plugin_id, release.name)
-                        or manifest.runtime not in NUMERICAL_WORKER_RUNTIMES):
-                    continue
+            try:
+                manifest = read_installed_manifest(release)
+                self._require_runtime(manifest)
+            except (FileNotFoundError, ValueError):
+                continue  # Do not delete unrecognized or ambiguous directories.
+            if (manifest.id, manifest.version) != (plugin_id, release.name):
+                continue
             shutil.rmtree(release)
 
-    def cleanup_removed(self) -> tuple[tuple[str, str], ...]:
-        """Clean only managed release directories explicitly removed by a user."""
+    def cleanup_inactive(self) -> tuple[tuple[str, str], ...]:
+        """Remove unused local releases after loading the selected builds."""
         errors: list[tuple[str, str]] = []
         with _STATE_LOCK:
             for plugin_id, row in self._read_state().items():
-                if not row.get("removed"):
-                    continue
+                keep = set() if row.get("removed") else {version for version in (
+                    row["version"], row.get("previous"), row.get("last_active"), *row.get("history", ()),
+                ) if version}
                 try:
-                    self._clean_release_files(plugin_id, row["version"])
+                    self._clean_release_files(plugin_id, keep)
+                    if plugin_id == "amcr-qe" and self.root == app_data_root() / "plugins":
+                        self._clean_amcr_runtime(row)
                 except (OSError, ValueError) as exc:
                     errors.append((plugin_id, f"Could not remove plugin files: {exc}"))
         return tuple(errors)
+
+    @staticmethod
+    def _clean_amcr_runtime(row: dict) -> None:
+        """Retire only the old Windows solver caches, outside AMCR's saved results."""
+        profile = app_data_root().resolve()
+        root = profile / "amcr" / "runtime"
+        if not root.is_dir() or root.resolve() != root:
+            return
+        keep = () if row.get("removed") else (row["version"], row.get("last_active"))
+        for folder in root.iterdir():
+            match = _AMCR_RUNTIME_DIR.fullmatch(folder.name)
+            if not match or match[1] in keep or not folder.is_dir() or folder.resolve() != folder:
+                continue
+            retired = root / f".retired-{match[1]}"
+            receipt = root / f"{retired.name}.cleanup"
+            if folder == retired:
+                if not receipt.is_file() or receipt.is_symlink():
+                    continue
+                shutil.rmtree(folder)
+                receipt.unlink()
+                continue
+            abi_folders = tuple(folder.iterdir())
+            if not abi_folders or any(
+                not re.fullmatch(r"cp31[1-4]", abi.name) or not abi.is_dir() or abi.resolve() != abi
+                for abi in abi_folders
+            ):
+                continue
+            if retired.exists() or retired.is_symlink() or any(
+                not (abi / "VERSION.txt").is_file() or not (abi / "lib" / "pw.exe").is_file()
+                for abi in abi_folders
+            ):
+                continue
+            receipt.touch(exist_ok=False)
+            try:
+                folder.rename(retired)
+            except OSError:
+                receipt.unlink(missing_ok=True)
+                raise
+            shutil.rmtree(retired)
+            receipt.unlink()

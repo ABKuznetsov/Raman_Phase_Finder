@@ -13,6 +13,7 @@ from vibrational_finder.plugin_api.background import BASELINE_SLOT
 from vibrational_finder.plugin_api.custom_analysis import CUSTOM_SLOT
 from vibrational_finder.plugin_api.processing import BAND_DETECTION_SLOT, SMOOTHING_SLOT, TRANSFORM_SLOT
 from vibrational_finder.plugin_api.ui import UI_ACTION_SLOT, UI_MENU_SLOT, UI_PANEL_SLOT, UI_PLOT_LAYER_SLOT, UI_WORKSPACE_SLOT
+from vibrational_finder.plugin_api.project_storage import PROJECT_PUBLISH, PROJECT_READ, PROJECT_WRITE
 from vibrational_finder.plugins.package_store import (
     LIVE_PYTHON_ACTIVATIONS, NUMERICAL_WORKER_RUNTIMES, PYTHON_RUNTIME, REFRESH_ANALYSIS_METHODS, REFRESH_PRESENTATION,
     InstalledPlugin, PackageManifest, PluginStore, read_installed_package,
@@ -61,6 +62,9 @@ _PRESENTATION_LABELS = {
     SELECTED_BANDS_READ: "Share bands from the selected spectrum with this command",
     ARTIFACT_REFERENCES_READ: "Share available artifact references with this command",
     DATA_SPECTRUM_BLOCK_READ: "Allow this command to read spectrum data blocks from available artifacts",
+    PROJECT_PUBLISH: "Add standard scientific results, spectra and maps to the project",
+    PROJECT_READ: "Read this plugin’s data in the project",
+    PROJECT_WRITE: "Add, replace or delete this plugin’s data in the project",
     DATA_REFERENCE_SET_READ: "Allow this command to read saved reference cards and their lines",
     RUNTIME_INVOKE: "Allow this command to run approved methods on available artifacts",
     UI_PLOT_LAYER_ADD: "Allow this plot layer to be displayed",

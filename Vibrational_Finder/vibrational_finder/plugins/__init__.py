@@ -28,10 +28,10 @@ API_VERSION = 1
 _RESERVED_SOURCE_NAMES = frozenset({"rruff", "rod", "user library", "project references"})
 _SOURCE_SLOTS = frozenset({SOURCE, REFERENCE_SOURCE_SLOT})
 _CODEC_SUFFIX = re.compile(r"\.[a-z0-9][a-z0-9_-]{0,15}")
-_RESERVED_CODEC_SUFFIXES = frozenset({".rref", ".json", ".vsref", ".rpff"})
+_RESERVED_CODEC_SUFFIXES = frozenset({".rref", ".json", ".vsref", ".scp", ".rpff"})
 _RESERVED_CODEC_IDS = frozenset({"rref", "json"})
 _DATA_FORMAT_SLOTS = frozenset({IMPORTER_SLOT, EXPORT_FORMAT_SLOT})
-_RESERVED_DATA_SUFFIXES = frozenset({".rpff", ".rref", ".vsref"})
+_RESERVED_DATA_SUFFIXES = frozenset({".scp", ".rpff", ".rref", ".vsref"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,7 +222,7 @@ def plugin_session() -> tuple[PluginRegistry, tuple[PluginLoadIssue, ...]]:
     store = PluginStore(app_data_root() / "plugins")
     issues = load_installed_plugins(store, registry)
     if not any(issue.plugin_id == "" for issue in issues):
-        issues += tuple(PluginLoadIssue(ident, message) for ident, message in store.cleanup_removed())
+        issues += tuple(PluginLoadIssue(ident, message) for ident, message in store.cleanup_inactive())
     return registry, issues
 
 

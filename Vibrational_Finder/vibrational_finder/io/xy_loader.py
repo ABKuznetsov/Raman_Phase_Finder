@@ -71,6 +71,10 @@ def _read_xy_text(
 ) -> tuple[list[float], list[float]]:
     source = Path(path)
     text = source.read_text(encoding="utf-8", errors="ignore")
+    # A text spectrum needs at least one numeric value. Do not initialize the
+    # instrument backend for empty files or unrelated notes in a batch import.
+    if not re.search(r"\d", text):
+        raise ValueError(f"No numeric x/y data found in {source}")
     return _read_table(source, text_xy_rows(text), on_warning)
 
 

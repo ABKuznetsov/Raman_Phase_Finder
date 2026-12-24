@@ -12,6 +12,7 @@ from vibrational_finder.ui.plot_view_settings import CollapsibleSection
 class FinderActionBar(QWidget):
     processingSectionRequested = Signal(str)
     undoProcessingRequested = Signal()
+    redoProcessingRequested = Signal()
     resetProcessingRequested = Signal()
     processingSectionCollapsed = Signal(str)
 
@@ -38,6 +39,7 @@ class FinderActionBar(QWidget):
         history_row = QHBoxLayout()
         history_bindings = {
             Command.UNDO_PROCESSING: ("undo_processing_button", "undoProcessingButton", self.undoProcessingRequested),
+            Command.REDO_PROCESSING: ("redo_processing_button", "redoProcessingButton", self.redoProcessingRequested),
             Command.RESET_PROCESSING: ("reset_processing_button", "resetProcessingButton", self.resetProcessingRequested),
         }
         for spec in interface.processing_history_buttons:
@@ -159,7 +161,8 @@ class FinderActionBar(QWidget):
         for section in self._preprocessing_sections.values():
             section.toggle.setEnabled(available)
 
-    def set_history_available(self, can_undo: bool, can_reset: bool) -> None:
+    def set_history_available(self, can_undo: bool, can_reset: bool, can_redo: bool = False) -> None:
+        self.redo_processing_button.setEnabled(can_redo)
         self.undo_processing_button.setEnabled(can_undo)
         self.reset_processing_button.setEnabled(can_reset)
 

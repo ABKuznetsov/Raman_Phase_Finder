@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QMessageBox
 
-from vibrational_finder.io import PORTABLE_PROJECT_SUFFIX
+from vibrational_finder.io.project_io import PROJECT_SUFFIXES
 
 
 class ProjectFileOpenHandler(QObject):
@@ -25,7 +25,7 @@ class ProjectFileOpenHandler(QObject):
         if event.type() != QEvent.Type.FileOpen:
             return False
         path = event.file() or event.url().toLocalFile()
-        if not path or Path(path).suffix.lower() != PORTABLE_PROJECT_SUFFIX:
+        if not path or Path(path).suffix.lower() not in PROJECT_SUFFIXES:
             return False
         self.enqueue_path(path)
         event.accept()

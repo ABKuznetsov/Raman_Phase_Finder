@@ -1,5 +1,6 @@
 """Screen-only sampling and frame pacing shared by the two frontends."""
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from math import ceil, isfinite
 from time import perf_counter
@@ -36,20 +37,132 @@ class MotionWindow:
                 and 3 * (hi - lo) >= self.right - self.left)
 
 
+def _display_axis(x):
+    """Use a virtual axis only if it reproduces every measured position exactly."""
+    from scientific_core.data import UniformAxis
+
+    if len(x) >= 1024:
+        start = float(x[0])
+        step = float(x[1]) - start
+        try:
+            axis = UniformAxis(len(x), start, step)
+        except ValueError:
+            pass
+        else:
+            if hasattr(x, "dtype"):
+                import numpy as np
+                for i in range(0, len(x), 16384):
+                    block = x[i:i+16384]
+                    if not np.array_equal(block, start + np.arange(i, i + len(block)) * step):
+                        break
+                else:
+                    return axis
+            elif all(value == start + i * step for i, value in enumerate(x)):
+                return axis
+    return x.tolist() if hasattr(x, "tolist") else x
+
+
+def sample_range(times, lo, hi):
+    """Retain a crossing segment on both sides, even between two samples."""
+    return slice(max(0, bisect_left(times, lo) - 1), min(len(times), bisect_right(times, hi) + 1))
+
+
+class SpectrumRuler:
+    """Measure the displayed trace at original sample positions, before M4 reduction."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        if getattr(self, "workspace", None) is not None:
+            self.workspace.close()
+        self.source = self.anchor = self.bounds = self.workspace = None
+
+    @property
+    def start(self):
+        return self.workspace.viewport.time_at(self.anchor) if self.anchor is not None else None
+
+    def read(self, source, bounds, x, context=None):
+        from vibrational_finder.plot_settings import plot_axis_value
+
+        if source is None:
+            self.reset()
+            return None
+        from scientific_core.plot import PlotViewport, PlotWorkspace
+
+        lo, hi = map(float, bounds)
+        times = source.series.times
+        if not len(times) or not lo <= x <= hi or lo >= hi or not times[0] <= x <= times[-1]:
+            self.reset()
+            return None
+        if self.source is not source or self.bounds != (lo, hi):
+            self.reset()
+            self.source, self.bounds = source, (lo, hi)
+            self.workspace = PlotWorkspace(source.series, PlotViewport(lo, hi, 1., 1.))
+        position = self.workspace.viewport.x(x)
+        if self.anchor is None:
+            sample = self.workspace.pick(position)
+            if sample is None:
+                return None
+            self.anchor = self.workspace.viewport.x(sample.time)
+        result = self.workspace.measure("y", self.anchor, position)
+        left = plot_axis_value(result.first.time, context)
+        right = plot_axis_value(result.last.time, context)
+        if left is None or right is None:
+            self.reset()
+            return None
+        dx = right - left if context else result.dx
+        return result.last.time, result.last.values["y"], f"Δx {dx:+.6g}   ΔI {result.dy:+.6g}"
+
+
 class ScreenSeries:
     """Keep the original coordinates and reuse Core's extrema and window cache."""
 
     def __init__(self, x, y):
         require_scientific_core()
-        from scientific_core.data import TimeSeries
+        from scientific_core.data import NumericColumn, TimeSeries
 
-        self.series = TimeSeries(x, {"y": y}, cache_points=16_384)
+        values = NumericColumn.compact(y) if len(y) >= 1024 and (hasattr(y, "dtype") or None not in y) else (
+            y.tolist() if hasattr(y, "tolist") else y)
+        self.series = TimeSeries(_display_axis(x), {"y": values}, cache_points=16_384)
 
     def visible(self, lo, hi, pixels):
         width = max(1, int(pixels))
         window = self.series.window(float(lo), float(hi), width=width if len(self.series.times) > 4 * width else None,
                                     neighbors=True, aggregation="m4")
         return window.curves["y"]
+
+
+class CurveRefinement:
+    """Produce packed XY data only for the current viewport, under the shared budget."""
+    def __init__(self, source, group, view):
+        from scientific_core.plot import PlotWorkspace
+
+        self.space = PlotWorkspace(source.series, view, align_motion=True)
+        self.navigation = self.space.navigation(resource_group=group, memory_bytes=8 << 20)
+        self.target = self.plan = self.buffer = self.data = None
+
+    def request(self, view):
+        if view != self.target:
+            self.target = view
+            self.navigation.request(view)
+
+    def poll(self):
+        sample = self.navigation.poll()
+        if sample is None or sample.view != self.target or sample.request_id != sample.latest_id:
+            return None
+        if sample.error:
+            raise ValueError(sample.error)
+        plan = self.space.plan(self.plan, sample=sample)
+        buffer = plan.curve_buffer("y", previous=self.buffer, origin=(0., 0.), format="d")
+        data = self.data
+        if not buffer.unchanged or data is None:
+            data = bytearray(buffer.nbytes)
+            buffer.write_into(data, previous=self.data)
+        self.plan, self.buffer, self.data = plan, buffer, data
+        return data, sample.final
+
+    def close(self):
+        self.space.close()
 
 
 class FrameLoop:

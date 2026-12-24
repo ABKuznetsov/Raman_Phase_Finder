@@ -165,6 +165,7 @@ def panel_operation(section, values):
 
 PROCESSING_HISTORY_BUTTONS = (
     PanelButtonSpec(Command.UNDO_PROCESSING, "Undo processing"),
+    PanelButtonSpec(Command.REDO_PROCESSING, "Redo processing"),
     PanelButtonSpec(Command.RESET_PROCESSING, "Reset spectrum"),
 )
 PROCESSING_UNAVAILABLE_HINT = "Import or select a Raman spectrum to enable processing."

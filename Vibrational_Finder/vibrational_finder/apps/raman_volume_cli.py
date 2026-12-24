@@ -1,7 +1,8 @@
-"""Read calibrated ROIs from an experimental Raman (z, y, x, channel) NPY volume."""
+"""Read calibrated ROIs from a Raman (z, y, x, channel) NPY or Core volume."""
 
 from argparse import ArgumentParser
 from collections import Counter
+from contextlib import ExitStack
 import json
 from math import isfinite
 from pathlib import Path
@@ -43,9 +44,9 @@ def _component_map(labels, values) -> dict:
 
 def _summarize(reader, store, roi, channels: slice, *, component_options: dict | None = None) -> dict:
     z, y0, y1, x0, x1 = roi
-    before = store.cache_metrics().misses
+    before = store.cache_metrics().misses if store else None
     selected = reader.read_slice(z_index=z, rows=slice(y0, y1), columns=slice(x0, x1), channels=channels)
-    misses = store.cache_metrics().misses - before
+    misses = store.cache_metrics().misses - before if store else None
     region = selected.region
     try:
         point = region.spectrum(y0, x0)
@@ -78,12 +79,12 @@ def _summarize_volume(reader, store, roi, channels: slice, *, component_options:
     from vibrational_finder.services.raman_roi_components import classify_volume_components
 
     z0, z1, y0, y1, x0, x1 = roi
-    before = store.cache_metrics().misses
+    before = store.cache_metrics().misses if store else None
     selected = classify_volume_components(
         reader, depths=slice(z0, z1), rows=slice(y0, y1), columns=slice(x0, x1),
         channels=channels, **component_options,
     )
-    misses = store.cache_metrics().misses - before
+    misses = store.cache_metrics().misses - before if store else None
     labels = selected.labels
     return {
         "origin": selected.origin,
@@ -98,8 +99,9 @@ def _summarize_volume(reader, store, roi, channels: slice, *, component_options:
 
 def main(argv: list[str] | None = None) -> int:
     parser = ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("cube", type=Path, help="C-order little-endian float32 or float64 NPY volume")
-    parser.add_argument("axes", type=Path, help="NPZ sidecar with x_um, y_um, z_um and shift_cm1")
+    parser.add_argument("cube", type=Path, help="C-order little-endian float32 or float64 NPY volume or calibrated SCP volume")
+    parser.add_argument("--export-scp", type=Path, help="Save a new standalone calibrated Core volume")
+    parser.add_argument("axes", nargs="?", type=Path, help="NPZ sidecar with x_um, y_um, z_um and shift_cm1")
     regions = parser.add_mutually_exclusive_group(required=True)
     regions.add_argument(
         "--roi", nargs=5, action="append", type=int, metavar=("Z", "Y0", "Y1", "X0", "X1"),
@@ -135,23 +137,33 @@ def main(argv: list[str] | None = None) -> int:
             component_options["min_markers"] = args.min_markers
 
     try:
-        axes = _load_axes(args.axes)
         require_scientific_core()
         from scientific_core.transport.chunks import ChunkStore
         from scientific_core.transport.memory import MemoryBudget
 
-        from vibrational_finder.services.raman_map_roi import import_npy_raman_volume
+        from scientific_core.sdk import Application
+        from vibrational_finder.services.raman_map_roi import import_npy_raman_volume, RamanVolumeReader
 
-        with TemporaryDirectory(prefix="raman-volume-") as directory:
-            # Cold reads report how many blocks each selection actually touches.
-            store = ChunkStore(directory, memory_budget=MemoryBudget(64 * 1024**2))
-            reader = import_npy_raman_volume(
-                args.cube, store, axes["shift_cm1"], x_um=axes["x_um"], y_um=axes["y_um"], z_um=axes["z_um"],
-                intensity_unit=args.intensity_unit, spectra_per_block=args.spectra_per_block,
-            )
+        with ExitStack() as stack:
+            if args.cube.suffix.lower() == ".scp":
+                if args.axes or args.export_scp:
+                    raise ValueError("SCP volumes already include calibration.")
+                store = None
+                reader = RamanVolumeReader.from_file(stack.enter_context(Application.open_project_file(args.cube)))
+            else:
+                if args.axes is None:
+                    raise ValueError("Provide the NPZ calibration for an NPY volume.")
+                axes = _load_axes(args.axes)
+                directory = stack.enter_context(TemporaryDirectory(prefix="raman-volume-"))
+                # Cold reads report how many blocks each selection actually touches.
+                store = ChunkStore(directory, memory_budget=MemoryBudget(64 * 1024**2))
+                reader = import_npy_raman_volume(
+                    args.cube, store, axes["shift_cm1"], x_um=axes["x_um"], y_um=axes["y_um"], z_um=axes["z_um"],
+                    intensity_unit=args.intensity_unit, spectra_per_block=args.spectra_per_block,
+                )
             output = {
                 "shape": reader.shape,
-                "intensity_unit": args.intensity_unit,
+                "intensity_unit": reader.intensity_unit,
             }
             if args.volume_roi is not None:
                 output["volume_selections"] = [
@@ -162,6 +174,10 @@ def main(argv: list[str] | None = None) -> int:
                 output["selections"] = [
                     _summarize(reader, store, roi, channels, component_options=component_options) for roi in args.roi
                 ]
+            if args.export_scp:
+                if args.export_scp.suffix.lower() != ".scp" or args.export_scp.exists():
+                    raise ValueError("Choose a new .scp path for the volume.")
+                _, output["file_id"] = reader.export_grid(args.export_scp)
         text = json.dumps(output, allow_nan=False)
     except (OSError, EOFError, BadZipFile, ValueError, IndexError, MemoryError) as error:
         parser.error(str(error))

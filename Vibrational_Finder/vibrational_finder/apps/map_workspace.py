@@ -1,13 +1,15 @@
 """Shared map editor. Workers return immutable results. Only Apply edits the document."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+import json
 from dataclasses import dataclass, replace
 from struct import Struct
 from threading import Event
 
-from vibrational_finder.cancellation import JobCancelled, current_cancel_event, current_task_progress
+from vibrational_finder.cancellation import current_cancel_event, current_task_progress, checkpoint
 from vibrational_finder.core.map_results import MapResults
 from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.interface_model.language import tr
@@ -36,6 +38,7 @@ class MapSelection:
 @dataclass(frozen=True)
 class MapPreview(MapSelection):
     heatmap: Heatmap
+    origin: str = ""
 
     @property
     def selection(self):
@@ -125,7 +128,25 @@ class MapWorkspace:
         self._layers = list(layers)
         self._results = results if results is not None else MapResults()
         self._apply = apply
-        self._pool = ThreadPoolExecutor(1, thread_name_prefix="raman-map")
+        from vibrational_finder.plugin_host.scientific_sdk import instrument_project
+        from vibrational_finder.core.cache import app_cache_dir
+        from scientific_core import SchemaRef
+        from scientific_core.commands.actions import Action
+        from scientific_core.schema import SchemaDescriptor
+
+        self._contexts = ExitStack()
+        folder = self._contexts.enter_context(TemporaryDirectory(dir=app_cache_dir(), prefix="map-"))
+        self._requests = {}
+        self._retired = []
+        self._schema = SchemaRef("raman.map.request", 1)
+
+        def configure(app):
+            app.schemas.register(SchemaDescriptor(self._schema, "Map request", "ascii"))
+            app.schemas.register_validator(self._schema, lambda s: s.payload.decode() in self._requests)
+            app.actions.register(Action("raman.map.reduce", "Calculate Raman map", self._schema),
+                                 self._prepare, background=True)
+
+        self._project = self._contexts.enter_context(instrument_project(folder, create=True, configure=configure))
         self._job = None
         self._closed = False
         self.index = -1
@@ -153,40 +174,80 @@ class MapWorkspace:
         done, total, key = self._job[3][0]
         return tr(key) + (f"  {done*100//total}%" if total else "")
 
+    def _prepare(self, state, parameters):
+        from scientific_core import ObjectId, ObjectRevision, RevisionId, RevisionRef, SchemaRef, Snapshot
+        from scientific_core.project import ProjectChange
+
+        key = parameters.payload.decode()
+        operation, stop, progress, result = self._requests[key]
+        cancel = current_cancel_event.set(stop)
+        callback = current_task_progress.set(lambda *p: progress.__setitem__(0, p))
+        try:
+            checkpoint()
+            frame = operation()
+            checkpoint()
+            layer = frame.layer
+            data = json.dumps([layer.data.revision, layer.box, layer.band], allow_nan=False).encode()
+            ref = RevisionRef(ObjectId("selection"), RevisionId(key))
+            row = ObjectRevision(ref, Snapshot(SchemaRef("raman.map.selection", 1), data))
+            result.append(frame)
+            return ProjectChange(state.revision, (ref,), revisions=(row,))
+        finally:
+            current_cancel_event.reset(cancel)
+            current_task_progress.reset(callback)
+
     def stop(self):
         if self._job:
-            _, future, stop, _ = self._job
+            _, task, key, _ = self._job
             self._job = None
-            stop.set()
-            future.cancel()
+            self._requests[key][1].set()
+            task.cancel()
+            self._retired.append((key, task))
 
     def _request(self, index, operation):
+        from scientific_core import Snapshot
+
         if self._closed:
             raise ValueError("Map workspace is closed.")
         self.stop()
-        stop = Event()
+        key = uuid4().hex
         progress = [(0, None, "Reading map…")]
-
-        def run():
-            cancel = current_cancel_event.set(stop)
-            callback = current_task_progress.set(lambda *p: progress.__setitem__(0, p))
-            try:
-                return run_core_task(operation, memory_bytes=128 << 20)
-            finally:
-                current_cancel_event.reset(cancel)
-                current_task_progress.reset(callback)
-
-        self._job = (index, self._pool.submit(run), stop, progress)
+        self._requests[key] = operation, Event(), progress, []
+        session = self._project.session
+        try:
+            task = self._project.start("raman.map.reduce", key, session.current().revision,
+                                       Snapshot(self._schema, key.encode()), memory_bytes=128 << 20)
+        except Exception:
+            self._requests.pop(key)
+            raise
+        self._job = index, task, key, progress
+        task.poll()
 
     def poll(self):
-        if self._job is None or not self._job[1].done():
+        for key, prior in self._retired.copy():
+            if prior.poll().phase in ("failed", "cancelled", "ready"):
+                prior.close()
+                self._requests.pop(key)
+                self._retired.remove((key, prior))
+        if self._job is None:
             return False
-        index, future, _, _ = self._job
+        index, task, key, _ = self._job
+        update = task.poll()
+        if update.phase not in ("ready", "failed", "cancelled"):
+            return False
         self._job = None
         try:
-            frame = future.result()
-        except JobCancelled:
-            return False
+            if update.phase == "cancelled":
+                return False
+            if update.phase == "failed":
+                raise ValueError(update.error or "Map calculation failed.")
+            task.commit()
+            if self._project.session.command_receipt(key) is None:
+                raise ValueError("Map calculation was not committed.")
+            frame, = self._requests[key][3]
+        finally:
+            task.close()
+            self._requests.pop(key)
         if index == len(self._layers):
             self._layers.append(frame.layer)
         else:
@@ -238,6 +299,31 @@ class MapWorkspace:
         frame.layer.data.validate_box(box)
         self._request(self.index, lambda: self._preview(replace(frame.layer, box=box), heatmap=frame.heatmap))
 
+    def origin(self, channel):
+        from pathlib import Path
+
+        frame = self.preview
+        data = frame.layer.data
+        x, y, right, bottom = frame.layer.box
+        if right != x + 1 or bottom != y + 1:
+            raise ValueError("Select a single pixel first.")
+        if not 0 <= channel < len(data.axis):
+            raise ValueError("Invalid channel index.")
+
+        def inspect():
+            value = frame.spectrum[channel]
+            source = data.revision
+            if isinstance(data.source, Path) and data.source.suffix.lower() == ".scp":
+                from vibrational_finder.plugin_host.scientific_sdk import inspect_cell
+                cell = inspect_cell(data.source, (y, x, channel), name="cube-" + data.revision, trace=False)
+                if cell["value"] != value:
+                    raise ValueError("The project changed. Reopen Raman maps.")
+                source = f"{data.revision[:12]} v{cell['revision']}"
+            label = (f"{data.name} · X {x} Y {y} · {data.axis[channel]:.7g} cm⁻¹ · "
+                     f"I {value:.8g} · {source[:16]}")
+            return replace(frame, origin=label)
+        self._request(self.index, inspect)
+
     def whole(self):
         self.select(self.preview.layer.data.extent)
 
@@ -270,6 +356,8 @@ class MapWorkspace:
     def close(self):
         self.stop()
         self._closed = True
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        self._contexts.close()
+        self._requests.clear()
+        self._retired.clear()
         self._layers.clear()
         self.preview = self._apply = None

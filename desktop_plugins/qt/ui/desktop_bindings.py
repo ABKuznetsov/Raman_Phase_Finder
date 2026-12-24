@@ -56,6 +56,7 @@ class DesktopBindingsMixin:
         self.plot_control_bar.axisCalibrationChanged.connect(self._calibration_indicator_changed)
         bar = self.action_bar
         bar.undoProcessingRequested.connect(partial(invoke, "processing", Command.UNDO_PROCESSING))
+        bar.redoProcessingRequested.connect(partial(invoke, "processing", Command.REDO_PROCESSING))
         bar.resetProcessingRequested.connect(partial(invoke, "processing", Command.RESET_PROCESSING))
         bar.processingSectionCollapsed.connect(partial(invoke, "processing", Command.CLOSE_SECTION))
         bar.processingSectionRequested.connect(partial(invoke, "processing", Command.OPEN_SECTION))

@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 from threading import RLock
 from types import MappingProxyType
 
+from vibrational_finder.plugin_api.project_storage import PROJECT_SCOPES
 from vibrational_finder.core.release_identity import ReleaseIdentity as ReleaseIdentity
 from vibrational_finder.plugin_api.analysis import DECONVOLUTION_SLOT, GAIN_SLOT, QUANTIFICATION_SLOT
 from vibrational_finder.plugin_api.background import BASELINE_SLOT
@@ -51,7 +52,7 @@ ARTIFACT_PAYLOAD_READ_SCOPES = (DATA_SPECTRUM_BLOCK_READ, DATA_REFERENCE_SET_REA
 _CONTRIBUTION_SCOPES = frozenset((
     *SCIENCE_PERMISSIONS.values(), *ANALYSIS_PERMISSIONS.values(), *PLACEMENT_PERMISSIONS.values(), UI_ACTION_INVOKE,
     UI_PLOT_LAYER_ADD, UI_WORKSPACE_ADD, SELECTED_SPECTRUM_READ, SELECTED_BANDS_READ,
-    ARTIFACT_REFERENCES_READ, RUNTIME_INVOKE, *ARTIFACT_PAYLOAD_READ_SCOPES,
+    ARTIFACT_REFERENCES_READ, RUNTIME_INVOKE, *ARTIFACT_PAYLOAD_READ_SCOPES, *PROJECT_SCOPES,
 ))
 _CONTRIBUTION_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,119}")
 _CONTRIBUTION_LOCK = RLock()
@@ -158,6 +159,15 @@ class PermissionStore:
         else:
             state.pop(identity.key, None)
         _write_policy(self.path, _encode_policy(state))
+
+    def forget_plugin(self, plugin_id: str) -> None:
+        """Discard this profile's grants when a plugin is uninstalled."""
+        prefix = plugin_id + ":"
+        with _CONTRIBUTION_LOCK:
+            for path, state in ((self.path, self._read()), (self.contribution_path, self._read_contributions())):
+                remaining = {key: scopes for key, scopes in state.items() if not key.startswith(prefix)}
+                if remaining != state:
+                    _write_policy(path, _encode_policy(remaining))
 
     def allowed_contributions(self, identity: ReleaseIdentity) -> frozenset[tuple[str, str]]:
         """Return the grants for exactly this release, without treating trust as a grant."""

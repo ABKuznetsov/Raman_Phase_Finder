@@ -12,7 +12,7 @@ from .interface_model.processing import CALIBRATION_SECTION
 from .plugin_api.common import ArtifactRef
 from .plugin_api.frontend import FrontendCommand
 from .project_document import ProjectDocument
-from .project_tree_commands import create_series, move_spectrum_to_series, project_tree_items, reorder_object
+from .project_tree_commands import project_tree_items
 
 
 class DesktopCommands:
@@ -51,6 +51,8 @@ class DesktopCommands:
         host = self.host
         value = request.value
         match request.command:
+            case Command.UNDO_PROJECT | Command.REDO_PROJECT:
+                host.navigate_project("undo" if request.command == Command.UNDO_PROJECT else "redo")
             case Command.PROJECT_NEW:
                 host.request_new_project()
             case Command.PROJECT_OPEN:
@@ -81,15 +83,17 @@ class DesktopCommands:
                 self._add_series()
             case Command.MOVE_UP | Command.MOVE_DOWN:
                 target = value or host.current_tree_object()
-                if target and reorder_object(self.document, *target, -1 if request.command is Command.MOVE_UP else 1):
+                if target and self._tree_edit(request.command, target):
                     host.refresh_tree_selection(*target)
             case Command.MOVE_TO_SERIES:
-                if move_spectrum_to_series(self.document, value[0], value[1] or None):
+                if self._tree_edit(request.command, ("spectrum", value[0]), series=value[1]):
                     host.refresh_tree_selection("spectrum", value[0])
             case Command.RENAME_ITEM | Command.DELETE_ITEM:
                 self._edit_item(request.command, *value)
             case Command.UNDO_PROCESSING:
                 host.undo_active_processing()
+            case Command.REDO_PROCESSING:
+                host.redo_active_processing()
             case Command.RESET_PROCESSING:
                 host.reset_active_processing()
             case Command.PREVIEW_PROCESSING:
@@ -208,6 +212,11 @@ class DesktopCommands:
             case _:
                 raise ValueError(f"No Finder operation for {request.command}")
 
+    def _tree_edit(self, action, target=None, **params):
+        doc = self.document
+        targets = (ArtifactRef(*target),) if target else ()
+        return apply_workspace_edit(doc, FrontendCommand(action, doc.revision, params, targets))
+
     def _add_series(self) -> None:
         document = self.document
         generation, revision = document._generation, document.revision
@@ -215,8 +224,8 @@ class DesktopCommands:
         if (self._closed or document._generation is not generation or document.revision != revision
                 or not name or not name.strip()):
             return
-        key = create_series(document, name)
-        self.host.refresh_tree_selection("series", key)
+        if self._tree_edit(Command.ADD_SERIES, name=name):
+            self.host.refresh_tree_selection("series", document.state.series[-1].id)
 
     def _edit_item(self, action, kind, key):
         doc = self.document

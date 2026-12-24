@@ -9,10 +9,11 @@ from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.scientific_options import ARPLS_LOG10_LAMBDA, ARPLS_METHOD
 from vibrational_finder.plugin_api.background import SpectrumView
 from vibrational_finder.plugin_host.background_history import (
-    MaterializedBackground, background_input_digest, spectrum_view_for_background,
+    background_input_digest, spectrum_view_for_background,
 )
 from vibrational_finder.processing_state import MATERIALIZED_BACKGROUND_OPERATION, ProcessingOperation
-from vibrational_finder.services.core_background import prepare_arpls_background
+from vibrational_finder.services.core_background import prepare_background
+from vibrational_finder.core.recipe_history import cursor_for
 
 if TYPE_CHECKING:
     from vibrational_finder.models import ObservedSpectrum
@@ -26,12 +27,18 @@ class BackgroundPreviewRequest:
     processing_revision: int
     spectrum: SpectrumView
     log10_lambda: int | None
+    cursor: object
+    input_digest: str
 
 
 @dataclass(frozen=True, slots=True)
 class BackgroundPreview:
     request: BackgroundPreviewRequest
-    material: MaterializedBackground
+    operation: ProcessingOperation
+
+    @property
+    def material(self):
+        return self.operation.materialized_background
 
 
 def run_background_preview(request: BackgroundPreviewRequest) -> BackgroundPreview:
@@ -39,19 +46,8 @@ def run_background_preview(request: BackgroundPreviewRequest) -> BackgroundPrevi
     checkpoint()
     power = request.log10_lambda
     parameters = {"mode": "auto"} if power is None else {"mode": "arpls", "log10_lambda": power}
-    result = prepare_arpls_background(
-        request.spectrum, parameters, generation=request.generation, spectrum_id=request.spectrum_id,
-        processing_revision=request.processing_revision,
-    )
-    checkpoint()
-    material = MaterializedBackground(
-        ARPLS_METHOD,
-        background_input_digest(request.spectrum),
-        parameters,
-        result,
-    )
-    checkpoint()
-    return BackgroundPreview(request, material)
+    result = prepare_background(request, ARPLS_METHOD, parameters)
+    return BackgroundPreview(request, result.operation)
 
 
 class BackgroundCommands:
@@ -66,9 +62,10 @@ class BackgroundCommands:
             raise ValueError("Select a spectrum before previewing background correction.")
         if log10_lambda is not None:
             log10_lambda = int(ARPLS_LOG10_LAMBDA.normalize(log10_lambda))
+        view = spectrum_view_for_background(active)
         return BackgroundPreviewRequest(
             self.document._generation, active.id, self._processing_revision(active.id),
-            spectrum_view_for_background(active), log10_lambda,
+            view, log10_lambda, cursor_for(self.document, active.id), background_input_digest(view),
         )
 
     def is_current(self, request: BackgroundPreviewRequest) -> bool:
@@ -86,7 +83,7 @@ class BackgroundCommands:
             raise ValueError("The spectrum or project changed. Preview the background again.")
         return SpectrumProcessingController(self.document).commit_materialized_background(
             request.spectrum_id,
-            ProcessingOperation(MATERIALIZED_BACKGROUND_OPERATION, materialized_background=preview.material),
+            preview.operation, preview=preview.operation,
             expected_processing_revision=request.processing_revision,
             expected_input_digest=preview.material.input_digest,
         )

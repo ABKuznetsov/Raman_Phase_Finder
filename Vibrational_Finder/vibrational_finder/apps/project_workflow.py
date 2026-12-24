@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from vibrational_finder.apps.map_workspace import extract_map
-from vibrational_finder.io.project_io import load_project
+from vibrational_finder.io.project_io import PROJECT_SUFFIXES, load_project
 from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.scientific_results_controller import ScientificResultsController
 
@@ -29,8 +29,8 @@ def run_project(project: Path, output: Path, *, map_number=None, pixels=None, wo
     """Run an explicit recipe or intensity summary and save a new, self-contained project."""
     if pixels is not None and map_number is None:
         raise ValueError("Pixel coordinates require a map.")
-    if output.suffix.lower() != ".rpff" or output.exists():
-        raise ValueError("Choose an unused .rpff output path.")
+    if output.suffix.lower() not in PROJECT_SUFFIXES or output.exists():
+        raise ValueError("Choose an unused .rpff or .scp output path.")
     document = ProjectDocument(load_project(project, lazy=True), path=project)
     try:
         if map_number is not None:

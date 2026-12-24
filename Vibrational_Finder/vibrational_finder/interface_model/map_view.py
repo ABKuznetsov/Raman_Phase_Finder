@@ -126,6 +126,7 @@ class MapInteraction:
             "remove": lambda: self.request(editor.remove),
             "band": lambda: self.request(editor.band, renderer.value("low"), renderer.value("high")),
             "whole": lambda: self.request(editor.whole),
+            "origin": self._origin,
             "coordinates": self._coordinates,
             "stop": lambda: self.request(editor.stop),
             "cancel": lambda: renderer.finish(None),
@@ -174,7 +175,27 @@ class MapInteraction:
         self._display(self._controls["status"], True, message)
 
     def draw(self, canvas, width, height):
-        self.area = draw(canvas, width, height, self.editor.preview, self.box)
+        frame = self.editor.preview
+        if getattr(self, "_line_frame", None) is not frame or self._line_width != width:
+            self._line_frame, self._line_width, self._line = frame, width, None
+
+        def line(axis, values, pixels):
+            if self._line is None:
+                self._line = plot_line(axis, values, pixels)
+            return self._line
+        self.area = draw(canvas, width, height, frame, self.box, line=line)
+
+    def _origin(self):
+        frame = self.editor.preview
+        peak = max(range(len(frame.spectrum)), key=frame.spectrum.__getitem__)
+        text = self.renderer.prompt(tr("Value origin"), tr("Channel index (from 0)"), str(peak))
+        if text is not None:
+            try:
+                channel = int(text)
+            except ValueError:
+                self.status(tr("Invalid channel index."))
+                return
+            self.request(self.editor.origin, channel)
 
     def _coordinates(self):
         prompt, text = coordinate_prompt(self.editor.preview)
@@ -222,7 +243,7 @@ class MapInteraction:
                 return
             if not self.editor.busy:
                 self.refresh()
-            self.status(self.editor.progress)
+            self.status(self.editor.progress or getattr(self.editor.preview, "origin", ""))
 
     def press(self, x, y):
         if self.area:
@@ -242,26 +263,26 @@ class MapInteraction:
 
 
 def plot_line(axis, values, width):
-    """Preserve narrow peaks and their order when channels outnumber screen columns."""
-    low, high = min(axis), max(axis)
-    bottom, top = min(values), max(values)
-    points = []
-    for x, y in zip(axis, values):
-        u = (x - low) / (high - low) if high > low else .5
-        v = (top - y) / (top - bottom) if top > bottom else .5
-        points.append((u, v))
-    if len(points) <= width * 2:
-        return points
-    from itertools import groupby
-    reduced = []
-    for _, group in groupby(points, key=lambda p: int(p[0] * width)):
-        chunk = list(group)
-        extreme = min(chunk, key=lambda p: p[1]), max(chunk, key=lambda p: p[1])
-        reduced.extend(sorted(extreme, reverse=axis[0] > axis[-1]))
-    return reduced
+    """Use the same Core projection and M4 extrema as the spectrum canvas."""
+    from vibrational_finder.core.plot_runtime import ScreenSeries
+
+    if len(axis) == 1:
+        return [(.5, .5)]
+    if axis[0] > axis[-1]:
+        axis, values = axis[::-1], values[::-1]
+    trace = ScreenSeries(axis, values)
+    from scientific_core.plot import PlotViewport, PlotWorkspace
+
+    view = PlotViewport(float(axis[0]), float(axis[-1]), int(width), 1)
+    workspace = PlotWorkspace(trace.series, view)
+    try:
+        path = workspace.plan().repaint.frame.paths["y"]
+        return [(x / width, y) for x, y in path]
+    finally:
+        workspace.close()
 
 
-def draw(canvas, width, height, frame, box=None):
+def draw(canvas, width, height, frame, box=None, *, line=plot_line):
     """Canvas adapters use the same positions, orientation, labels and hit testing."""
     if width < 360 or height < 180 or frame is None:
         canvas.text(width/2, height/2, tr("Import a Raman map to begin."))
@@ -306,7 +327,7 @@ def draw(canvas, width, height, frame, box=None):
         if xmin != xmax or i == 2:
             canvas.text(x, y1+16, f"{xmin+i*(xmax-xmin)/4:.5g}")
     canvas.text((x0+x1)/2, height-18, tr("Raman shift (cm⁻¹)"))
-    points = [(x0+u*(x1-x0), y0+v*(y1-y0)) for u, v in plot_line(axis, values, max(1, x1-x0))]
+    points = [(x0+u*(x1-x0), y0+v*(y1-y0)) for u, v in line(axis, values, max(1, x1-x0))]
     if len(points) == 1:
         x, y = points[0]
         canvas.box(x-3, y-3, x+3, y+3, ACCENT, 0)

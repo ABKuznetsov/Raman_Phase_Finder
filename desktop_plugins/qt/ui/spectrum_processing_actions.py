@@ -19,7 +19,7 @@ from vibrational_finder.interface_model import phase_editor
 from vibrational_finder.plugin_api.background import BackgroundResult, MethodRef, Scalar
 from vibrational_finder.plugin_api.common import ArtifactRef, freeze_parameters
 from vibrational_finder.plugin_host.background_history import (
-    MaterializedBackground, background_input_digest, spectrum_view_for_background,
+    background_input_digest, spectrum_view_for_background,
 )
 from vibrational_finder.processing_state import ProcessingOperation
 from vibrational_finder.services.phase_deconvolution import (
@@ -54,7 +54,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._active_processing_key: str | None = None
         self._active_processing_panel = None
         self._processing_previous_range: list[list[float]] | None = None
-        self._processing_preview_operation: ProcessingOperation | None = None
+        self._processing_preview_operation = None
         self._calibration_proposal = None
         self._native_background_request: NativeBackgroundRequest | None = None
         self._native_background_result: BackgroundResult | None = None
@@ -406,11 +406,13 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         try:
             method, parameters = self._background_choice(panel)
             view = spectrum_view_for_background(spectrum)
+            from vibrational_finder.core.recipe_history import cursor_for
             request = NativeBackgroundRequest(
                 id(self.document), id(self.project), self.document._generation, spectrum.id,
                 self._processing_revision(spectrum.id), background_input_digest(view), view,
                 method, freeze_parameters(parameters),
                 self._ensure_background_releases() if panel.external_method() is not None else None,
+                cursor_for(self.document, spectrum.id),
             )
         except ValueError as exc:
             panel.set_native_preview(str(exc), can_apply=False)
@@ -459,6 +461,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if not self._native_background_is_current(request):
             self._native_background_failed(request, "The preview became stale. Change a setting to preview again.", "")
             return False
+        self._background_operation = outcome.operation
         self._native_background_result = result
         self._draw_native_background(result, preserve_x_range=True)
         panel.set_native_preview(f"Preview ready · {result.estimate.backend}", can_apply=True)
@@ -498,7 +501,11 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             self._restore_native_background_plot(self.active_spectrum())
 
     def _clear_native_background(self) -> None:
+        request = self._native_background_request
+        if request is not None and request.cursor is not None:
+            request.cursor.reject(getattr(self, "_background_operation", None))
         self._native_background_request = None
+        self._background_operation = None
         self._native_background_result = None
         self.native_background_job_controller.cancel()
 
@@ -511,10 +518,9 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             return
         preview_range = self.spectrum_plot.viewRange()
         try:
-            material = MaterializedBackground(request.method, request.input_digest, request.parameters, result)
-            operation = ProcessingOperation("materialized_background", {}, material)
+            operation = self._background_operation
             self.processing_controller.commit_materialized_background(
-                spectrum.id, operation, expected_processing_revision=request.processing_revision,
+                spectrum.id, operation, preview=operation, expected_processing_revision=request.processing_revision,
                 expected_input_digest=request.input_digest,
             )
         except ValueError as exc:
@@ -547,7 +553,8 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if operation is None:
             return
         try:
-            preview = self.processing_controller.preview(spectrum.id, operation)
+            prepared = self.processing_controller.prepare_transform(spectrum.id, operation)
+            preview = prepared.spectrum
         except ValueError as exc:
             self._processing_preview_operation = None
             if hasattr(self._active_processing_panel, "set_error"):
@@ -567,7 +574,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             preserve_x_range=True,
         )
         self._apply_plot_appearance(spectrum=preview)
-        self._processing_preview_operation = operation
+        self._processing_preview_operation = prepared
 
     def apply_active_processing(self) -> None:
         spectrum = self.active_spectrum()
@@ -587,11 +594,15 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if operation is None:
             return
         spectrum_id = spectrum.id
-        preview_range = (
-            self.spectrum_plot.viewRange() if operation == self._processing_preview_operation else None
-        )
+        prepared = self._processing_preview_operation
+        reuse = (prepared is not None and prepared.spectrum.id == spectrum_id
+                 and operation == prepared.state.operations[-1])
+        preview_range = self.spectrum_plot.viewRange() if reuse else None
         try:
-            self.processing_controller.commit(spectrum_id, operation)
+            if reuse:
+                self.processing_controller.apply_transform(prepared)
+            else:
+                self.processing_controller.commit(spectrum_id, operation)
         except ValueError as exc:
             if hasattr(self._active_processing_panel, "set_error"):
                 self._active_processing_panel.set_error(str(exc))
@@ -692,27 +703,25 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if (refresh := getattr(self, "_refresh_project_plugin_notice", None)) is not None:
             refresh()
 
-    def undo_active_processing(self) -> None:
+    def _navigate_processing(self, operation) -> None:
         spectrum = self.active_spectrum()
         if spectrum is None:
             return
-        had_history = self.processing_controller.can_undo(spectrum.id)
         self.cancel_processing_preview()
-        self.processing_controller.undo(spectrum.id)
+        operation(spectrum.id)
         self.set_active_spectrum(spectrum.id)
-        if had_history:
-            self._refresh_processing_plugin_notices()
+        self._refresh_processing_plugin_notices()
+
+    def undo_active_processing(self) -> None:
+        self._navigate_processing(self.processing_controller.undo)
+
+    def redo_active_processing(self) -> None:
+        spectrum = self.active_spectrum()
+        if spectrum and self.processing_controller.can_redo(spectrum.id):
+            self._navigate_processing(self.processing_controller.redo)
 
     def reset_active_processing(self) -> None:
-        spectrum = self.active_spectrum()
-        if spectrum is None:
-            return
-        had_history = self.processing_controller.can_undo(spectrum.id)
-        self.cancel_processing_preview()
-        self.processing_controller.reset(spectrum.id)
-        self.set_active_spectrum(spectrum.id)
-        if had_history:
-            self._refresh_processing_plugin_notices()
+        self._navigate_processing(self.processing_controller.reset)
 
     def _refresh_processing_controls(self) -> None:
         spectrum = self.active_spectrum()
@@ -722,7 +731,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             "Import or select a Raman spectrum to enable processing.",
         )
         can_undo = available and self.processing_controller.can_undo(spectrum.id)
-        self.action_bar.set_history_available(can_undo, can_undo)
+        self.action_bar.set_history_available(can_undo, can_undo, available and self.processing_controller.can_redo(spectrum.id))
         self.plot_control_bar.normalize_checkbox.setEnabled(available)
         self.plot_control_bar.axis_calibration_checkbox.setEnabled(available)
         self._sync_transform_indicators()

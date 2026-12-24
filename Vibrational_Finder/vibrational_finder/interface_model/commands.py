@@ -6,6 +6,8 @@ from vibrational_finder.plugin_api import frontend
 
 
 class Command(StrEnum):
+    UNDO_PROJECT = "raman.project.undo"
+    REDO_PROJECT = "raman.project.redo"
     PROJECT_NEW = "raman.project.new"
     PROJECT_OPEN = frontend.OPEN_PROJECT
     PROJECT_HISTORY = "raman.project.history"
@@ -20,6 +22,7 @@ class Command(StrEnum):
     MOVE_UP = "raman.project.move-up"
     MOVE_DOWN = "raman.project.move-down"
     UNDO_PROCESSING = "raman.processing.undo"
+    REDO_PROCESSING = "raman.processing.redo"
     RESET_PROCESSING = "raman.processing.reset"
     FIT_PLOT = "raman.plot.fit"
     PLOT_SETTINGS = "raman.plot.settings"

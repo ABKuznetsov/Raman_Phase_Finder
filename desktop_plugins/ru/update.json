@@ -2,6 +2,6 @@
   "id": "raman.ru",
   "version": "1.0.0",
   "name": "Русский язык",
-  "host": "1.0.5",
+  "host": "1.0.6",
   "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json"
 }

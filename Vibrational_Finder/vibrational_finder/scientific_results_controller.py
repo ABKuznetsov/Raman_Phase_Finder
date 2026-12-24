@@ -30,7 +30,6 @@ _CAPTURE_SPECTRUM = MethodRef("raman", "raman.artifacts.capture-spectrum", APP_V
 _CAPTURE_BANDS = MethodRef("raman", "raman.artifacts.capture-bands", APP_VERSION, None)
 _CAPTURE_REFERENCES = MethodRef("raman", "raman.artifacts.capture-references", APP_VERSION, None)
 _CAPTURE_ACCEPTED_PHASES = MethodRef("raman", "raman.artifacts.capture-accepted-phases", APP_VERSION, None)
-_INTENSITY_SUMMARY = MethodRef("raman", "raman.artifacts.intensity-summary", APP_VERSION, None)
 
 
 def _reference_lines(
@@ -248,9 +247,9 @@ class ScientificResultsController:
 
     @staticmethod
     def prepare_summary(source: ScientificArtifact) -> tuple[ScientificArtifact, ScientificArtifact]:
-        from vibrational_finder.services.core_intensity_summary import summarize_saved_spectrum
+        from vibrational_finder.services.core_intensity_summary import INTENSITY_SUMMARY, summarize_saved_spectrum
 
-        return summarize_saved_spectrum(source, _INTENSITY_SUMMARY)
+        return summarize_saved_spectrum(source, INTENSITY_SUMMARY)
 
     def save_summary(self, outputs: tuple[ScientificArtifact, ScientificArtifact]) -> tuple[ArtifactRef, ArtifactRef]:
         from vibrational_finder.cancellation import checkpoint

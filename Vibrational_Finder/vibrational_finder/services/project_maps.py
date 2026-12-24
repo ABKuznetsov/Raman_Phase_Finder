@@ -149,7 +149,12 @@ class MapData:
         _, cols, channels = self.shape
         stride = channels * _FORMATS[self.dtype][1]
         per_row = (cols + self.step - 1) // self.step
-        with _source(self.source) as read:
+        if isinstance(self.source, Path) and self.source.suffix.lower() == ".scp":
+            from vibrational_finder.io.core_project import map_blocks
+            source = map_blocks(self)
+        else:
+            source = _source(self.source)
+        with source as read:
             for y in range(y0, y1):
                 for left in range(x0 // self.step * self.step, x1, self.step):
                     checkpoint()
@@ -216,33 +221,38 @@ class MapLayer:
 
 
 def import_map(path, axis, pitch=None):
-    import numpy as np
     path = Path(path)
+    with path.open("rb") as src:
+        return read_map_stream(path.name, src, axis, pitch)
+
+
+def read_map_stream(name, src, axis, pitch=None):
+    """Decode a regular NPY stream using the same checks for imports and plugins."""
+    import numpy as np
     scratch = _Scratch()
     try:
-        with path.open("rb") as src:
-            shape, dtype = _read_npy_header(src, 3)
-            step = _check_data(shape, dtype)
-            rows, cols, channels = shape
-            _validate_axes(axis, channels, pitch)
-            size = _FORMATS[dtype][1] * channels
-            keys = []
-            pixels = np.empty(rows * cols, dtype="<f8")
-            start = 0
-            for block in iter_npy_blocks(src, rows, cols, size, step):
-                values = np.frombuffer(block, "<" + _FORMATS[dtype][0]).reshape(-1, channels)
-                if not np.isfinite(values).all():
-                    raise ValueError("Raman map contains non-finite intensities.")
-                scratch.file.write(block)
-                keys.append(sha256(block).hexdigest())
-                stop = start + len(values)
-                pixels[start:stop] = values.mean(axis=1, dtype=np.float64)
-                report_task_progress(stop, len(pixels), "Importing Raman map…")
-                start = stop
-            scratch.file.flush()
+        shape, dtype = _read_npy_header(src, 3)
+        step = _check_data(shape, dtype)
+        rows, cols, channels = shape
+        _validate_axes(axis, channels, pitch)
+        size = _FORMATS[dtype][1] * channels
+        keys = []
+        pixels = np.empty(rows * cols, dtype="<f8")
+        start = 0
+        for block in iter_npy_blocks(src, rows, cols, size, step):
+            values = np.frombuffer(block, "<" + _FORMATS[dtype][0]).reshape(-1, channels)
+            if not np.isfinite(values).all():
+                raise ValueError("Raman map contains non-finite intensities.")
+            scratch.file.write(block)
+            keys.append(sha256(block).hexdigest())
+            stop = start + len(values)
+            pixels[start:stop] = values.mean(axis=1, dtype=np.float64)
+            report_task_progress(stop, len(pixels), "Importing Raman map…")
+            start = stop
+        scratch.file.flush()
         if not np.isfinite(pixels).all():
             raise ValueError("Raman map contains non-finite intensities.")
-        data = MapData(uuid4().hex, path.name, shape, dtype, tuple(axis), pitch, tuple(keys), scratch)
+        data = MapData(uuid4().hex, name, shape, dtype, tuple(axis), pitch, tuple(keys), scratch)
         return MapLayer(data, (min(axis), max(axis)), (0, 0, 1, 1), pixels.tobytes())
     except BaseException:
         scratch.file.close()

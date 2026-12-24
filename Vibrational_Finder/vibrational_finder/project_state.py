@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from vibrational_finder.io.plugin_assets import StoredAsset
     from vibrational_finder.services.project_maps import MapLayer
 
 from vibrational_finder.core.models import CandidateRecord
@@ -57,8 +58,10 @@ class VibrationalProjectState:
     visible_working_reference_keys: set[str] = field(default_factory=set)
     artifacts: tuple[ScientificArtifact, ...] = ()
     maps: tuple[MapLayer, ...] = ()
+    plugin_data: tuple[StoredAsset, ...] = ()
     # Disk generation is runtime state, never serialized as project content.
     _file_token: str | None = field(default=None, repr=False, compare=False)
+    _scp_session: object | None = field(default=None, repr=False, compare=False)
     _legacy_archive: bool = field(default=False, repr=False, compare=False)
 
     def normalize(self) -> "VibrationalProjectState":

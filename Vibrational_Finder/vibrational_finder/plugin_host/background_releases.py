@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -119,6 +120,8 @@ class BackgroundReleases:
             manifest, assets = read_installed_package(path)
         except (OSError, ValueError, RecursionError) as exc:
             raise ValueError("The background release files could not be verified.") from exc
+        from vibrational_finder.runtime_compat import check_current_runtime
+        check_current_runtime(json.loads(manifest.source_bytes))
         return _specs(manifest, identity), assets[BACKGROUND_ENTRYPOINT]
 
     def activated_methods(self) -> tuple[BackgroundMethodSpec, ...]:

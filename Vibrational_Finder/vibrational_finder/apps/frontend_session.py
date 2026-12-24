@@ -17,6 +17,7 @@ from threading import Event, Lock
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
+from vibrational_finder.io.project_io import PROJECT_SUFFIXES
 from vibrational_finder.apps import frontend_phases, frontend_processing
 from vibrational_finder.apps.accepted_phases import (
     ACCEPTED_ACTIONS, accepted_table, edit_accepted_phases, prepare_accepted_export, selected_references,
@@ -149,7 +150,10 @@ _ACTIONS = {
     **ACCEPTED_ACTIONS,
     Command.PROJECT_NEW: ActionDescriptor(Command.PROJECT_NEW.value, "New project"),
     Command.CALIBRATE_AXIS: ActionDescriptor(Command.CALIBRATE_AXIS.value, "Axis calibration", _SPECTRUM_REQUIRED),
+    Command.UNDO_PROJECT: ActionDescriptor(Command.UNDO_PROJECT.value, "Undo project edit"),
+    Command.REDO_PROJECT: ActionDescriptor(Command.REDO_PROJECT.value, "Redo project edit"),
     Command.UNDO_PROCESSING: ActionDescriptor(Command.UNDO_PROCESSING.value, "Undo processing", _SPECTRUM_REQUIRED),
+    Command.REDO_PROCESSING: ActionDescriptor(Command.REDO_PROCESSING.value, "Redo processing", _SPECTRUM_REQUIRED),
     **PHASE_ACTIONS,
     OPEN_PROJECT: ActionDescriptor(OPEN_PROJECT, "Open Raman project"),
     SAVE_PROJECT: ActionDescriptor(SAVE_PROJECT, "Save Raman project", availability=ActionAvailability(requires_project=True)),
@@ -307,6 +311,13 @@ class FrontendSession:
         if self._handshake is not None:
             self._handshake.mark_ready()
 
+    def action_catalog(self):
+        """Expose metadata only. Invocations still pass through submit and binding checks."""
+        with self._lock:
+            if self._closed or self._document is None:
+                return {}
+            return self._document.workbench.action_catalog()
+
     def describe_interface(self, capabilities=FrontendCapabilities()):
         """The same immutable desktop description used by the native workspace."""
         from vibrational_finder.interface_model import STANDARD_INTERFACE
@@ -343,8 +354,20 @@ class FrontendSession:
             document = self._document or ProjectDocument(new_project_with_plot_defaults())
             return document_maps(document, publish=publish)
 
+    def recovery_status(self, *, retry=False):
+        with self._lock:
+            if self._closed or self._document is None:
+                return "durable"
+            return self._document.recovery_status(retry=retry)
+
+    def _sync_document(self):
+        doc = self._document
+        if not self._closed and doc is not None and doc.workbench.changed() and self._view is not None:
+            self._advance()
+
     def read_view(self, after_revision: int | None = None) -> FrontendView | None:
         with self._lock:
+            self._sync_document()
             self._refresh_plugin_ui()
             if after_revision is not None and after_revision >= self._revision:
                 return None
@@ -352,6 +375,7 @@ class FrontendSession:
 
     def read_patch(self, after_revision: int | None = None) -> FrontendPatch | None:
         with self._lock:
+            self._sync_document()
             self._refresh_plugin_ui()
             if after_revision == self._revision:
                 return None
@@ -362,6 +386,7 @@ class FrontendSession:
 
     def submit(self, command: FrontendCommand) -> FrontendCommandReceipt:
         with self._lock:
+            self._sync_document()
             return self._submit(command)
 
     def _submit(self, command: FrontendCommand) -> FrontendCommandReceipt:
@@ -469,7 +494,7 @@ class FrontendSession:
                 return self._processed()
             self._advance()
             return FrontendCommandReceipt("accepted")
-        if command.action_id in (Command.CALIBRATE_AXIS, Command.UNDO_PROCESSING, Command.RESET_PROCESSING):
+        if command.action_id in (Command.CALIBRATE_AXIS, Command.UNDO_PROCESSING, Command.REDO_PROCESSING, Command.RESET_PROCESSING):
             return self._transform(command)
         if command.action_id in frontend_processing.ACTIONS:
             return self._submit_processing(command)
@@ -510,6 +535,17 @@ class FrontendSession:
                 self._advance()
             return FrontendCommandReceipt("accepted")
 
+        if command.action_id in (Command.UNDO_PROJECT, Command.REDO_PROJECT):
+            if command.targets or command.selected_paths or self._document is None or command.parameters:
+                return FrontendCommandReceipt("rejected", message="Choose an open project.")
+            try:
+                self._document.navigate("undo" if command.action_id == Command.UNDO_PROJECT else "redo")
+            except (OSError, ValueError) as exc:
+                return FrontendCommandReceipt("rejected", message=str(exc))
+            self._phase_controller = self._phase_view = self._result_selection = None
+            self._workflow_outputs = ()
+            return self._processed()
+
         if command.action_id == UNDO_IMPORT:
             if command.targets or command.selected_paths or self._document is None or not self._document.undo_import():
                 return FrontendCommandReceipt("rejected", message="No import can be undone for this command.")
@@ -544,10 +580,10 @@ class FrontendSession:
             path = Path(selected).absolute()
         if saving and (self._document is None or (path is None and self._document.path is None)):
             return FrontendCommandReceipt("rejected", message="Open or import a project, then choose a save path.")
-        is_project = path is not None and path.suffix.lower() == ".rpff"
+        is_project = path is not None and path.suffix.lower() in PROJECT_SUFFIXES
         if command.action_id == OPEN_PROJECT:
             if not is_project:
-                return FrontendCommandReceipt("rejected", message="Select a .rpff Raman project.")
+                return FrontendCommandReceipt("rejected", message="Select a .rpff or .scp Raman project.")
             if command.parameters:
                 number = command.parameters.get("revision")
                 if len(command.parameters) != 1 or type(number) is not int or not 1 <= number <= 2**63 - 1:
@@ -555,7 +591,7 @@ class FrontendSession:
             if self._document is not None and self._document.dirty:
                 return FrontendCommandReceipt("rejected", message="There are unsaved changes in this project.")
         elif not saving and is_project:
-            return FrontendCommandReceipt("rejected", message="Use Open Project for .rpff files.")
+            return FrontendCommandReceipt("rejected", message="Use Open Project for .rpff or .scp files.")
 
         metadata = {}
         if command.action_id == OPEN_PROJECT:
@@ -772,6 +808,8 @@ class FrontendSession:
                     completed = (FrontendJob(ArtifactRef("job", uuid4().hex), "Apply detected", "finished", message=applied)
                                  if pending.band_detection is not None else None)
                     return self._processed(completed=completed)
+                if pending.reject is not None:
+                    pending.reject()
                 self._processing = self._job = None
                 self._advance()
                 return FrontendCommandReceipt("accepted")
@@ -834,6 +872,8 @@ class FrontendSession:
                 params = preview_parameters(section, command.parameters)
                 frontend_processing.prepare(self._document, section, params,
                                             ArtifactRef("processing-preview", uuid4().hex)).commit()
+            elif command.action_id == Command.REDO_PROCESSING:
+                controller.redo(key)
             elif command.action_id == Command.RESET_PROCESSING:
                 controller.reset(key)
             else:
@@ -1251,7 +1291,7 @@ class FrontendSession:
                 ))):
                     raise ValueError("The plugin result is no longer current.")
                 worker.validate(run, result)
-                self._plugins.apply_display(run, result, self._job.target)
+                self._plugins.apply_display(run, result, self._job.target, document)
                 self._finish_job(" · ".join(result.notices) or "Plugin command finished.")
 
         self._plugin_route = route
@@ -1350,6 +1390,8 @@ class FrontendSession:
         return self._job is not None and self._job.status in {"queued", "running"}
 
     def _advance(self) -> None:
+        if self._document is not None and self._document._workbench is not None:
+            self._document.workbench.changed()
         if self._processing and self._processing.state != frontend_processing.stamp(self._document):
             self._processing = None
         self._revision += 1
@@ -1526,6 +1568,7 @@ class FrontendSession:
             actions.append(_ACTIONS[IMPORT_SPECTRUM])
             actions.append(_ACTIONS[Command.IMPORT_FOLDER])
             if document is not None:
+                actions.extend(_ACTIONS[key] for key in document.workbench.history_actions())
                 actions.append(_ACTIONS[SAVE_PROJECT])
                 actions.extend(_ACTIONS[a] for a in (OPEN_WORKFLOW, LIST_WORKFLOWS))
                 actions.extend(_ACTIONS[a] for a in available_capture(
@@ -1562,6 +1605,10 @@ class FrontendSession:
                     if pending:
                         actions.extend((_ACTIONS[Command.APPLY_PROCESSING], _ACTIONS[Command.CANCEL_PROCESSING]))
                     current = document.state.profile_states.get(active.id)
+                    if active.id in document._recipes:
+                        from vibrational_finder.processing_controller import SpectrumProcessingController
+                        if SpectrumProcessingController(document).can_redo(active.id):
+                            actions.append(_ACTIONS[Command.REDO_PROCESSING])
                     if current is not None and (operations := current.processing.operations):
                         from vibrational_finder.processing_controller import can_replay_axis_only
 
@@ -1699,7 +1746,7 @@ class FrontendSession:
 
         if folder and not paths[0].is_dir():
             raise ValueError("Select a folder containing Raman spectra.")
-        if not folder and any(path.is_dir() or path.suffix.lower() == ".rpff" for path in paths):
+        if not folder and any(path.is_dir() or path.suffix.lower() in PROJECT_SUFFIXES for path in paths):
             raise ValueError("Select Raman spectrum files for this import.")
         prepared = prepare_project_import(paths)
         with self._lock:
@@ -2021,9 +2068,9 @@ def _initial_document(files: Sequence[str], warnings: list[str]) -> ProjectDocum
     if not files:
         return None
     paths = [Path(file).absolute() for file in files]
-    if any(path.suffix.lower() == ".rpff" for path in paths):
+    if any(path.suffix.lower() in PROJECT_SUFFIXES for path in paths):
         if len(paths) != 1:
-            raise ValueError("Open one .rpff project at a time; import measurements after opening it.")
+            raise ValueError("Open one .rpff or .scp project at a time; import measurements after opening it.")
         return _open_document(paths[0])
 
     from vibrational_finder.project_document import ProjectDocument

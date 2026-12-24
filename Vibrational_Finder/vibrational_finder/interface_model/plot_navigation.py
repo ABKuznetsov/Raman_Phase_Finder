@@ -4,6 +4,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from math import exp, isfinite, log
 
+from vibrational_finder.core.scientific_core_runtime import require_scientific_core
+
 Axis = tuple[float, float]
 Point = tuple[float, float]
 ViewRange = tuple[Axis, Axis]
@@ -59,11 +61,18 @@ def bounded_axis(left: float, width: float, limits: Axis) -> Axis:
     return left, min(high, left + width)
 
 
-def zoom_axis(axis: Axis, fraction: float, factor: float, limits: Axis) -> Axis:
-    """Keep the point under the cursor still until a boundary is reached."""
-    span = axis[1] - axis[0]
-    width = max((limits[1] - limits[0]) * 1e-8, span * factor)
-    return bounded_axis(axis[0] + (span - width) * fraction, width, limits)
+def _viewport(view, width=1., height=1.):
+    require_scientific_core()
+    from scientific_core.plot import PlotViewport
+
+    x, y = view
+    return PlotViewport(float(x[0]), float(x[1]), float(width), float(height), y_range=tuple(map(float, y)))
+
+
+def _bounded(viewport, full):
+    bottom, top = viewport.y_range
+    return (bounded_axis(viewport.start, viewport.end - viewport.start, full[0]),
+            bounded_axis(bottom, top - bottom, full[1]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,13 +87,8 @@ class PanGesture:
         width, height = self.size
         if min(width, height) <= 0.:
             return self.view
-        dx = (self.origin[0] - position[0]) / width
-        dy = (position[1] - self.origin[1]) / height
-        x, y = self.view
-        return (
-            bounded_axis(x[0] + dx * (x[1] - x[0]), x[1] - x[0], full[0]),
-            bounded_axis(y[0] + dy * (y[1] - y[0]), y[1] - y[0], full[1]),
-        )
+        frame = _viewport(self.view, width, height)
+        return _bounded(frame.pan(self.origin[0] - position[0], self.origin[1] - position[1]), full)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,8 +108,19 @@ class PlotNavigation:
     def zoom(self, view: ViewRange, anchor: Point, factor: float) -> ViewRange:
         if factor <= 0 or not isfinite(factor) or factor == 1.:
             return view
-        return (zoom_axis(view[0], anchor[0], factor, self.full[0]),
-                zoom_axis(view[1], anchor[1], factor, self.full[1]))
+        # Core uses magnification and top-down pixels. Raman limits the visible span.
+        def magnification(axis, bounds):
+            span = axis[1] - axis[0]
+            limit = bounds[1] - bounds[0]
+            return span / min(limit, max(span * factor, limit * 1e-8))
+
+        try:
+            zoomed = _viewport(view).zoom(magnification(view[0], self.full[0]), anchor=float(anchor[0]),
+                                          y_factor=magnification(view[1], self.full[1]), y_anchor=1. - anchor[1])
+        except ValueError:
+            # Extremely close limits can round to the same coordinate.
+            return view
+        return _bounded(zoomed, self.full)
 
     def wheel(self, view: ViewRange, anchor: Point, width: float, *,
               pixels: Point = (0., 0.), angles: Point = (0., 0.)) -> ViewRange:
@@ -118,7 +133,6 @@ class PlotNavigation:
         if abs(dx) > abs(dy):
             if width <= 0.:
                 return view
-            x = view[0]
-            span = x[1] - x[0]
-            return bounded_axis(x[0] - dx * span / width, span, self.full[0]), view[1]
+            moved = _viewport(view, width).pan(-dx)
+            return bounded_axis(moved.start, moved.end - moved.start, self.full[0]), view[1]
         return self.zoom(view, anchor, exp(-max(-600., min(600., dy)) / 300))

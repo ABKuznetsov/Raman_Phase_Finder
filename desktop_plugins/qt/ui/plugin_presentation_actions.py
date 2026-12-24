@@ -106,8 +106,10 @@ class PluginPresentationActionsMixin:
     def _apply_presentation_result(self, outcome: PresentationOutcome | InvocationOutcome) -> bool:
         run = outcome.run
 
+        revision = run.revision
+
         def current() -> bool:
-            if (run.generation is not self.document._generation or run.revision != self.document.revision
+            if (run.generation is not self.document._generation or revision != self.document.revision
                     or run.spectrum is not self.active_spectrum()):
                 return False
             try:
@@ -151,6 +153,10 @@ class PluginPresentationActionsMixin:
         if len(set(self._plugin_layer_stamps) | layer_ids) > MAX_PLUGIN_LAYERS:
             self.statusBar().showMessage(tr("Too many plugin overlays. Clear them from the Plugins menu and try again."), 6500)
             return True
+        run.commit_storage(self.document)
+        if revision != self.document.revision:
+            revision = self.document.revision
+            self._refresh_project_tree()
         artifact_refs = []
         for intent in result.intents:
             if isinstance(intent, OpenPanel):

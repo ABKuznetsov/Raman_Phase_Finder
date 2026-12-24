@@ -21,6 +21,7 @@ from vibrational_finder.raman_product import require_raman_project
 
 
 PORTABLE_PROJECT_SUFFIX = ".rpff"
+PROJECT_SUFFIXES = (PORTABLE_PROJECT_SUFFIX, ".scp")
 PORTABLE_MANIFEST_NAME = "project.json"
 PROJECT_FORMAT = "raman-phase-finder-project"
 PROJECT_SCHEMA_VERSION = project_sqlite.VERSION
@@ -132,7 +133,7 @@ def _validate_member_path(member: str, allowed_prefixes: tuple[str, ...]) -> Pur
 
 def _target_path(path: str | Path) -> Path:
     target = Path(path)
-    if target.suffix.lower() != PORTABLE_PROJECT_SUFFIX:
+    if target.suffix.lower() not in PROJECT_SUFFIXES:
         target = Path(f"{target}{PORTABLE_PROJECT_SUFFIX}")
     return target
 
@@ -164,7 +165,12 @@ def save_project(state: VibrationalProjectState, path: str | Path, *, overwrite:
     target = _target_path(path).absolute()
     target.parent.mkdir(parents=True, exist_ok=True)
     checkpoint()
-    if target.exists():
+    if target.suffix.lower() == ".scp":
+        from .core_project import store
+        if target.exists() and not overwrite:
+            raise FileExistsError(target)
+        token = store(state, target)
+    elif target.exists():
         if not overwrite:
             raise FileExistsError(target)
         if state._legacy_archive:
@@ -185,8 +191,13 @@ def save_project(state: VibrationalProjectState, path: str | Path, *, overwrite:
                 os.link(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
+    if target.suffix.lower() != ".scp":
+        state._scp_session = None
     state._file_token = token
     state._legacy_archive = False
+    if state.plugin_data:
+        from .plugin_assets import rebind
+        state.plugin_data = rebind(state.plugin_data, target)
     state.maps = project_sqlite.bind_saved_maps(state.maps, target)
     project_sqlite.rebind_axes(state, target)
     return target
@@ -196,8 +207,8 @@ def load_project(path: str | Path, *, revision: int | None = None, lazy: bool = 
     """Load a portable snapshot. Desktop lazy mode needs the file until the document closes."""
     checkpoint()
     source = Path(path).absolute()
-    if source.suffix.lower() != PORTABLE_PROJECT_SUFFIX:
-        raise ValueError("Raman Phase Finder opens only .rpff projects.")
+    if source.suffix.lower() not in PROJECT_SUFFIXES:
+        raise ValueError("Raman Phase Finder opens only .rpff or .scp projects.")
     with source.open("rb") as stream:
         legacy = stream.read(4) == b"PK\x03\x04"
     if legacy and revision is None:

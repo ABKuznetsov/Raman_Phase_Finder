@@ -10,13 +10,15 @@ import sys
 
 _OPS = {"==": operator.eq, "!=": operator.ne, ">=": operator.ge, "<=": operator.le,
         ">": operator.gt, "<": operator.lt}
-_LIMIT = re.compile(r"(==|!=|>=|<=|>|<)\s*([0-9]+(?:\.[0-9]+){0,3})")
-_PACKAGES = {"python", "pyside6-essentials", "pyqtgraph", "numpy", "scipy"}
+_RELEASE = r"([0-9]+(?:\.[0-9]+){0,3})(?:(a|b|rc)([0-9]+))?"
+_LIMIT = re.compile(r"(==|!=|>=|<=|>|<)\s*(" + _RELEASE + r")")
+_PACKAGE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 
 
 def _parts(text):
-    numbers = tuple(map(int, text.split(".")))
-    return numbers + (0,) * (4 - len(numbers))
+    release, stage, step = re.fullmatch(_RELEASE, text).groups()
+    numbers = tuple(map(int, release.split(".")))
+    return numbers + (0,) * (4 - len(numbers)) + ({"a": 0, "b": 1, "rc": 2, None: 3}[stage], int(step or 0))
 
 
 def _bounds(spec):
@@ -26,13 +28,13 @@ def _bounds(spec):
         match = _LIMIT.fullmatch(term.strip())
         if not match:
             raise ValueError(f"Invalid version constraint {term!r}.")
-        yield match.groups()
+        yield match.group(1, 2)
 
 
 def satisfies(value: str, spec: str) -> bool:
     """Compare public release numbers. Local build labels do not change bounds."""
     value = value.partition("+")[0]
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,3}", value):
+    if not re.fullmatch(_RELEASE, value):
         return False
     actual = _parts(value)
     return all(_OPS[op](actual, _parts(bound)) for op, bound in _bounds(spec))
@@ -76,16 +78,18 @@ def intersection(name: str, *ranges: str) -> str:
 
 
 def plugin_constraints(raw: dict) -> dict[str, str]:
-    """A trusted plugin can narrow known requirements, never supply pip arguments."""
+    """A trusted plugin can request versioned Python distributions by name."""
     fields = raw.get("runtime_requires", {})
     if not isinstance(fields, dict):
         raise ValueError("Expected a runtime_requires object.")
     result = {}
     for key, spec in fields.items():
-        name = key.lower().replace("_", "-")
+        if not isinstance(key, str):
+            raise ValueError("Expected a distribution name in runtime_requires.")
+        name = re.sub(r"[-_.]+", "-", key.lower())
         if name == "pyside6":
             name = "pyside6-essentials"
-        if name not in _PACKAGES or name in result:
+        if not _PACKAGE.fullmatch(name) or name in result:
             raise ValueError(f"Unexpected or duplicate runtime requirement {key!r}.")
         if not isinstance(spec, str) or not 0 < len(spec) <= 128:
             raise ValueError(f"Invalid runtime range for {key!r}.")
