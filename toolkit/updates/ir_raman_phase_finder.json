@@ -16,12 +16,12 @@
       "version": "1.0.5"
     },
     {
-      "name": "Raman_Phase_Finder_macOS_1.0.6-r2.pkg",
+      "name": "Raman_Phase_Finder_macOS_1.0.6.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
       "version": "1.0.6",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_macOS_1.0.6-r2.pkg",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_macOS_1.0.6.pkg",
       "sha256": "085b605fe461a33322aeba02ba333d4bbdf9cbf995a3f984a95edb0a0aaa25a7",
       "size_bytes": 29017358
     }

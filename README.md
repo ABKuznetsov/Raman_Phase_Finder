@@ -8,7 +8,7 @@
 
 ## Download
 
-- [macOS 1.0.6 r2 for Apple Silicon (unsigned PKG)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_macOS_1.0.6-r2.pkg)
+- [macOS 1.0.6 for Apple Silicon (unsigned PKG)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_macOS_1.0.6.pkg)
 - [Windows 1.0.5 for x64 (EXE)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.5/Raman_Phase_Finder_Setup_1.0.5.exe)
 - Linux: [run from source](#run-from-source) with Python 3.11 or 3.12.
 
@@ -93,7 +93,7 @@ Setup includes Python, Tk, Scientific Core, the Qt interface plugin and the Russ
 
 ### macOS
 
-**Apple Silicon, version 1.0.6.** Close Raman, run the 1.0.6 r2 PKG and open Raman Phase Finder from Applications. The package includes Python, Tcl/Tk and the Russian translation. For offline use, select Tk and clear the optional downloads. Qt requires a connection to install missing libraries. Use the full installer for the transition to 1.0.6. Subsequent shell updates are available under **Help → Check for updates**.
+**Apple Silicon, version 1.0.6.** Close Raman, run the 1.0.6 PKG and open Raman Phase Finder from Applications. The package includes Python, Tcl/Tk and the Russian translation. For offline use, select Tk and clear the optional downloads. Qt requires a connection to install missing libraries. Use the full installer for the transition to 1.0.6. Subsequent shell updates are available under **Help → Check for updates**.
 
 **Earlier versions**
 
