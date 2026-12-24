@@ -93,7 +93,7 @@ Setup includes Python, Tk, Scientific Core, the Qt interface plugin and the Russ
 
 ### macOS
 
-**Apple Silicon, version 1.0.6.** Close Raman, run the 1.0.6 PKG and open Raman Phase Finder from Applications. The package includes Python, Tcl/Tk and the Russian translation. For offline use, select Tk and clear the optional downloads. Qt requires a connection to install missing libraries. Use the full installer for the transition to 1.0.6. Subsequent shell updates are available under **Help → Check for updates**.
+**Apple Silicon, version 1.0.6.** Close Raman, run the 1.0.6 PKG and open Raman Phase Finder from Applications. The package includes Python, Tcl/Tk and the Russian translation. For offline use, select Tk and clear the optional downloads. Qt requires a connection to install missing libraries. To upgrade directly, use the full installer. In Raman 1.0.4, **Help → Check for updates** first offers an updater for the existing desktop. Install it, restart Raman and check again to download the full installer. Confirm installation in macOS. The updater alone leaves the installed application and Qt plugin in place.
 
 **Earlier versions**
 

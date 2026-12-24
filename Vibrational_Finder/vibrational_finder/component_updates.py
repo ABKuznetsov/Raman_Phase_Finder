@@ -4,23 +4,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from email.parser import BytesParser
 from hashlib import sha256
+from http.client import IncompleteRead
 from io import BytesIO
 import json
 import os
+import platform
 from queue import Empty, SimpleQueue
 import re
 import sys
 from threading import Thread
-from time import monotonic, time
+from time import monotonic, sleep, time
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 from . import component_store as store
-from .apps.distribution import offline
+from .apps.distribution import Asset, offline
 from .core.app_paths import host_root, raman_profile_root, sci_runtime_root
 from .interface_model.language import tr
-from .metadata import GITHUB_REPOSITORY, GITHUB_URL, HOST_VERSION
+from .metadata import GITHUB_REPOSITORY, GITHUB_URL, HOST_VERSION, UPDATE_MANIFEST_URL
 from .runtime_compat import satisfies
 
 SHELL_INDEX = f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/main/toolkit/updates/layers.json"
@@ -28,7 +31,12 @@ CORE_INDEX = "https://pypi.org/pypi/scientific-core/json"
 PARTS = (*store.PARTS, "plugins")
 DELAY_MS = 5000
 POLL_MS = 120
-TIMEOUT = 30
+TIMEOUT = 45
+# Reviewed PyPI wheel also distributed in the official Raman source tree.
+_MIRROR = store.Pin("core", "0.2.1b6", "2c7e4cf8ad3963659ead198f84469a64f5200ad1f9a84c87fc27f17a71e84138")
+_MIRROR_URL = (f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/"
+               f"73ea4a7d5ba8f89730e103acccfa724860830a26/Vibrational_Finder/vibrational_finder/resources/{_MIRROR.name}")
+_NETWORK = (OSError, IncompleteRead)
 
 
 def text(english, russian):
@@ -41,7 +49,24 @@ def title(part):
     return text("Raman shell", "Оболочка Raman") if part == "shell" else "Scientific Core"
 
 
+def _error(exc):
+    if "UNEXPECTED_EOF" in str(exc):
+        return text("The secure connection was interrupted. Please retry.",
+                    "Защищённое соединение прервалось. Повторите попытку.")
+    return str(exc)[:240] or type(exc).__name__
+
+
 def _get(url, limit):
+    for attempt in range(3):
+        try:
+            return _download(url, limit)
+        except _NETWORK as exc:
+            if attempt == 2 or (isinstance(exc, HTTPError) and exc.code < 500):
+                raise
+            sleep(0.3 * (attempt + 1))
+
+
+def _download(url, limit):
     if offline():
         raise ValueError(text("Offline mode", "Нет доступа к сети"))
     with urlopen(Request(url, headers={"User-Agent": f"Raman/{HOST_VERSION}"}), timeout=10) as response:
@@ -71,11 +96,16 @@ class Release:
         else:
             valid = re.fullmatch(r"https://files\.pythonhosted\.org/packages/(?:[A-Za-z0-9_-]+/)+"
                                  + re.escape(self.pin.name), self.url)
-        if not valid:
+        if not valid and not (self.pin == _MIRROR and self.url == _MIRROR_URL):
             raise ValueError("Invalid release URL")
 
     def install(self):
-        payload = _get(self.url, self.size)
+        try:
+            payload = _get(self.url, self.size)
+        except _NETWORK:
+            if self.pin != _MIRROR or self.url == _MIRROR_URL:
+                raise
+            payload = _get(_MIRROR_URL, self.size)
         if len(payload) != self.size:
             raise ValueError("Incomplete download")
         if sha256(payload).hexdigest() != self.pin.digest:
@@ -103,16 +133,60 @@ def compatible(requirements):
         return False
 
 
+@dataclass(frozen=True)
+class Installer:
+    asset: Asset
+    version: str
+
+    @property
+    def notes(self):
+        return text("Full update. Save your project. Confirm installation in the system installer.",
+                    "Полное обновление. Сохраните проект и подтвердите установку в системном установщике.") + "\n" + self.asset.name
+
+    def install(self):
+        from .native_updates import _url, launch
+        pool = raman_profile_root(sci_runtime_root()) / "updates"
+        for attempt in range(3):
+            try:
+                path = self.asset.obtain(pool, _url(self.version, self.asset))
+                break
+            except _NETWORK:
+                if attempt == 2:
+                    raise
+                sleep(0.5)
+        launch(path)
+
+
+def _installer_offer():
+    from .native_updates import installer, NoInstaller
+    data = json.loads(_get(UPDATE_MANIFEST_URL, 2 << 20))
+    if data.get("app_id") != "ir_raman_phase_finder" or data.get("channel") != "stable":
+        raise ValueError("Invalid Raman installer catalogue")
+    if store.version_key(data["version"]) <= store.version_key(HOST_VERSION):
+        return None
+    try:
+        asset, version = installer(data, sys.platform, platform.machine())
+    except NoInstaller:
+        return None
+    if store.version_key(version) > store.version_key(HOST_VERSION):
+        return Installer(asset, version)
+
+
 def lookup(part):
     if part == "plugins":
         from .interface_model.plugin_center import plugin_updates
         return plugin_updates()
     current = store.version_key(store.selected(part))
     if part == "shell":
+        offer = _installer_offer() if (host_root() / "toolkit/components.json").is_file() else None
+        if offer:
+            return offer
         catalog = json.loads(_get(SHELL_INDEX, 2 << 20))
         if catalog["app_id"] != "ir_raman_phase_finder" or catalog["manifest_version"] != 1:
             raise ValueError("Invalid Raman catalogue")
         entry = catalog["shell"]
+        if entry.get("installer_bridge"):
+            return None
         if entry["host_api"] != 1 or entry["sdk_api"] != 1:
             raise ValueError(text("New installer required", "Нужен новый установщик"))
         pin = store.Pin("shell", entry["version"], entry["sha256"])
@@ -121,7 +195,14 @@ def lookup(part):
         offer = Release(pin, entry["url"], entry["size_bytes"], str(entry["summary"])[:32768])
         return offer if store.version_key(pin.version) > current else None
 
-    catalog = json.loads(_get(CORE_INDEX, 4 << 20))
+    try:
+        catalog = json.loads(_get(CORE_INDEX, 4 << 20))
+    except _NETWORK:
+        if current >= store.version_key(_MIRROR.version):
+            raise
+        return Release(_MIRROR, _MIRROR_URL, 558486,
+                       text("PyPI unavailable. Verified Core from Raman on GitHub.",
+                            "PyPI недоступен. Проверенная копия ядра из репозитория Raman на GitHub."))
     if catalog["info"]["name"].lower().replace("_", "-") != "scientific-core":
         raise ValueError("Unexpected PyPI project")
     best = None
@@ -225,7 +306,7 @@ class Controller:
             try:
                 results.put((part, lookup(part), ""))
             except Exception as exc:
-                results.put((part, None, str(exc)[:240] or type(exc).__name__))
+                results.put((part, None, _error(exc)))
         Thread(target=fetch, daemon=True).start()
 
     def _start(self, parts, manual):
@@ -268,6 +349,8 @@ class Controller:
         for part in self.pending:
             self.errors[part] = text("Timed out", "Время ожидания истекло")
         self.pending.clear()
+        # Prefer a complete application upgrade over independent component offers.
+        self.offers = {k: self.offers[k] for k in PARTS if k in self.offers}
         if self.manual or (self.offers and preferences().get("startup", True)):
             self.present()
 
@@ -281,7 +364,8 @@ class Controller:
             return
         offer = self.offers.get(part)
         self.busy = True
-        self.status = text("Verifying compatibility…", "Проверка совместимости…")
+        self.status = (text("Downloading and verifying…", "Загрузка и проверка…") if action == "install"
+                       else text("Verifying compatibility…", "Проверка совместимости…"))
         self.present()
         result = SimpleQueue()
         def work():
@@ -292,7 +376,7 @@ class Controller:
                     store.change(part, action)
                 result.put("")
             except Exception as exc:
-                result.put(str(exc)[:320] or type(exc).__name__)
+                result.put(_error(exc))
         def finish():
             try:
                 error = result.get_nowait()
@@ -302,7 +386,12 @@ class Controller:
             self.busy = False
             if not error:
                 self.offers.pop(part, None)
-            self.status = error or text("Saved. Restart Raman to apply.", "Готово. Перезапустите Raman для применения.")
+            if error:
+                self.status = title(part) + " — " + error
+            elif action == "install" and isinstance(offer, Installer):
+                self.status = text("Confirm installation in the system installer.", "Подтвердите установку в системном установщике.")
+            else:
+                self.status = text("Saved. Restart Raman to apply.", "Готово. Перезапустите Raman для применения.")
             self.present()
         Thread(target=work, daemon=True).start()
         self._later(finish)
@@ -310,7 +399,7 @@ class Controller:
     def view(self, part):
         if part == "plugins":
             info = text("Installed plugins", "Установленные плагины")
-            if self.pending:
+            if part in self.pending:
                 message = text("Checking for updates…", "Проверяем обновления…")
             elif part in self.errors:
                 message = text("Could not check. ", "Не удалось проверить. ") + self.errors[part]
@@ -330,9 +419,11 @@ class Controller:
         prev = (old.version if old else store.BASE[part]) if "previous" in data.get(part, {}) else None
         release = self.offers.get(part)
         details = text("Running", "Запущена") + f"  {store.RUNNING[part]}     " + text("Bundled", "В комплекте") + f"  {store.BASE[part]}"
+        if part == "shell" and HOST_VERSION != store.RUNNING[part] and getattr(sys.modules[__package__], "_installer_bridge", False):
+            details = text("Application", "Программа") + f"  {HOST_VERSION}    " + text("Updater", "Служба обновлений") + f"  {store.RUNNING[part]}"
         if active != store.RUNNING[part]:
             details += "\n" + text("After restart", "После перезапуска") + f"  {active}"
-        if self.pending:
+        if part in self.pending:
             message = text("Checking for updates…", "Проверяем обновления…")
         elif part in self.errors:
             message = text("Could not check. ", "Не удалось проверить. ") + self.errors[part]
@@ -342,7 +433,9 @@ class Controller:
             message = text("Up to date.", "Новых версий нет.")
         else:
             message = text("Already checked today.", "Сегодня уже проверено.")
-        if release:
+        if isinstance(release, Installer):
+            details = text("Application", "Программа") + f"  {HOST_VERSION}  →  {release.version}"
+        elif release:
             details += f"\n{active}  →  {release.pin.version}"
         enabled = self.installed and not self.pending and not self.busy
         return details, message, enabled and bool(release), prev if enabled else None, enabled and active != store.BASE[part]
