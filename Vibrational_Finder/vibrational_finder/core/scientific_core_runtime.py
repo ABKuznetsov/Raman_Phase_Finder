@@ -13,7 +13,7 @@ from .app_paths import host_root
 
 CORE_VERSION = "0.2.1b6"
 _WHEEL_NAME = f"scientific_core-{CORE_VERSION}-py3-none-any.whl"
-_WHEEL_SHA256 = "71cd7c0cedc811ce10e605cf08ff36885392c9156babda0a1ac738c72db510a4"
+_WHEEL_SHA256 = "2c7e4cf8ad3963659ead198f84469a64f5200ad1f9a84c87fc27f17a71e84138"
 
 
 if os.environ.get("RAMAN_BUNDLED_CORE"):
