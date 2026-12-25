@@ -16,7 +16,7 @@ from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.interface_model.plot_appearance import PLOT_APPEARANCE, appearance_form_values
 from vibrational_finder.instruments import InstrumentDraft, LASERS
-from vibrational_finder.metadata import APP_VERSION, HOST_VERSION
+from vibrational_finder.metadata import APP_VERSION
 from vibrational_finder.plot_appearance_preferences import default_plot_appearance, save_plot_defaults
 from vibrational_finder.plot_export.options import PlotExportFormat, PlotExportOptions, TEXT_MODE_LABELS
 from vibrational_finder.plot_export.preferences import (
@@ -255,7 +255,7 @@ class ProgramSettings(InterfaceSettings):
         presentation.callback("menu." + group.id, command)()
 
     def versions(self, shell, version):
-        return (("Raman Phase Finder", HOST_VERSION), ("Shell", APP_VERSION), ("Scientific Core", RUNNING["core"]),
+        return (("Raman Phase Finder", APP_VERSION), ("Scientific Core", RUNNING["core"]),
                 ("Python", platform.python_version()), (shell, version))
 
     @staticmethod

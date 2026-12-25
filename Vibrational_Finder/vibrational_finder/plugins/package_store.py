@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import RLock
 from typing import TypeVar
 from zipfile import BadZipFile, ZipFile
+from vibrational_finder.core.app_paths import system_path
 from vibrational_finder.plugin_api.project_storage import PROJECT_SCOPES
 from vibrational_finder.core.app_paths import app_data_root, host_root, shared_plugins_root
 
@@ -1009,13 +1010,13 @@ class PluginStore:
     def _clean_release_files(self, plugin_id: str, keep: set[str]) -> None:
         # Removal is per profile. Never delete code shared with other accounts.
         root = self.root / plugin_id
-        if self.root.is_symlink() or root.resolve() != root.absolute():
+        if self.root.is_symlink() or root.resolve() != system_path(root.absolute()):
             raise ValueError("Plugin release storage cannot contain symbolic links.")
         if not root.is_dir():
             return
         for release in root.iterdir():
             if (release.name in keep or not _VERSION.fullmatch(release.name) or not release.is_dir()
-                    or release.resolve() != release.absolute()):
+                    or release.resolve() != system_path(release.absolute())):
                 continue
             marker = release / ".archive-sha256"
             if (marker.is_symlink() or not marker.is_file() or marker.stat().st_size != 64

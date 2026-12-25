@@ -111,6 +111,8 @@ def _policy(app_root: Path, frontend: str, features: set[str] | None = None) -> 
             requirements += extras["qt"]
         if "formats" in features:
             requirements += extras["formats"]
+            if sys.platform == "darwin" and (app_root / "toolkit/offline-runtime.json").is_file():
+                requirements += extras["figure-export"] + extras["plugin-catalog"]
     elif frontend == "qt":
         requirements += extras["qt"] + extras["formats"]
     return policy(config, frontend, requirements)
@@ -404,9 +406,17 @@ def _discard_new_env(root: Path, sci_root: Path) -> None:
 def packaged_wheels(app_root: Path, python_version: str, *, verify=False) -> Path | None:
     """Match the installation target, not a possibly different launcher interpreter."""
     manifest = app_root / "toolkit/offline-runtime.json"
-    if sys.platform != "win32" or not python_version.startswith("3.11.") or not manifest.is_file():
+    if not manifest.is_file():
         return None
-    folder = manifest.parent / "offline-cp311"
+    if sys.platform == "win32" and python_version.startswith("3.11."):
+        folder = manifest.parent / "offline-cp311"
+    elif sys.platform == "darwin" and python_version.startswith(("3.11.", "3.12.")):
+        import platform
+        if platform.machine() != "arm64" or int(platform.mac_ver()[0].split(".")[0]) < 14:
+            return None
+        folder = manifest.parent / "offline-macos-arm64"
+    else:
+        return None
     if verify:
         from hashlib import file_digest
         files = json.loads(manifest.read_text(encoding="utf-8"))["wheels"]
@@ -434,7 +444,7 @@ def _pip_options(app_root: Path, sci_root: Path, wheelhouse: Path | None):
     if wheelhouse and not wheelhouse.is_dir():
         raise ValueError(f"Local wheelhouse not found: {wheelhouse}")
     directories = (wheelhouse, bundled_wheels)
-    if wheelhouse != app_root / "toolkit/offline-cp311":
+    if wheelhouse not in (app_root / "toolkit/offline-cp311", app_root / "toolkit/offline-macos-arm64"):
         directories += (sci_root / "wheels", sci_root / "env" / "wheels")
     for directory in directories:
         if directory is not None and directory.is_dir():

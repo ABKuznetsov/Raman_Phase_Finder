@@ -14,8 +14,9 @@ import sys
 import tempfile
 from zipfile import ZipFile, BadZipFile
 
-from .core.app_paths import host_root, raman_profile_root, sci_runtime_root, shared_updates, shared_archive
+from .core.app_paths import system_path, host_root, raman_profile_root, sci_runtime_root, shared_updates, shared_archive
 from .core.scientific_core_runtime import BUNDLED_CORE, BUNDLED_DIGEST, CORE_VERSION
+from .component_version import VERSION, version_key
 from .metadata import APP_VERSION, HOST_VERSION
 
 PARTS = ("shell", "core")
@@ -25,15 +26,6 @@ BASE = {"shell": os.environ.get("RAMAN_BUNDLED_SHELL",
         "core": BUNDLED_CORE}
 RUNNING = {"shell": APP_VERSION, "core": CORE_VERSION}
 LIMIT = {"shell": 24 << 20, "core": 8 << 20}
-VERSION = re.compile(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:(a|b|rc|\.post)(\d{1,6}))?", re.ASCII)
-
-
-def version_key(value):
-    match = VERSION.fullmatch(value) if isinstance(value, str) else None
-    if not match:
-        raise ValueError("Invalid version")
-    a, b, c, tag, n = match.groups()
-    return int(a), int(b), int(c), {"a": 0, "b": 1, "rc": 2, None: 3, ".post": 4}[tag], int(n or 0)
 
 
 def folder():
@@ -110,7 +102,7 @@ class Pin:
     def _tree(self, destination=None):
         # Never import a stale, modified or extra file from a cached shell.
         base = destination or self.source
-        if base.resolve() != base.absolute():
+        if base.resolve() != system_path(base.absolute()):
             raise ValueError("Invalid shell directory")
         expected = set()
         with ZipFile(self.path) as archive:
@@ -333,7 +325,7 @@ def retire_downloads():
             for entry in list(record.get("retired", ())):
                 old = Pin(**entry)
                 root = old.path.parent
-                if (old.part != part or old.version == RUNNING[part] or root.resolve() != root.absolute()
+                if (old.part != part or old.version == RUNNING[part] or root.resolve() != system_path(root.absolute())
                         or (selected_pin and old.digest == selected_pin.digest)):
                     continue
                 if old.path.exists():

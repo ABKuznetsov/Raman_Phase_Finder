@@ -8,7 +8,7 @@ import re
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
-from vibrational_finder.core.app_paths import (host_root, raman_profile_root, sci_runtime_root, shared_updates,
+from vibrational_finder.core.app_paths import (system_path, host_root, raman_profile_root, sci_runtime_root, shared_updates,
                                                shared_archive, shared_plugins_root)
 from vibrational_finder.metadata import HOST_VERSION, PLUGIN_CATALOG
 from .online_catalog import OnlineRelease, _release, _unique_pairs
@@ -171,7 +171,7 @@ def activate(release, path, *, ask=None):
     if current and not keep and current[1] != package:
         if current[1].name == "package.zip":
             shared_archive("desktop", key, old[1], old[1])
-        elif current[1].resolve() == current[1].absolute():
+        elif current[1].resolve() == system_path(current[1].absolute()):
             current[1].unlink(missing_ok=True)
     return True
 

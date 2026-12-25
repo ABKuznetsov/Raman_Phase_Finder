@@ -8,7 +8,8 @@
 
 ## Download
 
-- [macOS 1.0.6 for Apple Silicon (unsigned PKG)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_macOS_1.0.6.pkg)
+- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Full.pkg) · 493 MiB · macOS 14+ · offline Qt and scientific packages
+- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Light.pkg) · 28 MiB · offline Tk and optional online downloads
 - [Windows x64 · 1.1.0 Full · offline setup (297 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe)
 - [Windows x64 · 1.1.0 Light · offline Tk (29 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe)
 - [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Included in both Windows installers.
@@ -92,13 +93,17 @@ On Windows 10 version 1809 or later or Windows 11, run the x64 installer and app
 **Updating an existing installation**
 
 - **1.0.6 or later** — Save your project, choose **Help → Check for updates**, install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
-- **Earlier versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) directly or use the existing updater to reach 1.0.6, then check for updates again. Version 1.0.0 requires a manual installation.
+- **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) directly or use the existing updater to reach 1.0.6, then check for updates again. Version 1.0.0 requires a manual installation.
 - **DFT → Raman** — After a shell update, open the Plugin Center and check for plugin updates. You can also install [plugin.zip](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) from a file. Enable the plugin and review its permissions. In the DFT → Raman tab, open published results to view the modes, compare a profile with a measurement and save a reference to your library or an RREF file. Bond-model intensities are estimates.
 - **Compatibility** — If your workflow requires OpenSpecy, Oulu CRD, WURM or measured phase subtraction, keep [version 1.0.2](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.0.2).
 
 ### macOS
 
-**Apple Silicon, version 1.0.6.** Close Raman, run the 1.0.6 PKG and open Raman Phase Finder from Applications. The package includes Python, Tcl/Tk and the Russian translation. For offline use, select Tk and clear the optional downloads. Qt requires a connection to install missing libraries. To upgrade directly, use the full installer. In Raman 1.0.4, **Help → Check for updates** first offers an updater for the existing desktop. Install it, restart Raman and check again to download the full installer. Confirm installation in macOS. The updater alone leaves the installed application and Qt plugin in place.
+Both unsigned packages include Python 3.12, Tk, Scientific Core 0.2.1b6, Russian translations, the Qt interface and DFT → Raman 0.1.4. Enable DFT → Raman in the Plugin Center and review its permissions.
+
+Close Raman, run the PKG and open Raman Phase Finder from Applications. Full includes offline libraries for the bundled Python 3.12 and compatible Sci 3.11 environments. For other Python versions, missing libraries may need a download. With Light, select Tk and clear optional downloads for offline use.
+
+In Raman 1.0.4 on macOS, save your work and check for shell and Scientific Core updates. Restart after each update. If the earlier 1.1.0 updater is already selected and Raman still shows 1.0.4, use the PKG above.
 
 **Earlier versions**
 

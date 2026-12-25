@@ -7,6 +7,8 @@ APP_VERSION = "1.1.0"
 # These methods are unchanged. Keep 1.0.6 recipes and result references valid.
 METHOD_VERSION = "1.0.6"
 MIN_SHELL_HOST = "1.0.6"
+MIN_MAC_HOST = "1.0.4"
+MIN_CORE = "0.2.1b6"
 # The native launcher, desktop packages and Sci environment share a stable release.
 HOST_VERSION = os.environ.get("RAMAN_HOST_VERSION", "1.1.0")
 AUTHOR = "Artem B. Kuznetsov"

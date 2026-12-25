@@ -23,7 +23,7 @@ from . import component_store as store
 from .apps.distribution import Asset, offline
 from .core.app_paths import host_root, raman_profile_root, sci_runtime_root
 from .interface_model.language import tr
-from .metadata import GITHUB_REPOSITORY, GITHUB_URL, HOST_VERSION, MIN_SHELL_HOST, UPDATE_MANIFEST_URL
+from .metadata import GITHUB_REPOSITORY, GITHUB_URL, HOST_VERSION, MIN_SHELL_HOST, MIN_MAC_HOST, MIN_CORE, UPDATE_MANIFEST_URL
 from .runtime_compat import satisfies
 
 SHELL_INDEX = f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/main/toolkit/updates/layers.json"
@@ -126,6 +126,10 @@ class Release:
         return payload
 
     def install(self, *, keep_previous=True):
+        if not hasattr(store, "launch_pin"):
+            # The 1.0.4 updater has no retention keyword arguments.
+            store.change(self.pin.part, "install", self.pin, self.verified_payload())
+            return
         store.change(self.pin.part, "install", self.pin, self.verified_payload(),
                      source=[self.url, self.size], keep_previous=keep_previous)
 
@@ -211,7 +215,8 @@ def lookup(part):
     if part == "shell":
         # Compare the native launcher, never the version of a staged updater.
         host = store.version_key(HOST_VERSION)
-        if host < store.version_key(MIN_SHELL_HOST):
+        minimum = MIN_MAC_HOST if sys.platform == "darwin" else MIN_SHELL_HOST
+        if host < store.version_key(minimum):
             return _installer_offer()
         catalog = json.loads(_get(SHELL_INDEX, 2 << 20))
         if catalog["app_id"] != "ir_raman_phase_finder" or catalog["manifest_version"] != 1:
@@ -219,7 +224,12 @@ def lookup(part):
         entry = catalog["shell"]
         if entry.get("installer_bridge"):
             return None
-        if host < store.version_key(entry.get("minimum_host", MIN_SHELL_HOST)):
+        required = entry.get("minimum_host", minimum)
+        if sys.platform == "darwin":
+            required = entry.get("minimum_host_macos", required)
+        if host < store.version_key(required):
+            if store.version_key(entry["version"]) <= current:
+                return None
             return _installer_offer()
         if entry["host_api"] != 1 or entry["sdk_api"] != 1:
             raise ValueError(text("New installer required", "Нужен новый установщик"))
@@ -482,9 +492,8 @@ class Controller:
         old = store.pin(data, part, "previous")
         prev = (old.version if old else store.BASE[part]) if "previous" in data.get(part, {}) else None
         release = self.offers.get(part)
-        details = text("Running", "Запущена") + f"  {store.RUNNING[part]}     " + text("Bundled", "В комплекте") + f"  {store.BASE[part]}"
-        if part == "shell" and HOST_VERSION != store.RUNNING[part] and getattr(sys.modules[__package__], "_installer_bridge", False):
-            details = text("Application", "Программа") + f"  {HOST_VERSION}    " + text("Updater", "Служба обновлений") + f"  {store.RUNNING[part]}"
+        waiting = part == "shell" and getattr(sys.modules[__package__], "_needs_core", False)
+        details = ("Raman" if part == "shell" else title(part)) + f"  {HOST_VERSION if waiting else store.RUNNING[part]}"
         if active != store.RUNNING[part]:
             details += "\n" + text("After restart", "После перезапуска") + f"  {active}"
         if part in self.pending:
@@ -497,8 +506,11 @@ class Controller:
             message = text("Up to date.", "Новых версий нет.")
         else:
             message = text("Already checked today.", "Сегодня уже проверено.")
+        if waiting and not self.pending and not release and part not in self.errors:
+            message = text(f"Install Scientific Core {MIN_CORE} or later and restart to activate Raman {active}.",
+                           f"Установите Scientific Core {MIN_CORE} или новее и перезапустите программу для запуска Raman {active}.")
         if isinstance(release, Installer):
-            details = text("Application", "Программа") + f"  {HOST_VERSION}  →  {release.version}"
+            details += text("\nLauncher upgrade required", "\nТребуется обновить загрузчик")
         elif release:
             details += f"\n{active}  →  {release.pin.version}"
         enabled = self.installed and not self.pending and not self.busy

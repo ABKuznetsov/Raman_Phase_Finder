@@ -4,12 +4,14 @@
   "shell": {
     "version": "1.1.0",
     "minimum_host": "1.0.6",
+    "minimum_host_macos": "1.0.4",
+    "minimum_core": "0.2.1b6",
     "host_api": 1,
     "sdk_api": 1,
     "name": "raman_shell-1.1.0-py3-none-any.whl",
-    "summary": "Сохраните проект и перезапустите Raman после обновления оболочки. Для версии 1.0.6 и новее переустановка не нужна. Плагин DFT → Raman 0.1.4 можно добавить в Центре плагинов после перезапуска. Для более ранних версий проверьте обновления ещё раз после перезапуска.\n\nSave your project and restart Raman after installing the shell. Version 1.0.6 and later can update without reinstalling. After restart, add DFT → Raman 0.1.4 in the Plugin Center. On earlier versions, check for updates again after restarting.",
+    "summary": "Сохраните проект и перезапустите Raman после обновления оболочки. Для macOS с Raman 1.0.4 требуется Scientific Core 0.2.1b6 или новее. DFT → Raman доступен в Центре плагинов.\n\nSave your project and restart Raman after updating the shell. Raman 1.0.4 on macOS requires Scientific Core 0.2.1b6 or later. Find DFT → Raman in the Plugin Center.",
     "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/raman_shell-1.1.0-py3-none-any.whl",
-    "sha256": "ebf1b43c427dad207016ebf31c7fbbe9c2e0c088705bf22eb978a2505d60c30c",
-    "size_bytes": 1036924
+    "sha256": "94b1890fb63f53ccf92167d1fac7d0ffa9abe081e59414a415de622068924e5d",
+    "size_bytes": 1055563
   }
 }

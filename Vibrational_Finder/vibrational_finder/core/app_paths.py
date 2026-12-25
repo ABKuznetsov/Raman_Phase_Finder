@@ -5,6 +5,13 @@ from pathlib import Path
 import sys
 
 
+def system_path(path: Path) -> Path:
+    """Expand only the macOS /var system alias, leaving user symlinks detectable."""
+    if sys.platform == "darwin" and path.is_relative_to("/var/folders") and Path("/var").resolve() == Path("/private/var"):
+        return Path("/private/var") / path.relative_to("/var")
+    return path
+
+
 def host_root() -> Path:
     return Path(os.environ.get("RAMAN_HOST_ROOT") or Path(__file__).resolve().parents[3])
 

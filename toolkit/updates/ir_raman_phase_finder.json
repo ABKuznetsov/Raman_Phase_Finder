@@ -1,34 +1,43 @@
 {
   "app_id": "ir_raman_phase_finder",
   "name": "Raman Phase Finder",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "channel": "stable",
-  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.0.6",
+  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.0",
   "assets": [
     {
-      "name": "Raman_Phase_Finder_Setup_1.0.6.exe",
-      "type": "installer",
-      "platform": "windows",
-      "arch": "x86_64",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_Setup_1.0.6.exe",
-      "sha256": "57e9870f333e82d8f6a99998d1f4d7ca24b962ccfa5b1fe19b736edf9b906d86",
-      "size_bytes": 28999261,
-      "version": "1.0.6"
-    },
-    {
-      "name": "Raman_Phase_Finder_macOS_1.0.6.pkg",
+      "name": "Raman_Phase_Finder_macOS_1.1.0_Light.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
-      "version": "1.0.6",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_macOS_1.0.6.pkg",
-      "sha256": "78d2a380d8d1a1e93e2c3a8e50f20623c4ab32c14fc1ef50cd585e174678119e",
-      "size_bytes": 29020279
+      "version": "1.1.0",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Light.pkg",
+      "sha256": "80c67882015c5de2056fea006e42949419c62b0fd31603ab5f6aa38bd4cfd600",
+      "size_bytes": 29163998
+    },
+    {
+      "name": "Raman_Phase_Finder_macOS_1.1.0_Full.pkg",
+      "type": "installer",
+      "platform": "macos",
+      "arch": "arm64",
+      "version": "1.1.0",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Full.pkg",
+      "sha256": "88ce678a298688d0dfd1578375840d4abdcce14a375578bc2e9f9bc2af191269",
+      "size_bytes": 517299513
+    },
+    {
+      "name": "Raman_Phase_Finder_Setup_1.1.0_Light.exe",
+      "type": "installer",
+      "platform": "windows",
+      "arch": "x86_64",
+      "version": "1.1.0",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe",
+      "sha256": "767c846a4fb9dc6f2446abc7240683724af4e96cc95238055c4ca0bf6d7e995a",
+      "size_bytes": 29112418
     }
   ],
   "summary": [
-    "Apple Silicon installer with Scientific Core 0.2.1b6 and offline Python/Tk.",
-    "Standard plugin results and calibrated Raman maps remain available without the original plugin.",
-    "Windows x64 installer with offline Python/Tk and bundled Qt and Russian plugins."
+    "Light includes offline Python, Tk, Russian translations and DFT → Raman 0.1.4.",
+    "For offline Qt and scientific packages, download Full from the release page."
   ]
 }

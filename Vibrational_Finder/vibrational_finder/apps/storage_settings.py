@@ -12,6 +12,7 @@ import stat
 from threading import Thread
 from time import time
 
+from vibrational_finder.core.app_paths import system_path
 from vibrational_finder.core.app_paths import host_root, raman_profile_root, sci_runtime_root, shared_plugins_root
 from vibrational_finder.interface_model.language import tr
 
@@ -42,6 +43,7 @@ def _safe(st):
 
 
 def _regular_tree(path):
+    path = system_path(path)
     return all(_safe(item.lstat()) for item in (path, *path.parents))
 
 

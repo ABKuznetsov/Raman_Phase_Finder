@@ -107,6 +107,20 @@ def _launch_runtime(python: Path, arguments: list[str], env: dict[str, str]) -> 
     raise AssertionError("exec returned without launching the runtime")
 
 
+def _install_mac_panel():
+    # Keep user approvals, removals and independently updated versions intact.
+    from vibrational_finder.plugins.package_store import PluginStore, PUBLICATION_RELEASE
+    store = PluginStore(app_data_root() / "plugins")
+    if PUBLICATION_RELEASE.plugin_id in store._saved_state():
+        return
+    record = json.loads((ROOT / "toolkit/components.json").read_bytes()).get("publication")
+    if not record or record["version"] != PUBLICATION_RELEASE.version:
+        return
+    archive = ROOT.parent / "plugins" / f"Raman-Publication-{PUBLICATION_RELEASE.version}.zip"
+    entry = store.install(archive, expected_sha256=record["sha256"])
+    store.set_enabled(entry.id, False)  # Enable and review permissions in the Plugin Center.
+
+
 def _runtime_wheelhouse(frontend: str) -> Path | None:
     override = os.environ.get("RAMAN_RUNTIME_WHEELHOUSE")
     if override:
@@ -328,6 +342,11 @@ def main(argv: list[str] | None = None, *, retry=True) -> int:
                 python = seed
         if remember:
             write_frontend_preference(frontend, available=choices)
+        if sys.platform == "darwin" and not options.core_only and minimal:
+            try:
+                _install_mac_panel()
+            except (OSError, ValueError, KeyError) as exc:
+                print(f"DFT → Raman: {exc}", file=sys.stderr)
         if options.setup_only:
             return 0
         command = ["-m", _CLI] if options.core_only else ["-m", _GUI, "--frontend", frontend]
