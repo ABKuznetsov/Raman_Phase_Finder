@@ -18,6 +18,7 @@ from vibrational_finder.interface_model.plot_appearance import appearance_form_v
 from vibrational_finder.interface_model.plot_controls import PLOT_CONTROLS
 from vibrational_finder.interface_model.processing import CALIBRATION_SECTION
 from vibrational_finder.interface_model.project_tree_edit import delete_tree_prompt
+from vibrational_finder.interface_model.project_close import ProjectClose
 from vibrational_finder.interface_model.workspace_actions import APPEARANCE, VISIBILITY
 from vibrational_finder.interface_model.phases import ACCEPTED, CANDIDATES, PHASE_ACTIONS
 from vibrational_finder.interface_model.language import load_saved_language, status_text, tr
@@ -165,7 +166,10 @@ class RamanDesktop:
         self._active_actions: frozenset[str] = frozenset()
         self._band_search_available = all(find_spec(pkg) for pkg in ("numpy", "scipy"))
         self._poll_id: str | None = None
+        self._close_after_save = None
+        self._project_close = ProjectClose()
         self._noticed_job = None
+        self._plugin_progress = None
         self._reference_export_directory = ""
         self.status = tk.StringVar(root, tr("Open a project or import a Raman spectrum."))
         self.cursor = tk.StringVar(root, "x: —     I: —")
@@ -225,7 +229,7 @@ class RamanDesktop:
         self._native_menu = root.tk.call("tk", "windowingsystem") == "aqua"
         if self._native_menu:
             root.configure(menu=menu)
-        modifier = "Command" if root.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+        self._shortcut_callbacks = {}
         self.menus = {}
         self._entries = []
         for group in self.presentation.menus:
@@ -242,17 +246,37 @@ class RamanDesktop:
                     native.add_separator()
                     continue
                 callback = self.presentation.callback("menu." + group.id, entry.command)
-                accelerator = ""
-                if entry.shortcut:
-                    key = "Shift-KeyPress-Z" if entry.shortcut == "Shift+Z" else "KeyPress-" + entry.shortcut.lower()
-                    root.bind(f"<{modifier}-{key}>", callback)
-                    accelerator = ("Command+" if modifier == "Command" else "Ctrl+") + entry.shortcut
-                native.add_command(label=entry.label, command=callback, accelerator=accelerator)
+                self._shortcut_callbacks.setdefault(entry.command, callback)
+                native.add_command(label=entry.label, command=callback)
                 menu_label(native, entry.label_key)
                 self._entries.append((native, native.index("end"), entry.command))
         if not self._native_menu:
             self._more_menus = caption(ttk.Menubutton(self.menu_bar, menu=menu, style="Menu.TMenubutton"), "More")
         self._style_menus()
+        self.refresh_shortcuts()
+        root.bind("<KeyPress>", self._dispatch_shortcut, add="+")
+
+    def refresh_shortcuts(self):
+        from vibrational_finder.interface_model import shortcuts
+        values = shortcuts.read(shortcuts.commands(self.presentation.menus))
+        self._shortcuts = {value: self._shortcut_callbacks[key] for key, value in values.items() if value}
+        seen = set()
+        for menu, index, key in self._entries:
+            if key in values and key not in seen:
+                menu.entryconfigure(index, accelerator=shortcuts.display(values[key]))
+                seen.add(key)
+
+    def _dispatch_shortcut(self, event):
+        from vibrational_finder.interface_model.shortcuts import protect_text_entry
+        from .settings import event_stroke
+        value = event_stroke(event)
+        if value not in self._shortcuts:
+            return
+        if event.widget.winfo_class() in ("Entry", "TEntry", "Text", "TCombobox", "TSpinbox", "Spinbox"):
+            if protect_text_entry(value):
+                return
+        self._shortcuts[value]()
+        return "break"
 
     def _arrange_menu(self):
         if self._native_menu:
@@ -336,6 +360,8 @@ class RamanDesktop:
         caption(ttk.Label(heading, style="Prototype.TLabel"), self.presentation.tables[CANDIDATES.id].label_key).pack(side="left")
         self.result_count = ttk.Label(heading, style="Prototype.TLabel")
         self.result_count.pack(side="right")
+        self.result_help = ttk.Button(heading, text="?", width=3, command=lambda: self.show_help("result"))
+        self.result_help.pack(side="right", padx=3)
         self.more_references = caption(ttk.Button(heading, command=self._next_reference_page), "More references")
         self.cancel_phase_button = caption(ttk.Button(heading, command=self.cancel_phase_search), "Cancel search")
         self.accept_button = caption(ttk.Button(heading, command=self._accept_candidate, state="disabled"),
@@ -665,20 +691,20 @@ class RamanDesktop:
         self._reference_export_directory = str(Path(path).parent)
         return fmt.suffix, path, overwrite
 
-    def reference_library(self, *, create=False):
+    def reference_library(self, *, create=False, payload=None):
         from .reference_library import ReferenceLibraryWindow
 
         library = self._reference_library
         if library is None or not library.winfo_exists():
-            self._reference_library = ReferenceLibraryWindow(self, create=create)
+            self._reference_library = ReferenceLibraryWindow(self, create=create, payload=payload)
         else:
             library.lift()
             if create:
-                library.create()
+                library.create(payload=payload)
             else:
                 library.search()
 
-    def databases(self):
+    def databases(self, *, download=None):
         from .source_settings import SourceSettingsWindow
 
         if self._sources is not None and self._sources.winfo_exists():
@@ -686,33 +712,20 @@ class RamanDesktop:
             self._sources.refresh()
         else:
             self._sources = SourceSettingsWindow(self)
+        if download is not None:
+            self._sources.request_download(download)
+
+    def _help_controller(self):
+        if not hasattr(self, "_context_help"):
+            from .learning_help import ContextHelpController
+            self._context_help = ContextHelpController(self)
+        return self._context_help
 
     def context_help(self):
-        button = self.buttons[Command.CONTEXT_HELP]
-        button.state(["!selected" if button.instate(["selected"]) else "selected"])
-        if button.instate(["selected"]):
-            self.status.set(tr("Click a control to explain it without running its command"))
-        elif self.view:
-            self._update_status(self.view)
+        self._help_controller().toggle()
 
-    def show_help(self, topic=None):
-        window = tk.Toplevel(self.root)
-        window.title(tr("Help"))
-        window.transient(self.root)
-        window.bind("<Escape>", lambda _: window.destroy())
-        pane = ttk.Frame(window, padding=14)
-        pane.pack(fill="both", expand=True)
-        for i, item in enumerate((topic,) if topic else self.presentation.toolbar):
-            if not topic and not self.presentation.supports(item.command):
-                continue
-            description = tr(item.tooltip).split("\n")[-1]
-            if not self.presentation.supports(item.command):
-                description += "\n" + tr("Not yet available in this interface.")
-            if item.command == Command.ADD_REFERENCE:
-                description = tr("Import reference card…")
-            ttk.Label(pane, text=item.label, style="Title.TLabel").grid(row=i, column=0, sticky="w", pady=4)
-            ttk.Label(pane, text=description, wraplength=390).grid(row=i, column=1, sticky="w", padx=(18, 0))
-        caption(ttk.Button(pane, command=window.destroy), "Close").grid(column=1, sticky="e", pady=(10, 0))
+    def show_help(self, page="manual"):
+        self._help_controller().open(page)
 
     def submit(self, action):
         return self._submit(action)
@@ -730,6 +743,19 @@ class RamanDesktop:
 
     def start_polling(self) -> None:
         self.refresh()
+        if self._close_after_save is not None:
+            job = self.view.jobs[-1] if self.view.jobs else None
+            if not job or job.target != self._close_after_save:
+                self._close_after_save = None
+                self._project_close.abort()
+            elif job.status not in ("queued", "running"):
+                self._close_after_save = None
+                if job.status == "finished" and self._project_close.saved(self.view.needs_save_on_close):
+                    self._finish_close()
+                    return
+                self._project_close.abort()
+                if job.status == "failed":
+                    messagebox.showerror(tr("Save project"), tr(job.message), parent=self.root)
         if not self._source_choices_loaded and LIST_REFERENCE_SOURCES in self._active_actions:
             self._source_choices_loaded = self._submit(LIST_REFERENCE_SOURCES)
         if hasattr(self.host, "recovery_status"):
@@ -795,6 +821,33 @@ class RamanDesktop:
                     self.root.after_idle(lambda: self._choose_plugin_match(view))
 
     def _update_status(self, view):
+        job = view.jobs[-1] if view.jobs else None
+        event = getattr(job, "plugin_load", None)
+        if event and job.status == "running":
+            from vibrational_finder.plugins.loading import loading_title
+            if self._plugin_progress is None:
+                popup = self._plugin_progress = tk.Toplevel(self.root)
+                popup.withdraw()
+                popup.transient(self.root)
+                popup.title(loading_title())
+                popup.resizable(False, False)
+                popup.protocol("WM_DELETE_WINDOW", popup.withdraw)
+                frame = ttk.Frame(popup, padding=18)
+                frame.pack(fill="both", expand=True)
+                ttk.Label(frame, text=loading_title()).pack(anchor="w")
+                self._plugin_label = ttk.Label(frame, wraplength=410)
+                self._plugin_label.pack(anchor="w", pady=(8, 12))
+                self._plugin_bar = ttk.Progressbar(frame, length=410)
+                self._plugin_bar.pack(fill="x")
+                x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - 446) // 2)
+                y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - 140) // 2)
+                popup.geometry(f"{x:+d}{y:+d}")
+                popup.deiconify()
+            self._plugin_label.configure(text=event.line)
+            self._plugin_bar.configure(value=event.completed, maximum=event.total)
+        elif self._plugin_progress is not None:
+            self._plugin_progress.destroy()
+            self._plugin_progress = None
         if view.map_count and view.context.spectrum is None and (
             not view.jobs or (view.jobs[-1].status == "finished" and not view.jobs[-1].message)
         ):
@@ -909,10 +962,9 @@ class RamanDesktop:
 
     def save_project(self, *, save_as=False):
         if SAVE_PROJECT not in self._active_actions:
-            return
+            return False
         if not save_as and self.view.project_has_path:
-            self._submit(SAVE_PROJECT)
-            return
+            return self._submit(SAVE_PROJECT)
         path = filedialog.asksaveasfilename(parent=self.root, title=tr("Save project as…"),
                                            defaultextension=".rpff", filetypes=(("Raman", "*.rpff *.scp"),),
                                            confirmoverwrite=False)
@@ -920,7 +972,8 @@ class RamanDesktop:
             if Path(path).exists():
                 messagebox.showwarning(tr("Save project"), tr("Choose a new file name."), parent=self.root)
             else:
-                self._submit(SAVE_PROJECT, paths=(path,))
+                return self._submit(SAVE_PROJECT, paths=(path,))
+        return False
 
     def search_library(self, source, text, filters):
         from vibrational_finder.interface_model.reference_browsing import reference_query
@@ -979,7 +1032,9 @@ class RamanDesktop:
 
     def export_figure(self):
         from vibrational_finder.plot_export.options import FORMAT_FILTERS, figure_destination
-        from vibrational_finder.plot_export.preferences import read_publication_preferences, save_publication_preferences
+        from vibrational_finder.plot_export.preferences import (
+            EXPORT_DEFAULT, read_publication_preferences, save_publication_preferences,
+        )
         from vibrational_finder.publication_export_controller import PublicationExportController
         from .plot_export import PlotExportDialog
         from os.path import lexists
@@ -988,7 +1043,7 @@ class RamanDesktop:
         try:
             figure = self.plot.capture_figure()
             initial, directory = read_publication_preferences()
-            dialog = PlotExportDialog(self.root, figure, initial)
+            dialog = PlotExportDialog(self.root, figure, initial or EXPORT_DEFAULT)
             if dialog.result is None:
                 return
             options = dialog.result
@@ -1265,7 +1320,7 @@ class RamanDesktop:
                     source, formula, compound, f"{laser:g}" if laser is not None else "—",
                     f"{score:.1f}" if score is not None else tr("Inactive"), gain or "—",
                 ))
-                if table.id == CANDIDATES.id:
+                if table.id == CANDIDATES.id or row.evidence is not None:
                     self._rows[iid] = row
 
     def band_search(self):
@@ -1355,8 +1410,9 @@ class RamanDesktop:
                 self.plot.set_title("")
 
     def manage_instruments(self):
-        from .instruments import instrument_dialog
-        instrument_dialog(self.root)
+        self.settings()
+        self._settings.search.set("")
+        self._settings.show_page("instruments")
 
     def import_spectrum(self) -> None:
         if IMPORT in self._active_actions:
@@ -1396,12 +1452,31 @@ class RamanDesktop:
         return export_filename(path, filters, kind.get())
 
     def close(self) -> None:
-        if self.view and self.view.project_modified and not messagebox.askokcancel(
-            tr("Close"), tr("Close without saving project changes?"), parent=self.root
-        ):
+        self.refresh()
+        needs_save = self.view and (self.view.project_modified or self.view.needs_save_on_close)
+        if needs_save and SAVE_PROJECT not in self._active_actions:
+            self.status.set(tr("Wait for the current project operation to finish."))
             return
+
+        def revision():
+            self.refresh()
+            return self.view.revision
+
+        def save():
+            if not self.save_project():
+                return False
+            self._close_after_save = self._last_job
+            return self._close_after_save is not None
+
+        if self._project_close.request(needs_save=needs_save, revision=revision, save=save,
+                ask=lambda title, question: messagebox.askyesnocancel(
+                    tr(title), tr(question), parent=self.root, default="yes")):
+            self._finish_close()
+
+    def _finish_close(self):
         if self._poll_id is not None:
             self.root.after_cancel(self._poll_id)
+            self._poll_id = None
         self.root.destroy()
 
 
@@ -1414,12 +1489,19 @@ class TkinterProvider:
         root.withdraw()
         try:
             desktop = RamanDesktop(root, host)
-            desktop.start_polling()
             root.deiconify()
             root.update_idletasks()
             host.mark_ready()
+            desktop.start_polling()
             if not smoke_test:
-                desktop.update_controller().schedule()
+                from vibrational_finder.interface_model.learning import WELCOME, demo_mode
+                if demo_mode():
+                    root.after(350, lambda: desktop.show_help("learn"))
+                else:
+                    from .learning_help import offer_databases
+                    desktop.update_controller().schedule()
+                    root.after(400, lambda: offer_databases(desktop))
+                    root.after(900, lambda: desktop.status.set(tr(WELCOME)) if not desktop.view.active_spectrum else None)
                 root.mainloop()
         finally:
             try:

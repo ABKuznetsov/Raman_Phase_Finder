@@ -35,8 +35,8 @@ class ProjectStorage(Protocol):
     """Owner is determined by the host. A callback only sees its own namespace."""
 
     def publish(self, title: str, payload: ArtifactPayload, *, inputs: Iterable[ArtifactRef] = (),
-                parameters: Parameters | None = None) -> ArtifactRef:
-        """Stage a standard result with provenance. Spectra also become editable traces."""
+                parameters: Parameters | None = None, link_selected: bool = False) -> ArtifactRef:
+        """Stage a result. link_selected records the selected trace ID and input digest with its read grant."""
         ...
 
     def publish_map(self, name: str, blocks: Iterable[bytes], *, axis: Iterable[float],

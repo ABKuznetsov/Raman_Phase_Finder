@@ -17,8 +17,8 @@ from vibrational_finder.core.scientific_core_runtime import require_scientific_c
 
 from .commands import Command
 from .composition import build_plan
-from .desktop_commands import DesktopRequest, register_requests
-from .panels import SplitSpec, TabSpec
+from .desktop_commands import DesktopRequest, REQUEST_ID, register_requests
+from .panels import SplitSpec
 from .standard import STANDARD_INTERFACE, DesktopInterfaceSpec
 from .workspace_actions import register_edits
 
@@ -51,8 +51,8 @@ class CoreWorkbench:
             self._nodes = {n.instance_id: n for n in self.plan.walk()}
             self.plot_node = self._nodes["plot"]
             self._splits = {"workspace": spec.main_split, "spectra": spec.center_split}
-            self.tabs = tuple(TabSpec(n.instance_id, dict(n.properties)["label"])
-                              for n in self._nodes["analysis"].children)
+            tabs = {tab.id: tab for tab in spec.right_tabs}
+            self.tabs = tuple(tabs[n.instance_id] for n in self._nodes["analysis"].children)
             menus = {f"menu.{m.id}": m for m in spec.menus}
             self.menus = tuple(menus[n.instance_id] for n in self._nodes["menus"].children)
             self.interface = replace(spec, menus=self.menus, right_tabs=self.tabs,
@@ -108,7 +108,7 @@ class CoreWorkbench:
 
     def dispatch(self, source: str, command: Command, value=None, *, expected=None) -> DesktopRequest:
         """Only issue a request bound to this control in the checked composition."""
-        from scientific_core import Snapshot
+        from scientific_core import ObjectId, Snapshot
         from scientific_core.project import ProjectConflict
 
         node = self._nodes.get(source)
@@ -124,8 +124,12 @@ class CoreWorkbench:
             raise ValueError(f"{key} takes no parameters")
         params = Snapshot(schema, json.dumps(value, allow_nan=False).encode()) if schema else None
         accepted = self.desktop.invoke(key, uuid4().hex, revision, params)
-        ref, = accepted.refs
+        # The revision also contains the imported spectrum identities.
+        receipt = ObjectId(REQUEST_ID)
+        ref, = (ref for ref in accepted.refs if ref.object_id == receipt)
         action, argument = json.loads(self.app.store.revisions.get(ref).snapshot.payload)
+        if action != key:
+            raise ValueError("Mismatched desktop receipt")
         return DesktopRequest(source, Command(action), argument)
 
     def edit(self, command, value, *, expected=None):

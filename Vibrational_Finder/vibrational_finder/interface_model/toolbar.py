@@ -53,10 +53,10 @@ class ToolbarSpec:
 
 def _button(
     id: str, command: Command | None, label: str, tooltip: str, *,
-    mode: str | None = None, icon_only: bool = False, initially_hidden: bool = False,
+    mode: str | None = None, icon_only: bool = False, initially_hidden: bool = False, icon: str | None = None,
 ) -> ToolbarButtonSpec:
     return ToolbarButtonSpec(
-        id, command, id, label, f"{label}\n{tooltip}", f"command_{id}", label,
+        id, command, icon or id, label, f"{label}\n{tooltip}", f"command_{id}", label,
         checkable=mode is not None, mode=mode, icon_only=icon_only, initially_hidden=initially_hidden,
     )
 
@@ -79,8 +79,8 @@ TOOLBAR = ToolbarSpec(
         _button("fit", Command.FIT_PLOT, "Fit plot", "Fit the full spectrum in the plot"),
         _button("database", Command.MANAGE_DATABASES, "Manage databases", "Manage spectroscopy sources"),
         _button("plugins", Command.MANAGE_PLUGINS, "Manage plugins", "Install and manage Raman plugins"),
-        _button("plot", Command.PLOT_SETTINGS, "Plot settings", "Configure plot appearance"),
-        _button("instrument", Command.SPECTRAL_SETTINGS, "Spectral settings", "Configure spectrum settings"),
+        _button("settings", Command.DESKTOP_INTERFACE, "Settings",
+                "Configure the interface, graphs, instruments and other preferences", icon="instrument"),
     ),
     more_button=_button("more", None, "More", "More commands", initially_hidden=True),
     attached_buttons=(
@@ -97,12 +97,12 @@ TOOLBAR = ToolbarSpec(
     groups=(
         ("new", "open", "save", "import", "reference"),
         ("match", "match_settings", "bands", "reset", "fit"),
-        ("database", "plugins", "plot", "instrument"),
+        ("database", "plugins", "settings"),
     ),
     stretch_before_group=2,
     attachment_group=2,
     compact=("new", "open", "save", "reset", "fit", "plugins"),
-    secondary=("new", "open", "save", "reset", "fit", "plot"),
-    fallback=("import", "reference", "bands", "database", "instrument", "layout", "help"),
+    secondary=("new", "open", "save", "reset", "fit"),
+    fallback=("import", "reference", "bands", "database", "settings", "layout", "help"),
     overflow_icon_only=("import", "reference"),
 )

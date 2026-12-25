@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.gain_types import GainWindow
 from vibrational_finder.core.models import CandidateRecord, SignalKind, SignalTrace, SpectralBand
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import METHOD_VERSION
 from vibrational_finder.plugin_api.analysis import (
     BandAlignment, CoordinateRange, EvidenceBand, GainCandidate, GainRequest, GainResult,
     MatchRequest, MatchResult, ScoredReference, ScoreScale, SkippedReference,
@@ -25,8 +25,8 @@ if TYPE_CHECKING:
     from vibrational_finder.models import ReferenceSpectrum
 
 
-NATIVE_MATCH_METHOD = MethodRef("raman", "raman.match.default", APP_VERSION, None)
-NATIVE_GAIN_METHOD = MethodRef("raman", "raman.gain.default", APP_VERSION, None)
+NATIVE_MATCH_METHOD = MethodRef("raman", "raman.match.default", METHOD_VERSION, None)
+NATIVE_GAIN_METHOD = MethodRef("raman", "raman.gain.default", METHOD_VERSION, None)
 _MATCH_SCALE = ScoreScale("Raman fingerprint match", "points")
 _GAIN_SCALE = ScoreScale("Incremental Raman evidence", "points")
 _MAX_SHIFT = ParameterSpec("max_shift_cm1", "Maximum shift (cm⁻¹)", "number", 8.0, 0.0, 20.0, 0.5)

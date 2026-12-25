@@ -7,7 +7,7 @@ from hashlib import sha256
 from itertools import chain
 
 from vibrational_finder.core.models import CandidateRecord, SignalKind
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import METHOD_VERSION
 from vibrational_finder.models import CompoundCandidate, ObservedSpectrum, ReferenceSpectrum, SpectralBand
 from vibrational_finder.plugin_api.artifacts import (
     MAX_ACCEPTED_PHASES, MAX_BANDS, MAX_REFERENCES, MAX_REFERENCE_BANDS,
@@ -26,10 +26,10 @@ from vibrational_finder.services.reference_card_io import is_raman_shift_unit
 from vibrational_finder.services.reference_card_snapshot import snapshot_reference_payload
 
 
-_CAPTURE_SPECTRUM = MethodRef("raman", "raman.artifacts.capture-spectrum", APP_VERSION, None)
-_CAPTURE_BANDS = MethodRef("raman", "raman.artifacts.capture-bands", APP_VERSION, None)
-_CAPTURE_REFERENCES = MethodRef("raman", "raman.artifacts.capture-references", APP_VERSION, None)
-_CAPTURE_ACCEPTED_PHASES = MethodRef("raman", "raman.artifacts.capture-accepted-phases", APP_VERSION, None)
+_CAPTURE_SPECTRUM = MethodRef("raman", "raman.artifacts.capture-spectrum", METHOD_VERSION, None)
+_CAPTURE_BANDS = MethodRef("raman", "raman.artifacts.capture-bands", METHOD_VERSION, None)
+_CAPTURE_REFERENCES = MethodRef("raman", "raman.artifacts.capture-references", METHOD_VERSION, None)
+_CAPTURE_ACCEPTED_PHASES = MethodRef("raman", "raman.artifacts.capture-accepted-phases", METHOD_VERSION, None)
 
 
 def _reference_lines(

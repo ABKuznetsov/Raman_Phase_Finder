@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, Slot
 
+from vibrational_finder.interface_model import database_guide as db
 from vibrational_finder.services.source_management import SpectroscopySourceManager
 from vibrational_finder.services.source_settings import SourceSettings
 from vibrational_finder.ui.background_task import BackgroundTaskHandle, BackgroundTaskLane
@@ -17,6 +18,7 @@ class SourceManagementJobController(QObject):
     failed = Signal(str, str, str, str)
     cancelled = Signal(str, str)
     runningChanged = Signal(bool)
+    _download_progress = Signal(object, str)
 
     def __init__(
         self,
@@ -33,12 +35,28 @@ class SourceManagementJobController(QObject):
         self._current: BackgroundTaskHandle | None = None
         self._current_context: tuple[str, str] | None = None
         self._handles: list[BackgroundTaskHandle] = []
+        self._download_progress.connect(self._display_progress)
 
     def start(self, name: str, operation: str, package_key: str | None = None) -> BackgroundTaskHandle:
-        self.cancel()
         manager = self.manager
-        task = lambda: self._run(manager, name, operation, package_key)
-        handle = self._handle_factory(task, self)
+        return self._start(name, operation, lambda _handle: self._run(manager, name, operation, package_key))
+
+    def start_downloads(self, choices) -> BackgroundTaskHandle:
+        manager = self.manager
+
+        def task(handle):
+            return db.download_collections(manager, choices, lambda label: self._download_progress.emit(handle, label))
+
+        return self._start(" + ".join(item.name for item in choices), db.OPERATION, task)
+
+    @Slot(object, str)
+    def _display_progress(self, handle, label):
+        if handle is self._current:
+            self.pending.emit(label, db.OPERATION)
+
+    def _start(self, name, operation, task) -> BackgroundTaskHandle:
+        self.cancel()
+        handle = self._handle_factory(lambda: task(handle), self)
         self._current = handle
         self._current_context = (name, operation)
         self._handles.append(handle)

@@ -37,14 +37,80 @@ class ActionAvailability:
 
 
 @dataclass(frozen=True, slots=True)
+class HelpTopic:
+    """Local plain text for one command, panel or workspace. No handlers or URLs are opened."""
+
+    what: str
+    why: str
+    how: str
+    title: str = ""
+
+    def __post_init__(self):
+        for value in (self.what, self.why, self.how):
+            if not isinstance(value, str) or not value.strip() or len(value) > 1600 or "\0" in value:
+                raise ValueError("Help sections need 1–1600 characters of plain text.")
+        if not isinstance(self.title, str) or len(self.title) > 120 or "\0" in self.title:
+            raise ValueError("Invalid help title.")
+
+
+@dataclass(frozen=True, slots=True)
+class ChoiceParameter:
+    id: str
+    label: str
+    choices: tuple[str, ...]
+    default: str
+    kind: Literal["choice"] = field(default="choice", init=False)
+
+    def __post_init__(self):
+        if (not self.id or not self.label or not isinstance(self.choices, tuple) or not 1 <= len(self.choices) <= 128
+                or any(not isinstance(s, str) or not s.isprintable() or not 1 <= len(s) <= 120 for s in self.choices)
+                or self.default not in self.choices or len(set(self.choices)) != len(self.choices)):
+            raise ValueError("Invalid choice parameter.")
+
+    def normalize(self, value):
+        if not isinstance(value, str) or value not in self.choices:
+            raise ValueError(f"{self.label} — select a listed value.")
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class FileParameter:
+    """The host lets the user pick a file. No path is supplied by the plugin."""
+
+    id: str
+    label: str
+    extensions: tuple[str, ...]
+    default: str = field(default="", init=False)
+    kind: Literal["file"] = field(default="file", init=False)
+
+    def __post_init__(self):
+        if (not self.id or not self.label or not isinstance(self.extensions, tuple) or not 1 <= len(self.extensions) <= 32
+                or any(not isinstance(s, str) or not s.isascii() or not s.isalnum() or len(s) > 16 for s in self.extensions)):
+            raise ValueError("Invalid file parameter.")
+
+    @property
+    def pattern(self):
+        return " ".join("*." + s for s in self.extensions)
+
+    def normalize(self, value):
+        if (not isinstance(value, str) or not value.isprintable() or len(value) > 4096
+                or not value.lower().endswith(tuple("." + s.lower() for s in self.extensions))):
+            raise ValueError(self.label)
+        return value
+
+
+@dataclass(frozen=True, slots=True)
 class ActionDescriptor:
     """A command described by a stable, plugin-qualified ID, not its label."""
 
     id: str
     label: str
     availability: ActionAvailability = ActionAvailability()
-    parameters: tuple[ParameterSpec, ...] = ()
+    parameters: tuple[ParameterSpec | ChoiceParameter | FileParameter, ...] = ()
     description: str = ""
+    help_en: HelpTopic | None = None
+    help_ru: HelpTopic | None = None
+    advanced_parameters: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +131,9 @@ class PanelDescriptor:
     action_ids: tuple[str, ...] = ()
     result_views: tuple[PanelResultView, ...] = ()
     description: str = ""
-    target_id: Literal["sidebar.processing"] | None = None
+    target_id: Literal["sidebar.processing", "sidebar.tab"] | None = None
+    help_en: HelpTopic | None = None
+    help_ru: HelpTopic | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +170,8 @@ class WorkspaceDescriptor:
     id: str
     title: str
     views: tuple[WorkspaceView, ...]
+    help_en: HelpTopic | None = None
+    help_ru: HelpTopic | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +186,8 @@ class UIContext:
     spectrum: SpectrumView | None = None
     bands: tuple[BandView, ...] | None = None
     artifacts: tuple[ArtifactRef, ...] = ()
+    spectrum_id: str = ""
+    spectrum_name: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +239,9 @@ class PlotLabel:
     y: float
     text: str
     color: ColorRGB | None = None
+    mode: bool = False
+    assignment: str = ""
+    assignment_ru: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +257,7 @@ class PlotLayerData:
     curves: tuple[PlotCurve, ...] = ()
     markers: tuple[PlotMarker, ...] = ()
     labels: tuple[PlotLabel, ...] = ()
+    standalone: bool = False  # Explicit opt-in for a blank Raman plot.
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +280,36 @@ class ShowPlotLayer:
     data: PlotLayerData
 
 
-ActionIntent: TypeAlias = OpenPanel | ShowArtifact | ShowPlotLayer
+@dataclass(frozen=True, slots=True)
+class PlotRowPoint:
+    """Unrounded point on the matching layer. Omit y for a vertical line."""
+
+    x: float
+    y: float | None = None
+    label_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ShowPanelTable:
+    """Plain data for the originating panel, validated by the host."""
+
+    panel_id: str
+    caption: str
+    columns: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    caption_ru: str = ""
+    rows_ru: tuple[tuple[str, ...], ...] = ()
+    details: tuple[str, ...] = ()
+    details_ru: tuple[str, ...] = ()
+    plot_layer_id: str = ""
+    plot_points: tuple[PlotRowPoint, ...] = ()
+    low_area_rows: tuple[int, ...] = ()
+    # Optional complete reference. Only the host can prompt for a file or open
+    # the library editor. Returning a card never saves or changes anything.
+    reference_json: str = ""
+
+
+ActionIntent: TypeAlias = OpenPanel | ShowArtifact | ShowPlotLayer | ShowPanelTable
 
 
 @dataclass(frozen=True, slots=True)

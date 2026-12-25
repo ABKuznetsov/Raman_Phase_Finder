@@ -92,7 +92,7 @@ def _identifier(value: object) -> bool:
     return isinstance(value, str) and bool(_IDENTIFIER.fullmatch(value))
 
 
-def validate_reference_card(payload: object) -> dict:
+def validate_reference_card(payload: object, *, draft: bool = False) -> dict:
     if not isinstance(payload, dict) or payload.get("format", CARD_FORMAT) != CARD_FORMAT:
         raise ValueError("Expected a vibrational-reference card.")
     version = payload.get("version", 1)
@@ -108,7 +108,7 @@ def validate_reference_card(payload: object) -> dict:
         raise ValueError("Set the reference kind to Raman or FTIR.")
     if version == CARD_VERSION and spectrum_kind(kind) is not SignalKind.RAMAN:
         raise ValueError("RREF reference cards support Raman only.")
-    if version == CARD_VERSION and not any(str(metadata.get(key) or "").strip() for key in ("name", "formula")):
+    if not draft and version == CARD_VERSION and not any(str(metadata.get(key) or "").strip() for key in ("name", "formula")):
         raise ValueError("Add the phase name or formula.")
     bands = _objects(payload.get("bands"), "Reference bands")
     has_bands = False
@@ -135,7 +135,7 @@ def validate_reference_card(payload: object) -> dict:
     profiles = _objects(payload.get("profiles"), "Reference profiles")
     if payload.get("profile") is not None:
         raise ValueError("Version 2 uses a profiles list, not a single profile field.")
-    if not has_bands and not profiles:
+    if not draft and not has_bands and not profiles:
         raise ValueError("Add a spectrum or at least one valid band position.")
     if len(profiles) >= _MAX_MEMBERS:
         raise ValueError("The reference contains too many profiles.")
@@ -287,15 +287,19 @@ def _finite_json_float(value: str) -> float:
     return number
 
 
-def decode_reference_json(data: bytes, *, strict: bool = False) -> dict:
-    """Decode an already-read JSON card under the same limit as file reads."""
+def parse_card_json(data: bytes, *, strict: bool = True):
+    """Parse before validating either an unfinished draft or a complete card."""
     if len(data) > _MAX_CARD_BYTES:
         raise ValueError("Reference JSON exceeds the file size limit.")
     text = data.decode("utf-8-sig")
-    payload = json.loads(
+    return json.loads(
         text, object_pairs_hook=_unique_json_object, parse_float=_finite_json_float, parse_constant=_finite_json_float,
     ) if strict else json.loads(text)
-    return validate_reference_card(payload)
+
+
+def decode_reference_json(data: bytes, *, strict: bool = False) -> dict:
+    """Decode an already-read JSON card under the same limit as file reads."""
+    return validate_reference_card(parse_card_json(data, strict=strict))
 
 
 def _codec_bytes(content: object, label: str) -> bytes:

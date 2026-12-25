@@ -17,7 +17,7 @@ from weakref import finalize
 from vibrational_finder.cancellation import checkpoint, current_runtime_checkpoint
 from vibrational_finder.core.models import SignalTrace
 from vibrational_finder.core.scientific_core_runtime import CORE_VERSION, require_scientific_core
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import APP_VERSION, METHOD_VERSION
 from vibrational_finder.plugin_api.background import BASELINE_SLOT, MethodRef, SpectrumView
 from vibrational_finder.plugin_api.processing import BAND_DETECTION_SLOT, SMOOTHING_SLOT
 
@@ -139,7 +139,7 @@ class ProcessingStep:
         import numpy as np
 
         slot = {"background": BASELINE_SLOT, "smooth": SMOOTHING_SLOT}[operation]
-        method = MethodRef("raman", "raman.array." + operation, APP_VERSION, None)
+        method = MethodRef("raman", "raman.array." + operation, METHOD_VERSION, None)
         signal = SignalTrace(x, y, kind=trace.kind, x_unit=trace.x_unit, y_unit=trace.y_unit)
 
         def frozen():
@@ -186,8 +186,8 @@ class _Workflow:
                                      parameters=self.params)
         app.contracts.register(contract)
         code = Path(__file__).read_bytes()
-        self.release = Release("raman", APP_VERSION, _fingerprint(code))
-        identity = MethodIdentity(_PROJECT, "raman.native", APP_VERSION, _fingerprint(code))
+        self.release = Release("raman", METHOD_VERSION, _fingerprint(code))
+        identity = MethodIdentity(_PROJECT, "raman.native", METHOD_VERSION, _fingerprint(code))
         cap = Capability(self.release.provider_id, identity, contract.ref)
         app.plugins.install(Extension(self.release, ((cap, self._calculate),)), code)
         app.permissions.grant(self.release, "execute", contract.ref)

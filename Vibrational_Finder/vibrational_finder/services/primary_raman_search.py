@@ -41,18 +41,22 @@ class _Hit:
     ranked_score: float | None = None
     dominant_weights: dict[int, float] = field(default_factory=dict)
 
-    @property
-    def score(self) -> float:
+    def factors(self):
         if self.for_gain:
-            return self.match.quality
+            return 1., 1.
         # A perfect individual line can be diagnostic, but isn't a whole fingerprint.
         support = (0.0, 0.25, 0.78, 1.0)[min(len(self.match.pairs), 3)]
-        score = self.match.quality * support
+        dominant = 1.
         if self.dominant_weights:
             matched = {i for i, _, _ in self.match.pairs}
             missing = sum(weight for i, weight in self.dominant_weights.items() if i not in matched)
-            score *= 1.0 - 0.35 * missing
-        return score
+            dominant = 1.0 - 0.35 * missing
+        return support, dominant
+
+    @property
+    def score(self) -> float:
+        support, dominant = self.factors()
+        return self.match.quality * support * dominant
 
 
 def _dominant_band_weights(bands: list[SpectralBand], window: GainWindow) -> dict[int, float]:
@@ -209,15 +213,23 @@ def rank_raman_index(
                         result.unreadable += 1
                         result.failures.setdefault(source.name, str(exc))
                         continue
+            step = coarse_step
             if not for_gain and refine_profiles and _profile_supports_alignment(hit):
                 refined = compare_gain_bands(observed_bands, hit.bands.bands, window=window,
                                              max_shift=max_shift, shift_step=0.5)
                 if replace(hit, match=refined).score > hit.score:
                     hit.match = refined
+                    step = 0.5
                     if weights:
                         hit.ranked_score = priority_score(hit.score, refined, weights)
             result.records.append(hit.record)
-            result.matches.append(_make_result(hit, observed_bands))
+            item = _make_result(hit, observed_bands)
+            support, dominant = hit.factors()
+            item.score_terms = (
+                ("max_shift", max_shift), ("step", step), ("eligible", hit.match.eligible_reference_count),
+                ("support", support), ("dominant", dominant), ("base", hit.score),
+            )
+            result.matches.append(item)
 
     result.matches.sort(key=lambda row: row.score.combined, reverse=True)
     record_by_key = {row.key: row for row in result.records}

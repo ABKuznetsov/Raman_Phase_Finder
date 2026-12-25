@@ -19,7 +19,7 @@ from threading import RLock
 from typing import TypeVar
 from zipfile import BadZipFile, ZipFile
 from vibrational_finder.plugin_api.project_storage import PROJECT_SCOPES
-from vibrational_finder.core.app_paths import app_data_root, shared_plugins_root
+from vibrational_finder.core.app_paths import app_data_root, host_root, shared_plugins_root
 
 from vibrational_finder.cancellation import JobCancelled
 from vibrational_finder.plugin_api.analysis import MATCH_SLOT
@@ -50,6 +50,17 @@ _NUMERICAL_ENTRYPOINT = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _PARAMETER_ID = re.compile(r"[a-zA-Z_][a-zA-Z_0-9-]{0,63}")
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 _STATE_LOCK = RLock()
+# The reviewed manifest pins the requested scopes and every executable file.
+# The Windows installer and the per-user defaults must agree on this exact build.
+PUBLICATION_RELEASE = ReleaseIdentity(
+    "raman-publication", "0.1.4", "14fad936dcbed0d3b1af68ee6446edb51c7e962dbcd36ce943fbe21b6b974b00",
+)
+PUBLICATION_PREVIOUS = ReleaseIdentity(
+    "raman-publication", "0.1.3", "64aff99bdb98e30bc7fc3ad2d930ce0ea8b7c0bed5131f84acfce40258b087a0",
+)
+PUBLICATION_ORIGINAL = ReleaseIdentity(
+    "raman-publication", "0.1.2", "94da539069891068382f17935a1716babf2accf95629b5f3b17dc0e90499b880",
+)
 _AMCR_RUNTIME_DIR = re.compile(r"(?:\.retired-)?([0-9]+\.[0-9]+\.[0-9]+)")
 PYTHON_RUNTIME = "trusted_python"
 LINEAR_MATCH_RUNTIME = "linear_match_v1"
@@ -688,10 +699,59 @@ class PluginStore:
             if self.root == expected:
                 self.shared_root = shared / ("workers" if runtime else "packages")
 
+    def _publication_default(self, data: dict[str, dict]) -> None:
+        """Enable the installer-supplied panel once, before normal shared discovery."""
+        release = PUBLICATION_RELEASE
+        old = data.get(release.plugin_id)
+        previous = next((p for p in (PUBLICATION_PREVIOUS, PUBLICATION_ORIGINAL)
+                         if old and p.version == old["version"]), None)
+        if self.runtime is not None or old is not None and (
+            previous is None or not old["enabled"]
+            or old.get("removed") or old.get("previous") == release.version
+        ):
+            return
+        folder = self.shared_root / release.plugin_id / release.version
+        archive = folder / "package.zip"
+        if not archive.is_file() or any(p.is_symlink() for p in (self.shared_root, folder.parent, folder, archive)):
+            return
+        try:
+            components = json.loads((host_root() / "toolkit/components.json").read_bytes())
+            record = components.get("publication") if isinstance(components, dict) else None
+            if not isinstance(record, dict) or record.get("version") != release.version:
+                return
+            preview = inspect_package(archive)
+            if preview.manifest.identity != release or preview.sha256 != record.get("sha256"):
+                return
+            permissions = PermissionStore(self.root)
+            grants = {(part.id, scope) for part in preview.manifest.presentation_contributions
+                      for scope in part.access}
+            if old is not None:
+                # Only migrate a verified bundled predecessor, retaining any denied scopes.
+                prior = folder.parent / previous.version
+                if (prior.is_symlink() or (prior / "package.zip").is_symlink()
+                        or not (prior / "package.zip").is_file()
+                        or inspect_package(prior / "package.zip").manifest.identity != previous
+                        or not permissions.allowed(previous, TRUSTED_PYTHON)):
+                    return
+                grants &= permissions.allowed_contributions(previous)
+            if not permissions.allowed(release, TRUSTED_PYTHON) and not permissions.allowed_contributions(release):
+                permissions.set_allowed_contributions(release, dict.fromkeys(grants, True))
+                permissions.set_allowed(release, TRUSTED_PYTHON, True)
+            # Save the selection even before deferred UI loading. Subsequent reads
+            # must never reinstate permissions the user chose to revoke.
+            row = {"version": release.version, "enabled": permissions.allowed(release, TRUSTED_PYTHON)}
+            if old is not None:
+                row["previous"] = old["version"]
+            self._save_state({**data, release.plugin_id: row})
+            data[release.plugin_id] = row
+        except (OSError, ValueError, RecursionError):
+            return  # An unverifiable package stays subject to regular opt-in.
+
     def _shared_defaults(self, data: dict[str, dict]) -> None:
-        """Other profiles see installed builds but never inherit activation or trust."""
+        """Shared packages never inherit a different user's activation or trust."""
         if self.shared_root is None or not self.shared_root.is_dir():
             return
+        self._publication_default(data)
         for folder in self.shared_root.iterdir():
             if folder.name in data or not folder.is_dir() or folder.is_symlink():
                 continue
@@ -712,13 +772,18 @@ class PluginStore:
             raise ValueError("This package belongs in a different plugin runtime store.")
 
     def _read_state(self) -> dict[str, dict]:
+        with _STATE_LOCK:
+            data = self._saved_state()
+            self._shared_defaults(data)
+            return data
+
+    def _saved_state(self) -> dict[str, dict]:
         try:
             data = json.loads(self.state_path.read_bytes(), object_pairs_hook=_unique_pairs)
         except FileNotFoundError:
             data = {}
         if not isinstance(data, dict):
             raise ValueError("Invalid plugin configuration.")
-        self._shared_defaults(data)
         for ident, row in data.items():
             _plugin_id(ident)
             if (
@@ -730,6 +795,9 @@ class PluginStore:
             _version(row.get("version"))
             if row.get("previous") is not None:
                 _version(row["previous"])
+            if "discard" in row and (not isinstance(row["discard"], str) or not _HASH.fullmatch(row["discard"])
+                                     or not row.get("previous") or row["previous"] == row["version"]):
+                raise ValueError(f"Invalid rollback selection for plugin {ident}.")
             if row.get("last_active") is not None:
                 _version(row["last_active"])
             digest = row.get("last_active_digest")
@@ -774,17 +842,17 @@ class PluginStore:
         return tuple(self._entry(ident, row) for ident, row in sorted(self._read_state().items())
                      if not row.get("removed"))
 
-    def install(self, path: Path, *, expected_sha256: str) -> InstalledPlugin:
+    def install(self, path: Path, *, expected_sha256: str, keep_previous=True) -> InstalledPlugin:
         if self.shared_root is not None:
             with _read_archive(path, expected_sha256) as (preview, _):
                 self._require_runtime(preview.manifest)
                 with _STATE_LOCK:
-                    return self._install_shared(path, preview)
+                    return self._install_shared(path, preview, keep_previous)
         with _read_archive(path, expected_sha256, store=self) as (preview, staging):
             with _STATE_LOCK:
-                return self._install_verified(preview, staging)
+                return self._install_verified(preview, staging, keep_previous)
 
-    def _install_shared(self, source: Path, preview: PackagePreview) -> InstalledPlugin:
+    def _install_shared(self, source: Path, preview: PackagePreview, keep_previous) -> InstalledPlugin:
         manifest = preview.manifest
         state = self._read_state()
         target = self.shared_root / manifest.id / manifest.version / "package.zip"
@@ -797,9 +865,9 @@ class PluginStore:
             if result.returncode != 0 and not target.exists():
                 raise OSError(f"Plugin installation failed ({result.returncode}).")
         with _read_archive(target, preview.sha256):
-            return self._select_release(manifest, state)
+            return self._select_release(manifest, state, keep_previous)
 
-    def _install_verified(self, preview: PackagePreview, staging: Path) -> InstalledPlugin:
+    def _install_verified(self, preview: PackagePreview, staging: Path, keep_previous) -> InstalledPlugin:
         manifest = preview.manifest
         state = self._read_state()
         release = self._release_path(manifest.id, manifest.version)
@@ -812,15 +880,22 @@ class PluginStore:
             release.parent.mkdir(parents=True, exist_ok=True)
             (staging / ".archive-sha256").write_text(preview.sha256, encoding="ascii")
             staging.rename(release)
-        return self._select_release(manifest, state)
+        return self._select_release(manifest, state, keep_previous)
 
-    def _select_release(self, manifest: PackageManifest, state: dict[str, dict]) -> InstalledPlugin:
+    def _select_release(self, manifest: PackageManifest, state: dict[str, dict], keep_previous) -> InstalledPlugin:
         old = state.get(manifest.id)
         if old is not None and old.get("removed"):
             old = None
         previous = None if old is None else old["version"] if old["version"] != manifest.version else old.get("previous")
         row = {"version": manifest.version, "enabled": old is None or old["enabled"], "previous": previous}
         if old is not None:
+            if old["version"] == manifest.version:
+                row = old.copy()
+            elif not keep_previous:
+                folder = self._release_path(manifest.id, previous)
+                package = folder / "package.zip"
+                row["discard"] = (inspect_package(package).sha256 if package.is_file()
+                                  else (folder / ".archive-sha256").read_text(encoding="ascii"))
             if old.get("last_active") is not None:
                 row["last_active"] = old["last_active"]
             if old.get("last_active_digest") is not None:
@@ -863,6 +938,28 @@ class PluginStore:
             elif row.get("last_active") != entry.version:
                 row["last_active"] = entry.version
                 self._save_state(state)
+            if row.get("discard") and row.get("previous") and not row.get("retired"):
+                # Grant and activate the new release before retiring its fallback.
+                prior = row["previous"]
+                folder = self._release_path(entry.id, prior)
+                if self.shared_root and folder.parent.parent == self.shared_root:
+                    from vibrational_finder.core.app_paths import shared_archive
+                    try:
+                        shared_archive(self.shared_root.name, entry.id, prior, row["discard"])
+                    except (OSError, ValueError):
+                        # A declined administrator request means keep the archive.
+                        row.pop("discard")
+                        self._save_state(state)
+                        raise
+                row["retired"] = True
+                self._save_state(state)
+
+    def finish_retirements(self, registry):
+        """A frontend loading only live panels must not promote a failed or partial build."""
+        for ident, row in self._read_state().items():
+            if row.get("discard") and not row.get("retired") and registry.installed_version(ident) == row["version"]:
+                self.remember_activation(self._entry(ident, row))
+                self.cleanup_inactive()
 
     def set_enabled(self, plugin_id: str, enabled: bool) -> None:
         with _STATE_LOCK:
@@ -873,6 +970,14 @@ class PluginStore:
     def rollback(self, plugin_id: str) -> None:
         plugin_id = _plugin_id(plugin_id)
         with _STATE_LOCK:
+            row = self._read_state()[plugin_id]
+            entry = self._entry(plugin_id, row)
+            download = entry.previous and not self._release_path(plugin_id, entry.previous).exists()
+        if download and row.get("discard"):
+            from .retention import restore_missing
+            restore_missing(self, entry, row["discard"])
+            return
+        with _STATE_LOCK:
             state = self._read_state()
             row = state[plugin_id]
             previous = row.get("previous")
@@ -881,6 +986,8 @@ class PluginStore:
             manifest, _ = read_installed_package(self._release_path(plugin_id, previous))
             self._require_runtime(manifest)
             row["version"], row["previous"] = previous, row["version"]
+            row.pop("discard", None)
+            row.pop("retired", None)
             self._save_state(state)
 
     def uninstall(self, plugin_id: str) -> None:
@@ -931,6 +1038,8 @@ class PluginStore:
                 keep = set() if row.get("removed") else {version for version in (
                     row["version"], row.get("previous"), row.get("last_active"), *row.get("history", ()),
                 ) if version}
+                if row.get("retired") and row.get("previous") not in (row["version"], row.get("last_active")):
+                    keep.discard(row.get("previous"))
                 try:
                     self._clean_release_files(plugin_id, keep)
                     if plugin_id == "amcr-qe" and self.root == app_data_root() / "plugins":

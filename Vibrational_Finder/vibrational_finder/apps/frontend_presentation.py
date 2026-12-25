@@ -28,7 +28,6 @@ def present_frontend(spec, client):
         Command.FULLSCREEN: client.fullscreen,
         Command.SHOW_ACCEPTED: lambda: client.show_tab("elements"),
         Command.SHOW_PROCESSING: lambda: client.show_tab("processing"),
-        Command.SPECTRAL_SETTINGS: lambda: client.show_tab("processing"),
         ClientAction.SAVE_AS: lambda: client.save_project(save_as=True),
         ClientAction.UNDO_IMPORT: lambda: client.submit(UNDO_IMPORT),
         ClientAction.IMPORT_CARD: client.import_card,
@@ -82,13 +81,16 @@ def present_frontend(spec, client):
         needs[Command.SEARCH_SETTINGS] = {SET_PHASE_SEARCH_OPTIONS}
     if hasattr(client, "manage_instruments"):
         bindings[Command.INSTRUMENTS] = client.manage_instruments
+        bindings[Command.SPECTRAL_SETTINGS] = client.manage_instruments
         local.add(Command.INSTRUMENTS)
     if hasattr(client, "check_updates"):
         bindings[Command.CHECK_UPDATES] = client.check_updates
         local.add(Command.CHECK_UPDATES)
     if hasattr(client, "show_help"):
-        bindings[Command.SHOW_HELP] = client.show_help
-        local.add(Command.SHOW_HELP)
+        from vibrational_finder.interface_model.learning import HELP_PAGES
+        for command, page in HELP_PAGES.items():
+            bindings[command] = lambda page=page: client.show_help(page)
+            local.add(command)
     if hasattr(client, "context_help"):
         bindings[Command.CONTEXT_HELP] = client.context_help
         local.add(Command.CONTEXT_HELP)

@@ -9,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = str(ROOT / "Vibrational_Finder")
@@ -199,7 +200,7 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
     return frontend, python, "ru" if "ru" in selected else "en"
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, retry=True) -> int:
     parser = argparse.ArgumentParser(description=__doc__, add_help=False, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--frontend", help="Run the chosen frontend without a chooser")
@@ -210,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--core-only", action="store_true", help="Run the CLI without any GUI toolkit")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check-updates", action="store_true", help="Check for a compatible stable release")
-    action.add_argument("--update", action="store_true", help="Verify and open the installer for a newer release")
+    action.add_argument("--update", action="store_true", help="Update the Raman shell or upgrade a legacy installation")
     action.add_argument("--setup-only", action="store_true", help="Prepare the runtime without launching Raman")
     action.add_argument("--resolve-launch", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--preview-files", type=Path, help=argparse.SUPPRESS)
@@ -224,6 +225,8 @@ def main(argv: list[str] | None = None) -> int:
         arguments += args[separator + int(options.core_only):]
     sci = sci_runtime_root()
     migrate_profile(sci)
+    from vibrational_finder.core.app_paths import configure_runtime_paths
+    configure_runtime_paths()
     log = app_log_dir(sci) / "ir_raman_setup.log"
     python = None
     saved = None
@@ -336,10 +339,30 @@ def main(argv: list[str] | None = None) -> int:
             # The native splash must watch the actual desktop process, not its parent.
             argv = ["-BP", *command, *arguments]
             changes = {key: value for key, value in env.items() if os.environ.get(key) != value}
+            for key in ("TMP", "TEMP", "TMPDIR", "SCIENTIFIC_CORE_UARM_DIR", "NUMBA_CACHE_DIR", "MPLCONFIGDIR"):
+                if key in env:
+                    changes[key] = env[key]
             with options.resolve_launch.open("x", encoding="utf-8") as output:
                 json.dump({"python": str(python), "arguments": argv, "command_line": subprocess.list2cmdline(argv),
                            "environment": changes}, output)
             return 0
+        from setup_runtime import cached_checks, _probe
+        marker = "IR_RAMAN_PHASE_FINDER_READY_FILE"
+        if retry and python in cached_checks and frontend in {"qt", "tkinter"} and not env.get(marker):
+            # Never replay a session after a window opened or a CLI job ran.
+            with TemporaryDirectory(prefix="raman-start-", ignore_cleanup_errors=True) as temp:
+                ready = Path(temp) / "ready"
+                try:
+                    result = _launch_runtime(python, [*command, *arguments], {**env, marker: str(ready)})
+                except OSError:
+                    result = 1
+                if not result or ready.exists():
+                    return result
+            path, rules = cached_checks.pop(python)
+            path.unlink(missing_ok=True)
+            if _probe(python, rules.packages, frontend, python_range=rules.python, log_path=log):
+                return result
+            return main(argv, retry=False)
         return _launch_runtime(python, [*command, *arguments], env)
     except (OSError, ValueError, HTTPException, subprocess.CalledProcessError) as exc:
         details = "" if options.update or options.check_updates else f" (setup log: {log})"

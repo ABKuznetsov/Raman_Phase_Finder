@@ -2,14 +2,14 @@
   "app_id": "ir_raman_phase_finder",
   "manifest_version": 1,
   "shell": {
-    "version": "1.0.6",
+    "version": "1.1.0",
+    "minimum_host": "1.0.6",
     "host_api": 1,
     "sdk_api": 1,
-    "name": "raman_shell-1.0.6-py3-none-any.whl",
-    "summary": "Обновление службы обновлений. Нажмите «Установить», перезапустите Raman и снова выберите «Проверить обновления». На Mac подтвердите установку полного пакета 1.0.6. На Windows последняя доступная сборка — 1.0.5.\n\nUpdate the updater first. Click Install, restart Raman and check again for the full installer. macOS 1.0.6 • Windows 1.0.5.",
-    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/raman_shell-1.0.6-py3-none-any.whl",
-    "sha256": "00a392b590750362e0abf8138bf135e9a08c873905820aa5831f47a238616746",
-    "size_bytes": 26110,
-    "installer_bridge": true
+    "name": "raman_shell-1.1.0-py3-none-any.whl",
+    "summary": "Сохраните проект и перезапустите Raman после обновления оболочки. Для версии 1.0.6 и новее переустановка не нужна. Плагин DFT → Raman 0.1.4 можно добавить в Центре плагинов после перезапуска. Для более ранних версий проверьте обновления ещё раз после перезапуска.\n\nSave your project and restart Raman after installing the shell. Version 1.0.6 and later can update without reinstalling. After restart, add DFT → Raman 0.1.4 in the Plugin Center. On earlier versions, check for updates again after restarting.",
+    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/raman_shell-1.1.0-py3-none-any.whl",
+    "sha256": "ebf1b43c427dad207016ebf31c7fbbe9c2e0c088705bf22eb978a2505d60c30c",
+    "size_bytes": 1036924
   }
 }

@@ -7,6 +7,35 @@ import sys
 
 
 def main() -> int:
+    from vibrational_finder.core.app_paths import configure_runtime_paths
+    configure_runtime_paths()
+    from vibrational_finder.plugins.loading import loading_title, load_observer
+
+    def report(event):
+        if event.status == "loading" or event.error:
+            message = event.error or loading_title()
+            print(f"{message} · {event.line}", file=sys.stderr, flush=True)
+
+    token = load_observer.set(report)
+    try:
+        return _run()
+    finally:
+        load_observer.reset(token)
+
+
+def _run() -> int:
+    if sys.argv[1:2] == ["update"]:
+        from vibrational_finder.component_updates import update_cli
+        parser = argparse.ArgumentParser(prog="raman-finder update")
+        parser.add_argument("--install", action="store_true")
+        choice = parser.add_mutually_exclusive_group()
+        choice.add_argument("--keep-previous", dest="keep", action="store_true", default=None)
+        choice.add_argument("--download-on-rollback", dest="keep", action="store_false")
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            return update_cli(install=args.install, keep_previous=args.keep)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(str(exc))
     if sys.argv[1:2] == ["commands"]:
         from vibrational_finder.apps.command_cli import main as commands_main
         return commands_main(sys.argv[2:])

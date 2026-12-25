@@ -276,13 +276,19 @@ def materialize(trace, reader=None):
         trace.x, trace.y = (v.data if isinstance(v, _DeferredAxis) else v for v in (x, y))
 
 
-def rebind_axes(state, path):
-    """After Save As, future reads belong to the new standalone file."""
+def deferred_axes(state):
+    """All lazy coordinates owned by this revision, including original traces."""
     for trace in (*state.raman_spectra, *state.original_observed.values(),
                   *(profile.spectrum for profile in state.profile_states.values() if profile.spectrum)):
         for axis in (trace.x, trace.y):
             if isinstance(axis, _DeferredAxis) and axis.pending:
-                axis.path = path
+                yield axis
+
+
+def rebind_axes(state, path):
+    """After Save As, future reads belong to the new standalone file."""
+    for axis in deferred_axes(state):
+        axis.path = path
 
 
 class _Writer:

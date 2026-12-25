@@ -52,10 +52,8 @@ class ObservedSpectrumActionsMixin:
         widget.destroyed.connect(lambda _object=None, target=widget: self._spectrum_drop_targets.discard(target))
 
     def manage_instruments(self):
-        from .instruments import InstrumentDialog
-        dialog = InstrumentDialog(self)
-        dialog.exec()
-        dialog.deleteLater()
+        from .frontend_settings import show_frontend_settings
+        show_frontend_settings(self, page="instruments")
 
     def request_import_data(self) -> None:
         patterns = " ".join(f"*{suffix}" for suffix in supported_spectrum_extensions())

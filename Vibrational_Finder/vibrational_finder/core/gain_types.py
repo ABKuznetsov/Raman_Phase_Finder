@@ -69,6 +69,7 @@ def align_gain_result(result, bands, gain, weights):
         unassigned_bands=[band for i, band in enumerate(bands) if i not in matched],
         aligned_reference=aligned,
         matched_peak_pairs=[(j, bands[i].position) for i, j, _ in gain.pairs],
+        score_terms=(("base", gain.quality), ("eligible", gain.eligible_reference_count)),
     )
 
 def gain_band_is_strong(band: SpectralBand) -> bool:

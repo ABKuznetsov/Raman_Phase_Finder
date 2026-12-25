@@ -5,10 +5,10 @@ import re
 import sys
 from time import monotonic
 
-from setup_runtime import _python
+from setup_runtime import _python, packaged_wheels
 from vibrational_finder.apps.distribution import offline
 from vibrational_finder.apps.frontend_startup import read_worker_limit
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import HOST_VERSION
 
 OPTIONS = ("qt", "scipy", "numpy", "formats", "ru")
 REQUIRES = {"qt": {"scipy", "numpy"}, "scipy": {"numpy"}, "formats": {"scipy", "numpy"}}
@@ -56,7 +56,7 @@ def setup_messages(root: Path, sci: Path) -> dict[str, str]:
     from vibrational_finder.interface_model.language import load_messages
 
     try:
-        local = (root.parent / f"Raman-ru-{APP_VERSION}.zip").is_file()
+        local = (root.parent / f"Raman-ru-{HOST_VERSION}.zip").is_file()
         return load_messages(root, sci, acquire=local)
     except (OSError, ValueError):
         return {}  # Keep the whole wizard usable in English if the translation is unavailable.
@@ -99,13 +99,15 @@ def selection(options: set[str], removed: str = "") -> set[str]:
 def inventory(root: Path, sci: Path):
     """Keep environments separate when checking whether a download is needed."""
     from setup_runtime import _candidate_roots
-    from runtime_candidates import environment_info, legacy_packages, managed_runtime
+    from runtime_candidates import environment_info, legacy_packages, managed_runtime, manager_environments
 
     common = [Path(sys.executable)]
     cache = {}
     result = {}
     for frontend in ("qt", "tkinter"):
         paths = [_python(home) for home in _candidate_roots(sci)]
+        if os.name == "nt":
+            paths.extend(_python(home) for home in manager_environments(sci))
         if sys.platform == "darwin" and (bound := managed_runtime(sci, frontend)):
             paths.insert(0, bound)
         result[frontend] = []
@@ -243,9 +245,9 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
     busy = False
     checks = []
     mac_package = sys.platform == "darwin" and (root / "toolkit/python-target.txt").is_file()
-    check_downloads = mac_package or (sys.platform == "win32" and (first_run or error == QT_SETUP_NEEDED))
-    downloads = {}
-    available = set()
+    bundled = packaged_wheels(root, sys.version.split()[0]) is not None
+    check_downloads = not bundled and (mac_package or (sys.platform == "win32" and (first_run or error == QT_SETUP_NEEDED)))
+    available = {"qt", "numpy", "scipy", "formats"} if bundled else set()
     network = tk.StringVar(win)
     checking = False
     environments = None
@@ -291,11 +293,14 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         display_profile()
     if mac_package and error:
         current = current & {"ru"}
-    if error or (offline() and not check_downloads):
-        label(t(error)[:250] if error else t("Offline: only local files can be used."),
-              foreground="#bf3450")
+    setup_notice = None
+    if (error and (not bundled or error != QT_SETUP_NEEDED)) or (offline() and not check_downloads and not bundled):
+        setup_notice = label(t(error)[:250] if error else t("Offline: only local files can be used."),
+                             foreground="#bf3450")
     auto_qt = first_run and not error
-    if auto_qt and not offline():
+    if auto_qt and bundled:
+        current = current | available
+    elif auto_qt and not offline():
         current = current | {"qt"}
     local_qt = local_formats = False
     flags = {k: tk.BooleanVar(win, k in current) for k in OPTIONS}
@@ -306,6 +311,11 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
 
     def describe(values):
         frontend = "qt" if "qt" in values else "tkinter"
+        if setup_notice is not None and error == QT_SETUP_NEEDED:
+            if frontend == "qt":
+                setup_notice.grid()
+            else:
+                setup_notice.grid_remove()
         candidates = (environments or {}).get(frontend, [])
         versions = version_summary(candidates, values)
         summary.configure(text=base + ("\n" + ("В Sci  ·  " if ru else "In Sci  ·  ") + versions if versions else ""))
@@ -410,14 +420,8 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         for widget in (*checks, start):
             widget.state(["!disabled" if enabled else "disabled"])
         if check_downloads:
-            for key, widget in downloads.items():
-                # Previously selected options can always be switched off.
-                if key not in available and not flags[key].get() and not (
-                    (key == "qt" and local_qt) or (key == "formats" and local_formats)
-                ):
-                    widget.state(["disabled"])
-            if waiting_for_qt():
-                start.state(["disabled"])
+            # A short network probe suggests a default, never restricts a manual
+            # selection. Setup can still find local packages or retry PyPI.
             if checking:
                 retry.state(["disabled"])
 
@@ -430,7 +434,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
 
     def accept():
         nonlocal busy, auto_qt, started, phase
-        if busy or waiting_for_qt():
+        if busy:
             return
         auto_qt = False
         busy = True
@@ -462,12 +466,14 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
             if kind == "network":
                 checking = False
                 available = value
-                if not available:
-                    network.set("Загрузки недоступны."
-                                if ru else "Downloads unavailable.")
+                if offline():
+                    network.set(t("Offline: only local files can be used."))
+                elif not available:
+                    network.set("Не удалось связаться с PyPI. Можно повторить проверку или запустить Tk без загрузок."
+                                if ru else "Could not reach PyPI. Check again or start Tk without downloads.")
                 elif "qt" not in available:
-                    network.set("Библиотеки Qt недоступны на PyPI. Можно запустить Tk."
-                                if ru else "Qt packages unavailable on PyPI. You can start Tk.")
+                    network.set("Не удалось проверить пакеты Qt на PyPI. Можно выбрать Qt и повторить попытку."
+                                if ru else "Could not check the Qt packages on PyPI. You can still select Qt and retry.")
                 else:
                     network.set("Загрузки доступны." if ru else "Downloads available.")
                 update_default()
@@ -501,6 +507,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 bar.stop()
                 bar.grid_remove()
                 status.set("")
+                value = t(value)
                 if mac_package or (check_downloads and flags["qt"].get()):
                     value = ("Можно запустить Tk без загрузок. " if ru else "You can start Tk without downloads. ") + value
                 if mac_package and flags["formats"].get():
@@ -527,7 +534,12 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
             refresh(name)
         box.bind("<<ComboboxSelected>>", selected)
     ttk.Separator(frame).grid(sticky="ew", pady=8)
-    label(t("Optional downloads"), font=heading)
+    if bundled:
+        label("Компоненты из установщика" if ru else "Included components", font=heading)
+        label("Для Qt, Tk и дополнительных форматов интернет не нужен." if ru else
+              "Qt, Tk and additional file formats work offline.")
+    else:
+        label(t("Optional downloads"), font=heading)
     details = label("")
     qt_note = label("Qt  ·  PySide6, pyqtgraph, NumPy, SciPy")
     titles = {"scipy": "SciPy", "numpy": "NumPy", "formats": "Additional import formats"}
@@ -542,10 +554,8 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         check.grid(sticky="w", pady=(4, 0))
         check.bind("<FocusIn>", reveal)
         checks.append(check)
-        downloads[key] = check
         label(note, indent=26)
     if check_downloads:
-        downloads["qt"] = desktop_choices["qt"]
         line = ttk.Frame(frame)
         line.grid(sticky="ew", pady=(6, 0))
         retry = ttk.Button(line, text="Проверить снова" if ru else "Check again", command=probe)

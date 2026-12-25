@@ -92,6 +92,10 @@ def run(project, steps, output=None):
         raise ValueError("Choose --output for the edited project.")
     with FrontendSession([str(project)], None) as host:
         view = host.read_view()
+        # Wait for the initial plugin catalogue before taking a revision for step one.
+        while view.jobs and view.jobs[-1].status in {"queued", "running"}:
+            sleep(.02)
+            view = host.read_view()
         for i, step in enumerate(steps, 1):
             try:
                 view = submit(host, request(step, view))

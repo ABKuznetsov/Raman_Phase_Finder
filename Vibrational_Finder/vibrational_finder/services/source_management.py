@@ -105,10 +105,14 @@ class SpectroscopySourceManager:
 
 
 def source_operation_message(name, operation, result):
+    from vibrational_finder.interface_model import database_guide as db
+    from vibrational_finder.interface_model.data_sources import source_name
     from vibrational_finder.interface_model.language import tr
 
+    if operation == db.OPERATION:
+        return str(result)
     if operation == "build_index":
         detail = tr("Indexed {indexed}, skipped {skipped}").format(indexed=result[0], skipped=result[1])
     else:
         detail = tr({"update": "Cache updated", "clear": "Cache cleared", "clear_index": "Line index cleared"}[operation])
-    return f"{name} · {detail}"
+    return f"{source_name(name)} · {detail}"

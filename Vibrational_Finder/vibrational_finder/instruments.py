@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from dataclasses import dataclass
 import re
-from tempfile import NamedTemporaryFile
 
+from .component_store import atomic
 from .core.app_paths import app_data_root
 
 LASERS = ("244", "266", "325", "405", "442", "457.9", "488", "514.5", "532", "633", "660", "785", "830", "1064")
@@ -63,13 +63,53 @@ class Instruments:
             values.pop(name, None)
         else:
             values[name] = fields.get("laser_nm", "")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile("w", dir=self.path.parent, encoding="utf-8", delete=False) as out:
-            temp = Path(out.name)
-            try:
-                json.dump(values, out, ensure_ascii=False, indent=2, sort_keys=True)
-                out.close()
-                temp.replace(self.path)
-            finally:
-                temp.unlink(missing_ok=True)
+        self._write(values)
+
+    def _write(self, values):
+        atomic(self.path, json.dumps(values, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8"))
         self.items = values
+
+
+@dataclass(eq=False)
+class InstrumentRow:
+    name: str = ""
+    laser: str = ""
+    saved: bool = False
+
+
+class InstrumentDraft:
+    """Stage additions, renames and removals until the settings dialog is saved."""
+
+    def __init__(self):
+        self.store = Instruments()
+        self.rows = [InstrumentRow(name, self.store.items[name], True)
+                     for name in sorted(self.store.items, key=str.casefold)]
+        if not self.rows:
+            self.add()
+
+    def add(self):
+        row = InstrumentRow()
+        self.rows.append(row)
+        return row
+
+    def changes(self):
+        values = {}
+        for row in self.rows:
+            if not row.saved and not row.name.strip() and not row.laser.strip():
+                continue
+            fields = acquisition(row.name, row.laser)
+            if "instrument" not in fields:
+                raise ValueError(INVALID_NAME)
+            name = fields["instrument"]
+            if name in values:
+                raise ValueError("Use a different name for each instrument.")
+            values[name] = fields.get("laser_nm", "")
+        if values == self.store.items:
+            return None
+        if self.store._read() != self.store.items:
+            raise ValueError("The instrument list changed. Reopen settings.")
+        return values
+
+    def commit(self):
+        if (values := self.changes()) is not None:
+            self.store._write(values)

@@ -265,6 +265,10 @@ def score_candidate(
         unassigned_bands=unassigned,
         aligned_reference=aligned,
         matched_peak_pairs=[(reference_indexes[id(ref)], float(obs.position)) for obs, ref, _ in matches],
+        score_terms=(("max_shift", options.max_shift_cm1), ("step", options.shift_step_cm1)) + (
+            (("base", gain.quality),) if options.position_only else
+            (("tolerance", options.tolerance_cm1), ("intensity", score.intensity),
+             ("correlation", score.correlation), *zip(("wp", "wi", "wr", "wc"), weights))),
     )
 
 

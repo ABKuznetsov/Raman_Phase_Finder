@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields, replace
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vibrational_finder.plugins.loading import PluginLoadEvent
 
 from .background import MethodRef, ParameterSpec, Scalar, SpectrumView
 from .artifacts import ScientificArtifact
@@ -18,7 +21,7 @@ from .data import (
 from .plot_legends import PlotLegend
 from .plot_bands import BandCardView, BandDetectionPreviewView, BandLabelView, BandPlotView
 from .ui import (
-    ActionDescriptor, MenuDescriptor, PanelDescriptor, PlotLayerData, UIContext, WorkspaceDescriptor,
+    ActionDescriptor, MenuDescriptor, PanelDescriptor, PlotLayerData, ShowPanelTable, UIContext, WorkspaceDescriptor,
 )
 from .workflow import ArtifactBinding, PipelineMethodInfo, PipelinePort
 
@@ -122,6 +125,7 @@ class PluginDisplayEvent:
     job: ArtifactRef
     panel_ids: tuple[str, ...] = ()
     artifacts: tuple[ArtifactRef, ...] = ()
+    tables: tuple[ShowPanelTable, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +169,26 @@ class AnalysisChoice:
 
 
 @dataclass(frozen=True, slots=True)
+class MatchEvidence:
+    """Snapshot of the ranking inputs for a row. Positions are in cm⁻¹."""
+
+    entry: str
+    score: float
+    position: float
+    coverage: float
+    shift: float
+    matched: int
+    total: int
+    pairs: tuple[tuple[int, float], ...] | None
+    unassigned: tuple[float, ...]
+    ranker: str = ""
+    priority: str = ""
+    masked: tuple[tuple[float, float], ...] = ()
+    measured: tuple[float, float] | None = None
+    terms: tuple[tuple[str, float], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class FrontendTableRow:
     """Ordered scalar cells with an optional host-issued selection target."""
 
@@ -173,6 +197,7 @@ class FrontendTableRow:
     markers: tuple[float, ...] = ()
     gain_score: float | None = None
     visible: bool | None = None
+    evidence: MatchEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +232,7 @@ class FrontendJob:
     total: int | None = None
     message: str = ""
     details: tuple[str, ...] = ()
+    plugin_load: PluginLoadEvent | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,6 +434,7 @@ class FrontendView:
     band_plot: BandPlotView = field(default_factory=BandPlotView)
     selected_band: ArtifactRef | None = None
     band_card: BandCardView | None = None
+    needs_save_on_close: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,6 +475,9 @@ class FrontendCommand:
     Fetch only accepts a candidate from the current search result. Export
     also accepts the last card created or imported by this session.
     Custom formats are selected by suffix from the current format listing.
+    MAINTAIN_SOURCE with operation="download_collections" takes one or more
+    listed built-in source IDs as true flags (rruff, rod), without a single
+    reference_source_id. Cancellation applies to the whole selection.
     Spectrum import accepts optional instrument and laser_nm parameters.
     Open project accepts an optional positive integer revision from the file's history.
     Project tree edits take one target from project_tree against the view that

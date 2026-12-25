@@ -5,6 +5,7 @@ from queue import Empty, SimpleQueue
 from threading import Thread
 from tempfile import TemporaryDirectory
 from vibrational_finder.plugins import github_catalog as github
+from vibrational_finder.plugins import retention
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from zipfile import BadZipFile
@@ -27,7 +28,7 @@ def plugin_stores(root):
             PluginStore(root / "plugin-workers" / "background-v1", runtime=BACKGROUND_WORKER_RUNTIME))
 
 
-def install_reviewed(stores, path, preview, *, expected_id=None):
+def install_reviewed(stores, path, preview, *, expected_id=None, keep_previous=True):
     info = preview.manifest
     store = stores[1] if info.runtime in NUMERICAL_WORKER_RUNTIMES else stores[0]
     for other in stores:
@@ -37,7 +38,7 @@ def install_reviewed(stores, path, preview, *, expected_id=None):
         current = next((item for item in store.installed() if item.id == expected_id), None)
         if current is None or info.id != expected_id or current.version == info.version:
             raise ValueError(tr("Choose another version of the selected plugin."))
-    return store.install(path, expected_sha256=preview.sha256)
+    return store.install(path, expected_sha256=preview.sha256, keep_previous=keep_previous)
 
 
 def checked_manifest(store, entry):
@@ -68,7 +69,8 @@ def _permissions(parent, store, entry):
     ttk.Checkbutton(frame, text=tr("Allow Python code for this build" if scope == TRUSTED_PYTHON
                                    else "Allow ranking Match candidates"), variable=trusted).pack(anchor="w", pady=4)
     decisions = {}
-    requests = list(center.requests(info))
+    from vibrational_finder.interface_model.plugin_permissions import permission_labels
+    requests = permission_labels(info)
     if requests:
         ttk.Label(frame, text=tr("Additional permissions by method")).pack(anchor="w", pady=6)
         body = ttk.Frame(frame)
@@ -88,7 +90,7 @@ def _permissions(parent, store, entry):
             row = ttk.Frame(rows)
             row.pack(anchor="w")
             ttk.Checkbutton(row, variable=flag).pack(side="left")
-            ttk.Label(row, text=f"{key[0]}  ·  {key[1]}", wraplength=515).pack(side="left")
+            ttk.Label(row, text=requests[key], wraplength=515).pack(side="left")
 
     def save():
         try:
@@ -241,6 +243,13 @@ def open_manager(parent):
             return None
         return review(Path(file), expected_id)
 
+    def ask_keep(prompt):
+        return messagebox.askyesnocancel(tr("Plugins"), prompt, parent=window, default="yes")
+
+    def finish_zip(release, path):
+        retention.finish_download(release, path, lambda prompt:
+                                  messagebox.askyesno(tr("Plugins"), prompt, parent=window, default="no"))
+
     def review(path, expected_id, source=""):
         preview = inspect_package(path)
         info = preview.manifest
@@ -256,7 +265,11 @@ def open_manager(parent):
             prompt += "\n" + tr("The files will be installed for all users. Each user manages permissions separately.")
         if not messagebox.askyesno(tr("Plugins"), prompt, parent=window, default="no"):
             return None
-        entry = install_reviewed(stores, path, preview, expected_id=expected_id)
+        store = stores[1] if info.runtime in NUMERICAL_WORKER_RUNTIMES else stores[0]
+        keep = retention.previous_build(store, old, info.version, ask_keep)
+        if keep is None:
+            return None
+        entry = install_reviewed(stores, path, preview, expected_id=expected_id, keep_previous=keep)
         if info.activation == REFRESH_PRESENTATION:
             status.set(tr("Approved plugin panels and commands appear automatically."))
         elif source:
@@ -275,7 +288,7 @@ def open_manager(parent):
             if key == "rollback" and not row:
                 builtin = "ru" if language_selected() else "qt"
                 if center.can_restore(builtin) and messagebox.askyesno(
-                        tr("Plugin center"), tr("Restore the bundled plugin?"), parent=window):
+                        tr("Plugin center"), retention.desktop_question(builtin), parent=window):
                     github.restore(builtin)
                     status.set(tr("Restart Raman to apply the plugin change."))
             elif key == "toggle" and table.selection() == ("qt",):
@@ -378,7 +391,9 @@ def open_manager(parent):
                     if release.id in github.DESKTOP:
                         if messagebox.askyesno(tr("Plugin center"), center.catalog_label(release, installed)
                                 + "\n" + tr("Apply this plugin after restart?"), parent=window, default="no"):
-                            github.activate(release, path)
+                            if not github.activate(release, path, ask=ask_keep):
+                                return
+                            finish_zip(release, path)
                             status.set(tr("Restart Raman to apply the plugin change."))
                             refresh()
                     else:
@@ -388,6 +403,7 @@ def open_manager(parent):
                         focus = review(path, release.id if release.id in current else None, release.url)
                         if focus:
                             github.remember(release)
+                            finish_zip(release, path)
                             refresh(focus)
 
             online_task(tr("Downloading plugin…"), download, stage)

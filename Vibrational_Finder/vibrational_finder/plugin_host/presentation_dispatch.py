@@ -15,7 +15,7 @@ from vibrational_finder.plugin_api.ui import (
     UI_ACTION_SLOT, UI_MENU_SLOT, UI_PANEL_SLOT, UI_PLOT_LAYER_SLOT, UI_WORKSPACE_SLOT,
     ActionAvailability, ActionBinding, ActionDescriptor, ActionRequest, ActionResult, ColorRGB, MenuDescriptor, OpenPanel,
     PanelDescriptor, PlotCurve, PlotLabel, PlotLayerData, PlotLayerDescriptor, PlotMarker, ShowArtifact, ShowPlotLayer,
-    UIContext, WorkspaceDescriptor, WorkspaceView,
+    UIContext, WorkspaceDescriptor, WorkspaceView, FileParameter, ChoiceParameter, ShowPanelTable, PlotRowPoint,
 )
 from vibrational_finder.plugin_host.compute_context import HostComputeContext
 from vibrational_finder.plugins import PluginRegistry, RegisteredContribution, get_registry
@@ -86,11 +86,44 @@ def _coordinate(value: float) -> None:
         raise ValueError("Plot coordinates must be finite.")
 
 
+def _check_table_link(table, intents):
+    if not isinstance(table.reference_json, str):
+        raise ValueError("Invalid reference card.")
+    if table.reference_json:
+        from vibrational_finder.services.reference_card_io import decode_reference_json
+        card = decode_reference_json(table.reference_json.encode("utf-8"), strict=True)
+        if card.get("version") != 2 or not table.rows:
+            raise ValueError("A result table requires a complete Raman reference v2.")
+    if (not isinstance(table.low_area_rows, tuple) or len(table.low_area_rows) > len(table.rows)
+            or any(type(i) is not int or not 0 <= i < len(table.rows) for i in table.low_area_rows)
+            or len(set(table.low_area_rows)) != len(table.low_area_rows)):
+        raise ValueError("Invalid low-area row indices.")
+    if not isinstance(table.plot_layer_id, str) or not isinstance(table.plot_points, tuple):
+        raise ValueError("Invalid table link.")
+    if not table.plot_layer_id and not table.plot_points:
+        return
+    # A row may target only the plugin's own layer returned by this invocation.
+    matches = [it.data for it in intents if isinstance(it, ShowPlotLayer) and it.layer_id == table.plot_layer_id]
+    if (len(matches) != 1 or not isinstance(matches[0], PlotLayerData)
+            or not isinstance(matches[0].labels, tuple) or not table.plot_points
+            or len(table.plot_points) != len(table.rows)):
+        raise ValueError("Table links require one point per row and a matching plot layer.")
+    for point in table.plot_points:
+        if not isinstance(point, PlotRowPoint):
+            raise ValueError("Invalid plot row point.")
+        _coordinate(point.x)
+        if point.y is not None:
+            _coordinate(point.y)
+        if point.label_index is not None and (type(point.label_index) is not int
+                or not 0 <= point.label_index < len(matches[0].labels)):
+            raise ValueError("Unknown plot label.")
+
+
 def _check_layer(data: PlotLayerData, context: UIContext) -> None:
     spectrum = context.spectrum
-    if not isinstance(data, PlotLayerData) or spectrum is None or (
-        data.x_unit, data.y_unit
-    ) != (spectrum.x_unit, spectrum.y_unit):
+    units = ("cm-1", "a.u.") if spectrum is None else (spectrum.x_unit, spectrum.y_unit)
+    if (not isinstance(data, PlotLayerData) or data.standalone is not (spectrum is None)
+            or (data.x_unit, data.y_unit) != units):
         raise ValueError("A plugin plot layer must use the active spectrum's units.")
     if any(not isinstance(items, tuple) or not all(isinstance(item, cls) for item in items)
            for items, cls in ((data.curves, PlotCurve), (data.markers, PlotMarker), (data.labels, PlotLabel))):
@@ -116,6 +149,10 @@ def _check_layer(data: PlotLayerData, context: UIContext) -> None:
             _coordinate(marker.y)
     for label in data.labels:
         _text(label.text)
+        if type(label.mode) is not bool:
+            raise ValueError("Invalid mode label.")
+        _text(label.assignment, 256)
+        _text(label.assignment_ru, 256)
         _color(label.color)
         _coordinate(label.x)
         _coordinate(label.y)
@@ -152,9 +189,13 @@ class PresentationDispatcher:
             raise ValueError("Invalid presentation action descriptor or handler.")
         if isinstance(implementation, ActionBinding) and (
             not isinstance(descriptor.parameters, tuple) or len(descriptor.parameters) > 16
-            or any(not isinstance(field, ParameterSpec) or not isinstance(field.id, str)
+            or any(not isinstance(field, (ParameterSpec, ChoiceParameter, FileParameter)) or not isinstance(field.id, str)
                    for field in descriptor.parameters)
             or len({field.id for field in descriptor.parameters}) != len(descriptor.parameters)
+            or not isinstance(descriptor.advanced_parameters, tuple)
+            or len(descriptor.advanced_parameters) > len(descriptor.parameters)
+            or any(not isinstance(key, str) or key not in {f.id for f in descriptor.parameters}
+                   for key in descriptor.advanced_parameters)
         ):
             raise ValueError("Invalid presentation action parameters.")
         if isinstance(implementation, ActionBinding):
@@ -311,6 +352,8 @@ class PresentationDispatcher:
         return UIContext(
             has_project=context.has_project,
             spectrum=context.spectrum if authorization.allows(SELECTED_SPECTRUM_READ) else None,
+            spectrum_id=context.spectrum_id if authorization.allows(SELECTED_SPECTRUM_READ) else "",
+            spectrum_name=context.spectrum_name if authorization.allows(SELECTED_SPECTRUM_READ) else "",
             bands=tuple(context.bands) if context.bands is not None and authorization.allows(SELECTED_BANDS_READ) else None,
             artifacts=tuple(context.artifacts) if authorization.allows(ARTIFACT_REFERENCES_READ) else (),
         )
@@ -392,6 +435,26 @@ class PresentationDispatcher:
         for intent in result.intents:
             if isinstance(intent, OpenPanel):
                 self._owned(entry, UI_PANEL_SLOT, intent.panel_id, "ui.panel.add")
+            elif isinstance(intent, ShowPanelTable):
+                if intent.panel_id != authorization.panel_id:
+                    raise ValueError("The table must belong to the invoking panel.")
+                self._owned(entry, UI_PANEL_SLOT, intent.panel_id, "ui.panel.add")
+                _text(intent.caption)
+                _text(intent.caption_ru)
+                if (not isinstance(intent.columns, tuple) or not 1 <= len(intent.columns) <= 8
+                        or not isinstance(intent.rows, tuple) or len(intent.rows) > 2000
+                        or not isinstance(intent.rows_ru, tuple) or len(intent.rows_ru) not in (0, len(intent.rows))
+                        or any(not isinstance(row, tuple) or len(row) != len(intent.columns)
+                               for row in (*intent.rows, *intent.rows_ru))
+                        or any(not isinstance(c, str) or len(c) > 128 or (c and not c.isprintable())
+                               for row in (intent.columns, *intent.rows, *intent.rows_ru) for c in row)):
+                    raise ValueError("Invalid plugin table.")
+                for details in (intent.details, intent.details_ru):
+                    if not isinstance(details, tuple) or len(details) not in (0, len(intent.rows)):
+                        raise ValueError("Invalid plugin row details.")
+                    for detail in details:
+                        _text(detail)
+                _check_table_link(intent, result.intents)
             elif isinstance(intent, ShowArtifact):
                 if not authorization.allows(ARTIFACT_REFERENCES_READ) or intent.artifact not in context.artifacts:
                     raise ValueError("The action cannot display an unavailable artifact.")

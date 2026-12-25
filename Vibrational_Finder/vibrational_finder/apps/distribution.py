@@ -142,10 +142,25 @@ def qt_renderer():
                 if not valid_qt_member(name):
                     raise ValueError("Unexpected Qt desktop file.")
                 plugin.extract(name, folder)
+        # A shell can update adapters shipped with the native renderer.
+        # Never replace the views of a separately selected Qt plugin.
+        views = Path(__file__).with_name("_qt_views")
+        if views.is_dir() and archive == root.parent / "plugins" / f"Raman-qt-{HOST_VERSION}.zip":
+            for module in ("plugin_manager_dialog.py", "deferred_updates.py", "project_document_actions.py",
+                           "instruments.py", "frontend_settings.py", "finder_menu.py", "spectrum_processing_actions.py",
+                           "publication_export_actions.py", "plugin_permissions_dialog.py", "reference_card_editor.py",
+                           "finder_top_toolbar.py", "observed_spectrum_actions.py", "plot_display_actions.py",
+                           "context_help.py", "context_help_topics.py", "learning_help.py", "candidate_workspace.py",
+                           "analysis_windows.py", "plugin_panel_view.py", "plugin_plot_layers.py", "rest_connection_dialog.py", "plugin_presentation_actions.py", "source_settings_panel.py", "source_management_jobs.py", "user_reference_library.py"):
+                (Path(folder) / "ui" / module).write_bytes((views / module).read_bytes())
         apps = str(Path(folder) / "apps")
         # Older in-place installations may still contain the former built-in UI.
         vibrational_finder.__path__.insert(0, folder)
-        vibrational_finder.apps.__path__.insert(0, apps)
+        # Updated shell wheels supply the startup adapter for the pinned Qt views.
+        if os.environ.get("RAMAN_HOST_ROOT") and Path(__file__).with_name("finder_gui_next.py").is_file():
+            vibrational_finder.apps.__path__.append(apps)
+        else:
+            vibrational_finder.apps.__path__.insert(0, apps)
         try:
             yield
         finally:

@@ -1,0 +1,83 @@
+{
+  "id": "raman-publication",
+  "name": "Raman · Spectra from published data",
+  "version": "0.1.4",
+  "author": "Raman Phase Finder",
+  "api_version": 1,
+  "runtime": "trusted_python",
+  "activation": "refresh_presentation",
+  "permissions": [
+    "runtime.python.trusted"
+  ],
+  "files": {
+    "payload/__init__.py": "1b03e5ba01095b2bc068e87c7887552400556e3555a1f6e11ba29edbca3c9cf1",
+    "payload/bond_model.py": "41ad9b2b324be9db8a94ec3b133edb40c94137cdea3b0b959ea8e5d91447eac1",
+    "payload/inputs.py": "63d32d922ca063685bd4d73034d6ad5c607f475f4cdb113fc77a2c96f7cc2927",
+    "payload/mode_character.py": "2d32ad9d28fdf8b48c03a2332ccf84536d40a329fc33e6b55dc8e5699360607a",
+    "payload/mode_display.py": "13ac0f61874ee3b34bae14a332368e6db654530a63527dfd32bfc46260356565",
+    "payload/panel.py": "a2e5e7f364015e826923e95d4ff2ef50ab6b3ecf8697dc628f37620e7a2b9f1d",
+    "payload/project_data.py": "a17af0e5682cda80354ded0045fd4d1b441c7ab20ecd1015c5489b009f77795b",
+    "payload/reference.py": "90f33c63aa07daa2da6d47e1438e67c1091c54dc8f3c54bd3ecc54e512b6337a",
+    "payload/spectrum.py": "43bd4542f5a132fd37bb2acb9d747bf5d0e57204b83c9e86d04ffe911d3ec55c",
+    "payload/window.py": "80f7fa42e1f09c966096906ed905e4ca36337af701831d07f4c0a9b9f7d5619d"
+  },
+  "contributions": [
+    {
+      "slot": "ui.panel",
+      "id": "raman-publication.panel",
+      "label": "DFT → Raman",
+      "access": [
+        "ui.panel.add"
+      ]
+    },
+    {
+      "slot": "ui.plot_layer",
+      "id": "raman-publication.layer",
+      "label": "DFT → Raman",
+      "access": [
+        "ui.plot_layer.add"
+      ]
+    },
+    {
+      "slot": "ui.action",
+      "id": "raman-publication.build",
+      "label": "Plot",
+      "access": [
+        "ui.action.invoke",
+        "data.spectrum.selected.read",
+        "data.project.plugin.read",
+        "data.project.results.publish",
+        "data.project.plugin.write"
+      ]
+    },
+    {
+      "slot": "ui.action",
+      "id": "raman-publication.recall",
+      "label": "Show attachment",
+      "access": [
+        "ui.action.invoke",
+        "data.spectrum.selected.read",
+        "data.project.plugin.read"
+      ]
+    },
+    {
+      "slot": "ui.action",
+      "id": "raman-publication.open",
+      "label": "Raman · Spectra from published data",
+      "access": [
+        "ui.action.invoke",
+        "data.project.results.publish",
+        "data.project.plugin.read",
+        "data.project.plugin.write"
+      ]
+    },
+    {
+      "slot": "ui.menu",
+      "id": "raman-publication.menu",
+      "label": "Raman · Spectra from published data",
+      "access": [
+        "ui.menu.add"
+      ]
+    }
+  ]
+}

@@ -37,6 +37,9 @@ def editor_parameters(spec, values):
     parsed = {}
     for field in spec.parameters:
         text = values[field.id]
+        if field.kind in ("choice", "file"):
+            parsed[field.id] = text
+            continue
         try:
             parsed[field.id] = int(text) if field.kind == "integer" else float(text.replace(",", "."))
         except (ValueError, OverflowError) as exc:

@@ -27,6 +27,7 @@ from vibrational_finder.services.phase_deconvolution import (
 )
 from vibrational_finder.services.preprocessing_service import ARPLS_METHOD
 from vibrational_finder.interface_model.processing import CALIBRATION_SECTION, bind_spectrum
+from vibrational_finder.apps import processing_defaults
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
 from vibrational_finder.ui.native_background_work import NativeBackgroundOutcome, NativeBackgroundRequest, NativeBackgroundWork
 from vibrational_finder.ui.numerical_processing_actions import NumericalProcessingActionsMixin
@@ -92,9 +93,8 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             self._refresh_processing_controls()
             return
         section = bind_spectrum(self.action_bar.section_specs["smooth"], spectrum.x, spectrum.y)
-        panel = SmoothPanel(detached_preview=True, section=section)
-        panel.set_methods(self._available_numerical_methods(panel))
-        if not self._select_plugin_processing_method(panel, method):
+        panel = SmoothPanel(detached_preview=True, section=processing_defaults.editor(section))
+        if not self._configure_editor(panel, method, panel.set_methods):
             return
         self._mount_processing_panel("smooth", panel)
         if method is not None:
@@ -104,13 +104,21 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if self.active_spectrum() is None:
             self._refresh_processing_controls()
             return
-        panel = BackgroundRemovalPanel(native_preview=True, section=self.action_bar.section_specs["background"])
-        panel.set_background_methods(self._available_numerical_methods(panel))
-        if not self._select_plugin_processing_method(panel, method):
+        panel = BackgroundRemovalPanel(native_preview=True, section=processing_defaults.editor(
+            self.action_bar.section_specs["background"]))
+        if not self._configure_editor(panel, method, panel.set_background_methods):
             return
         self._mount_processing_panel("background", panel)
         if method is not None:
             self._reveal_processing_section("background")
+
+    def _configure_editor(self, panel, method, populate):
+        methods = self._available_numerical_methods(panel)
+        populate(methods)
+        if method is None:
+            preferred = processing_defaults.provider(panel.controls.section.key, methods)
+            method = preferred.method if preferred else None
+        return self._select_plugin_processing_method(panel, method)
 
     def _select_plugin_processing_method(
         self, panel: SmoothPanel | BackgroundRemovalPanel | BandWorkspace, method: MethodRef | None,
@@ -333,7 +341,8 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
             self._refresh_processing_controls()
             return
         section = bind_spectrum(self.action_bar.section_specs[key], spectrum.x, spectrum.y)
-        panel = DespikePanel(section=section) if key == "despike" else TransformPanel(section, spectrum.x_unit)
+        panel = DespikePanel(section=section) if key == "despike" else TransformPanel(
+            processing_defaults.editor(section), spectrum.x_unit)
         self._mount_processing_panel(key, panel)
 
     def _open_band_workspace(self, method: MethodRef | None = None) -> None:
@@ -341,9 +350,9 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if spectrum is None:
             self._refresh_processing_controls()
             return
-        workspace = BandWorkspace(self.band_controller, section=self.action_bar.section_specs["bands"])
-        workspace.set_methods(self._available_numerical_methods(workspace))
-        if not self._select_plugin_processing_method(workspace, method):
+        workspace = BandWorkspace(self.band_controller, section=processing_defaults.editor(
+            self.action_bar.section_specs["bands"]))
+        if not self._configure_editor(workspace, method, workspace.set_methods):
             return
         self.cancel_processing_preview()
         workspace.set_spectrum(spectrum.id)

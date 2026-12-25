@@ -38,9 +38,6 @@ class Toolbar(ttk.Frame):
                 button = ttk.Button(frame, style="Command.TButton", compound="left",
                                     command=presentation.callback("toolbar", entry.command))
                 self.buttons[entry.command] = button
-                if entry.command != Command.CONTEXT_HELP:
-                    button.bind("<ButtonPress-1>", lambda e, item=entry: self._explain(item))
-                    button.bind("<KeyPress-space>", lambda e, item=entry: self._explain(item))
                 button.bind("<Enter>", lambda e, item=entry: self._hint(item))
                 button.bind("<Leave>", lambda e: desktop.view and desktop._update_status(desktop.view))
         self.more = caption(ttk.Menubutton(self, compound="left"), spec.more_button.label_key)
@@ -57,12 +54,6 @@ class Toolbar(ttk.Frame):
         self.recolor()
         self.bind("<Configure>", lambda event: self.arrange(event.width))
         watch(self, "toolbar", lambda bar: bar.arrange(bar.winfo_width(), force=True), initial=False)
-
-    def _explain(self, item):
-        if self.buttons[Command.CONTEXT_HELP].instate(["selected"]):
-            self.desktop.context_help()
-            self.desktop.show_help(item)
-            return "break"
 
     def _hint(self, item):
         message = item.label
@@ -96,7 +87,7 @@ class Toolbar(ttk.Frame):
         hidden = set(spec.secondary) if compact else set()
         icons = set(spec.overflow_icon_only) | {"match_settings", "plugins"} if compact else set()
         if width < 1150:
-            icons.update(("help", "layout", "database", "instrument"))
+            icons.update(("help", "layout", "database", "settings"))
         if width < 820:
             icons.update(("bands", "match"))
         visible = (hidden, icons)

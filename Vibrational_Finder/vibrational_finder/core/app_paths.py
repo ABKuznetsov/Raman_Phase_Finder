@@ -11,6 +11,8 @@ def host_root() -> Path:
 
 def shared_plugins_root() -> Path | None:
     """Only the installed Windows desktop has a machine-wide plugin directory."""
+    if os.environ.get("RAMAN_LEARNING_DEMO") == "1":
+        return None
     app = host_root()
     if os.name == "nt" and (app / "toolkit/installer.ini").is_file():
         return app.parent / "plugins"
@@ -31,9 +33,53 @@ def sci_runtime_root() -> Path:
     return Path.home() / ".local" / "share" / "Sci"
 
 
+def shared_updates() -> bool:
+    """Only newer native launchers know how to mount machine-wide archives."""
+    if shared_plugins_root() is None:
+        return False
+    flags = (host_root() / "toolkit/installer.ini").read_text(encoding="utf-8-sig", errors="replace")
+    return "SharedStorage=2" in flags.splitlines()
+
+
+def shared_archive(kind, ident, version, digest, *, source=None):
+    """Ask the installed helper to publish or retire one immutable archive."""
+    import subprocess
+    if not shared_updates():
+        raise ValueError("This operation needs the updated Raman installer.")
+    args = [kind, ident, version, digest]
+    if source is None:
+        args.insert(0, "--retire")
+    else:
+        args.append(str(source.absolute()))
+    result = subprocess.run([str(host_root().parent / "RamanPluginInstall.exe"), *args], check=False)
+    if result.returncode:
+        raise OSError(f"Raman package operation failed ({result.returncode}).")
+
+
 def raman_profile_root(sci: Path) -> Path:
     """Keep Raman's profile separate from the shared Sci interpreter."""
     return sci / "apps" / "Raman Phase Finder"
+
+
+def configure_runtime_paths() -> None:
+    """Contain process-local scratch files, including inherited child processes."""
+    if os.name != "nt":
+        return
+    import tempfile
+    from .cache import app_cache_dir
+
+    cache = app_cache_dir()
+    scratch = cache / "temp"
+    scratch.mkdir(exist_ok=True)
+    if scratch.resolve() != cache.resolve() / "temp":
+        raise ValueError("Invalid Raman temporary folder.")
+    for key in ("TMP", "TEMP", "TMPDIR"):
+        os.environ[key] = str(scratch)
+    tempfile.tempdir = str(scratch)
+    os.environ.setdefault("MPLCONFIGDIR", str(cache / "matplotlib"))
+    os.environ.setdefault("NUMBA_CACHE_DIR", str(cache / "numba"))
+    os.environ.setdefault("SCIENTIFIC_CORE_UARM_DIR", str(cache / "uarm-v1"))
+    os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 
 
 def app_log_dir(sci: Path) -> Path:

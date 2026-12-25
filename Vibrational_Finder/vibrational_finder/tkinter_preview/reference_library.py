@@ -16,7 +16,7 @@ from .reference_editor import ReferenceCardEditor
 
 
 class ReferenceLibraryWindow(tk.Toplevel):
-    def __init__(self, desktop, *, create=False):
+    def __init__(self, desktop, *, create=False, payload=None):
         super().__init__(desktop.root)
         self.host = desktop.host
         self.editor = None
@@ -62,7 +62,7 @@ class ReferenceLibraryWindow(tk.Toplevel):
         self.more_button.pack(side="right")
         self._buttons()
         if create:
-            self.after_idle(self.create)
+            self.after_idle(lambda: self.create(payload=payload))
         else:
             self.search()
 
@@ -121,9 +121,9 @@ class ReferenceLibraryWindow(tk.Toplevel):
         self.status.configure(text=message)
         self._buttons()
 
-    def create(self):
-        if not self._waiting:
-            self._show_editor(ReferenceCardDraft())
+    def create(self, *, payload=None):
+        if not self._waiting or payload is not None:
+            self._show_editor(ReferenceCardDraft(payload=payload))
 
     def edit(self):
         selection = self.table.selection()

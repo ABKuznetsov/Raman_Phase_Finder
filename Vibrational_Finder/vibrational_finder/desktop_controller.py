@@ -125,9 +125,9 @@ class DesktopCommands:
                 host._set_interface_scale(value)
             case Command.FULLSCREEN:
                 host.set_fullscreen(value)
-            case Command.INSTRUMENTS:
+            case Command.INSTRUMENTS | Command.SPECTRAL_SETTINGS:
                 host.manage_instruments()
-            case Command.SPECTRAL_SETTINGS | Command.SHOW_PROCESSING:
+            case Command.SHOW_PROCESSING:
                 host.show_sidebar("processing")
             case Command.SHOW_ACCEPTED:
                 host.show_sidebar("elements")
@@ -178,8 +178,10 @@ class DesktopCommands:
                 host._show_scientific_results()
             case Command.DESKTOP_INTERFACE:
                 host.show_frontend_settings()
-            case Command.SHOW_HELP:
-                host._show_help()
+            case (Command.SHOW_HELP | Command.LEARN_FINDER | Command.QUICK_HELP | Command.DEMO |
+                  Command.OFFLINE_HELP | Command.EXPLAIN_RESULT | Command.DATABASE_GUIDE):
+                from .interface_model.learning import HELP_PAGES
+                host._context_help.open(HELP_PAGES[request.command])
             case Command.CONTEXT_HELP:
                 host.set_context_help(value)
             case Command.CHECK_UPDATES:

@@ -3,8 +3,12 @@ from __future__ import annotations
 import os
 
 APP_NAME = "Raman Phase Finder"
-APP_VERSION = "1.0.6"
-HOST_VERSION = os.environ.get("RAMAN_HOST_VERSION", APP_VERSION)
+APP_VERSION = "1.1.0"
+# These methods are unchanged. Keep 1.0.6 recipes and result references valid.
+METHOD_VERSION = "1.0.6"
+MIN_SHELL_HOST = "1.0.6"
+# The native launcher, desktop packages and Sci environment share a stable release.
+HOST_VERSION = os.environ.get("RAMAN_HOST_VERSION", "1.1.0")
 AUTHOR = "Artem B. Kuznetsov"
 INSTITUTE = "Institute of Geology and Mineralogy SB RAS"
 COPYRIGHT = f"© 2026 {AUTHOR}"

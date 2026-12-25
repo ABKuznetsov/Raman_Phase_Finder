@@ -104,7 +104,13 @@ class UpdateWindow:
                 open_manager(self.root).check_updates()
             return
         if action == "install" or messagebox.askokcancel(title(part), updates.confirmation(action), parent=self.window):
-            self.controller.change(part, action)
+            keep = True
+            if action == "install" and isinstance(self.controller.offers.get(part), updates.Release):
+                if question := updates.retention_question(part):
+                    keep = messagebox.askyesnocancel(title(part), question, parent=self.window)
+                    if keep is None:
+                        return
+            self.controller.change(part, action, keep_previous=keep)
 
     def close(self):
         if not self.controller.busy:

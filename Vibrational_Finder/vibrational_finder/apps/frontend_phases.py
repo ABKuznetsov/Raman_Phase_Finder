@@ -20,7 +20,7 @@ from vibrational_finder.plot_model import ordered_legend_samples, record_legend_
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.frontend import (
     ACCEPT_PHASE, DECONVOLVE, PEAK_SHAPE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH, SET_PHASE_SEARCH_OPTIONS,
-    FrontendCommand, FrontendLayer, FrontendTable, FrontendTableRow,
+    FrontendCommand, FrontendLayer, FrontendTable, FrontendTableRow, MatchEvidence,
 )
 from vibrational_finder.plugin_api.ui import ColorRGB, PlotCurve, PlotLabel, PlotLayerData, PlotMarker
 from vibrational_finder.plugin_api.plot_legends import LegendSample
@@ -115,6 +115,34 @@ def _gain(result, saved, weights):
     return f"{hits} / {len(saved.bands)} · {score:.1f}", score
 
 
+def match_evidence(result, saved=None, weights=(), *, ranked=False):
+    """Use the exact band pairs underlying the displayed score. Never rerun a search."""
+    card, score = result.candidate, result.score
+    if saved and not saved.ranked:
+        match = saved.matches.get(card.key)
+        if not match:
+            return None
+        indices = {i for i, _, _ in match.pairs}
+        pairs = tuple((j, saved.bands[i].position) for i, j, _ in match.pairs)
+        return MatchEvidence(
+            card.entry_id, priority_score(match.quality, match, weights), match.quality,
+            100 * len(indices) / len(saved.bands), match.shift, len(indices), len(saved.bands), pairs,
+            tuple(b.position for i, b in enumerate(saved.bands) if i not in indices),
+            priority=saved.priority.value, masked=saved.window.masked, measured=saved.window.measured,
+            terms=(("base", match.quality), ("eligible", match.eligible_reference_count)),
+        )
+    rank = result.match_rank if ranked else None
+    return MatchEvidence(
+        card.entry_id, score.combined, score.position, score.coverage, score.x_shift,
+        score.matched_features, score.total_features,
+        tuple(result.matched_peak_pairs) if result.matched_peak_pairs is not None else None,
+        tuple(b.position for b in result.unassigned_bands),
+        f"{rank.release.plugin_id} {rank.release.version}" if rank else "",
+        saved.priority.value if saved else "", saved.window.masked if saved else (),
+        saved.window.measured if saved else None, result.score_terms,
+    )
+
+
 def tables(profile, colors):
     accepted = {r.candidate.key for r in profile.selected_results}
     pending = candidates(profile)
@@ -131,7 +159,9 @@ def tables(profile, colors):
         score = (result.match_rank.score if result.match_rank else None) if model_rank else result.score.combined
         cells = (card.source, card.formula, name, excitation_wavelength_nm(card),
                  None if accepted else score, gain)
-        rows.append(FrontendTableRow(cells, target, tuple(b.position for b in result.reference_bands), gain_score))
+        evidence = match_evidence(result, saved if gain is not None else None, weights, ranked=model_rank)
+        rows.append(FrontendTableRow(cells, target, tuple(b.position for b in result.reference_bands),
+                                     gain_score, evidence=evidence))
     if rows or saved and saved.ranked:
         columns = tuple("Model rank" if model_rank and c.label == "Match" else c.label for c in CANDIDATES.columns)
         yield FrontendTable(CANDIDATES.id, CANDIDATES.label, columns, tuple(rows))

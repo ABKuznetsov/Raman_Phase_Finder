@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
-from hashlib import file_digest
+from hashlib import sha256
 from itertools import chain
 import json
 import shutil
@@ -18,8 +18,8 @@ from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.macos_runtime import native_python_command
 from vibrational_finder.runtime_compat import satisfies
 from runtime_candidates import (
-    RuntimePolicy, compatible_seed, ensure_managed_runtime, environment_info, managed_runtime,
-    legacy_packages, manager_can_assemble, manager_environments, policy, project_config, runtime_profile, shared_envs,
+    RuntimePolicy, compatible_seed, environment_info, managed_runtime,
+    legacy_packages, manager_environments, policy, project_config, runtime_profile, shared_envs,
 )
 
 
@@ -78,8 +78,8 @@ if 'PySide6.QtWidgets' in imports:
     from vibrational_finder.apps.distribution import qt_renderer
     from pathlib import Path
     app = Path(sys.argv[4]).parent
-    from vibrational_finder.metadata import APP_VERSION
-    if (app.parent / "plugins" / f"Raman-qt-{APP_VERSION}.zip").is_file():
+    from vibrational_finder.metadata import HOST_VERSION
+    if (app.parent / "plugins" / f"Raman-qt-{HOST_VERSION}.zip").is_file():
         with qt_renderer():
             from vibrational_finder.ui.analysis_windows import SpectroscopyFinderWindow
 if sys.argv[2] == "tkinter":
@@ -89,6 +89,8 @@ if sys.argv[2] == "tkinter":
 
 
 def _python(root: Path) -> Path:
+    if os.name == "nt" and root.name == "env" and not (root / "Scripts/python.exe").is_file():
+        return root / "python.exe"
     return root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
@@ -177,20 +179,85 @@ def _candidate_roots(sci_root: Path) -> list[Path]:
 
 # Bootstrap selects one verified library set for the final desktop process.
 selected_libraries: dict[Path, Path] = {}
+cached_checks: dict[Path, tuple[Path, RuntimePolicy]] = {}
+
+
+def _environment_stamp(python, frontend, rules):
+    """Cheap change detector, never an executable path or an alternative to plugin verification."""
+    standalone = python.parent.name == "env"
+    root = python.parent if standalone else python.parent.parent
+    config = root / ("python.exe" if standalone else "pyvenv.cfg")
+    if os.name != "nt" or not config.is_file() or (root / ".installing").exists():
+        return None
+    home = root if standalone else next((line.partition("=")[2].strip()
+            for line in config.read_text(encoding="utf-8").splitlines() if line.startswith("home = ")), "")
+    site = root / "Lib/site-packages"
+    if not Path(home).is_absolute() or not site.is_dir():
+        return None
+    paths = [python, config, Path(home) / "python.exe", site, root / "sciapp-environment.json",
+             Path(__file__).with_name("components.json")]
+    for requirement in rules.packages:
+        module = re.split(r"[<=>!~ ]", requirement)[0].replace("-", "_")
+        if module.lower().startswith("pyside6"):
+            module = "PySide6"
+        paths.extend([site / module, site / module / "__init__.py"])
+    if frontend == "qt":
+        paths.extend(site / "PySide6" / name for name in
+                     ("QtCore.pyd", "QtWidgets.pyd", "Qt6Core.dll", "Qt6Widgets.dll", "plugins/platforms/qwindows.dll"))
+        paths.append(site / "shiboken6")
+    signature = sha256(_PROBE.encode())
+    signature.update(runtime_profile(frontend, rules).encode())
+    for path in paths:
+        try:
+            stat = path.stat()
+            stamp = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        except FileNotFoundError:
+            stamp = None
+        signature.update(repr((str(path), stamp)).encode())
+    return signature.hexdigest()
+
+
+def _checked_candidate(python, frontend, rules, stop, log_path, reuse):
+    cached_checks.pop(python, None)
+    if stop is not None and stop.is_set():
+        raise InterruptedError("Setup cancelled")
+    stamp = None
+    if reuse and os.name == "nt":
+        path = app_cache_dir(create=False) / "runtime" / (runtime_profile(frontend, rules) + ".txt")
+        try:
+            stamp = _environment_stamp(python, frontend, rules)
+            if stamp and path.stat().st_size == 64 and path.read_text(encoding="ascii") == stamp:
+                cached_checks[python] = (path, rules)
+                return True
+        except (OSError, ValueError):
+            pass
+    if not _probe(python, rules.packages, frontend, python_range=rules.python, stop=stop, log_path=log_path):
+        return False
+    if stamp:
+        from vibrational_finder.component_store import atomic
+        try:
+            if stamp == _environment_stamp(python, frontend, rules):
+                atomic(path, stamp.encode("ascii"))
+        except (OSError, ValueError):
+            pass
+    return True
 
 
 def _find_ready(sci_root: Path, frontend: str, rules: RuntimePolicy, *, profile: str | None = None,
-                stop=None, log_path=None) -> Path | None:
-    preferred = managed_runtime(sci_root, profile or runtime_profile(frontend, rules))
+                stop=None, log_path=None, reuse=False) -> Path | None:
+    def preferred():
+        if os.name == "nt":
+            yield from (_python(folder) for folder in shared_envs(sci_root) if folder == sci_root / "env")
+        yield managed_runtime(sci_root, profile or runtime_profile(frontend, rules))
     seen = set()
-    candidates = chain((preferred,), map(_python, manager_environments(sci_root)),
+    candidates = chain(preferred(), map(_python, manager_environments(sci_root)),
                        map(_python, _candidate_roots(sci_root)))
     for python in candidates:
         if python is None or python in seen or not python.is_file():
             continue
         seen.add(python)
         selected_libraries.pop(python, None)
-        if _probe(python, rules.packages, frontend, python_range=rules.python, stop=stop, log_path=log_path):
+        if _checked_candidate(python, frontend, rules, stop, log_path, reuse):
             return python
         if rules.packages and (libraries := legacy_packages(sci_root, python)):
             if _probe(python, rules.packages, frontend, python_range=rules.python,
@@ -203,7 +270,7 @@ def _find_ready(sci_root: Path, frontend: str, rules: RuntimePolicy, *, profile:
 def find_ready_runtime(app_root: Path, sci_root: Path, frontend: str, *, features=None, log_path=None,
                        allow_optional_missing=False) -> Path | None:
     rules = _policy(app_root, frontend, features)
-    ready = _find_ready(sci_root, frontend, rules, log_path=log_path)
+    ready = _find_ready(sci_root, frontend, rules, log_path=log_path, reuse=allow_optional_missing)
     if ready or not allow_optional_missing:
         return ready
     # On a normal launch, try all complete environments first. Preserve the
@@ -244,6 +311,10 @@ def _pip_progress(line):
     return phase, package
 
 
+class PackageNetworkError(ValueError):
+    """Keep pip diagnostics in the setup log, with a short message in the wizard."""
+
+
 def _run(command: list[str], log_path: Path, *, env=None, stop=None, report=None) -> None:
     offset = log_path.stat().st_size if log_path.exists() else 0
     with log_path.open("ab") as log, log_path.open("rb") as reader, subprocess.Popen(
@@ -273,6 +344,16 @@ def _run(command: list[str], log_path: Path, *, env=None, stop=None, report=None
                     process.wait()
                 raise InterruptedError("Setup cancelled")
         if process.returncode:
+            if "--index-url" in command:
+                # Only classify this pip attempt. A later dependency conflict
+                # must not be reported as a network error from an earlier run.
+                reader.seek(max(offset, reader.seek(0, os.SEEK_END) - 16384))
+                tail = reader.read()
+                if any(marker in tail for marker in (
+                    b"Could not fetch URL https://pypi.org/", b"SSLError(", b"ProxyError(",
+                    b"NewConnectionError(", b"ConnectTimeoutError(", b"ReadTimeoutError(",
+                )):
+                    raise PackageNetworkError("Could not download packages from PyPI. Check your connection and try again.")
             raise subprocess.CalledProcessError(process.returncode, command)
 
 
@@ -300,7 +381,7 @@ def _create_shared_env(seed: Path, sci_root: Path, rules: RuntimePolicy, log_pat
         raise ValueError("Could not determine the base Python version for the shared Sci environment.")
     root = sci_root / "env"
     if root.exists() or root.is_symlink():
-        if sys.platform == "darwin":
+        if sys.platform in ("win32", "darwin"):
             raise ValueError("Sci/env is unavailable or incompatible. Select a compatible runtime in Sci Manager.")
         root = sci_root / ("env-" + "".join(python_version.split(".")[:2]))
     root.mkdir()
@@ -320,6 +401,25 @@ def _discard_new_env(root: Path, sci_root: Path) -> None:
         shutil.rmtree(root)
 
 
+def packaged_wheels(app_root: Path, python_version: str, *, verify=False) -> Path | None:
+    """Match the installation target, not a possibly different launcher interpreter."""
+    manifest = app_root / "toolkit/offline-runtime.json"
+    if sys.platform != "win32" or not python_version.startswith("3.11.") or not manifest.is_file():
+        return None
+    folder = manifest.parent / "offline-cp311"
+    if verify:
+        from hashlib import file_digest
+        files = json.loads(manifest.read_text(encoding="utf-8"))["wheels"]
+        if not files or folder.is_symlink() or set(files) != {f.name for f in folder.glob("*.whl")}:
+            raise ValueError("Incomplete offline package set. Run the full installer again.")
+        for name, digest in files.items():
+            path = folder / name
+            with path.open("rb") as stream:
+                if path.is_symlink() or file_digest(stream, "sha256").hexdigest() != digest:
+                    raise ValueError(f"Damaged offline package: {name}")
+    return folder if folder.is_dir() else None
+
+
 def _pip_options(app_root: Path, sci_root: Path, wheelhouse: Path | None):
     offline = os.environ.get("IR_RAMAN_OFFLINE", "").strip().casefold() in {"1", "true", "yes", "on"}
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PIP_", "PYTHON"))}
@@ -327,11 +427,16 @@ def _pip_options(app_root: Path, sci_root: Path, wheelhouse: Path | None):
         env["PIP_REQUIRE_VIRTUALENV"] = "1"
         env["PIP_CACHE_DIR"] = str(app_cache_dir(create=False) / "pip")
     env["PIP_CONFIG_FILE"] = os.devnull
+    if os.name == "nt":
+        env["PIP_NO_CACHE_DIR"] = "1"
     args = ["--no-input", "--disable-pip-version-check", "--timeout", "60", "--retries", "3", "--only-binary=:all:"]
     bundled_wheels = app_root / "Vibrational_Finder" / "vibrational_finder" / "resources"
     if wheelhouse and not wheelhouse.is_dir():
         raise ValueError(f"Local wheelhouse not found: {wheelhouse}")
-    for directory in (wheelhouse, bundled_wheels, sci_root / "wheels", sci_root / "env" / "wheels"):
+    directories = (wheelhouse, bundled_wheels)
+    if wheelhouse != app_root / "toolkit/offline-cp311":
+        directories += (sci_root / "wheels", sci_root / "env" / "wheels")
+    for directory in directories:
         if directory is not None and directory.is_dir():
             args += ["--find-links", str(directory.resolve())]
     if offline or wheelhouse:
@@ -346,13 +451,15 @@ def _install_missing(python: Path, packages: list[str], *, app_root: Path, sci_r
     installed = environment_info(python)
     if "python" not in installed:
         raise ValueError("Could not read the shared Sci environment.")
+    if wheelhouse is None:
+        wheelhouse = packaged_wheels(app_root, installed["python"], verify=True)
     options, env = _pip_options(app_root, sci_root, wheelhouse)
     if sys.platform == "darwin" and "--no-index" not in options and any(
             re.split(r"[<=>!~ ]", req)[0].lower() == "ramanchada2" for req in packages):
         # The Bruker reader is pure Python, distributed on PyPI only as source.
         options.append("--no-binary=brukeropusreader")
     args = [str(python), "-m", "pip", "install", *options]
-    report("pip")
+    report("install" if "--no-index" in options else "pip")
     with TemporaryDirectory(dir=log_path.parent) as stage:
         plan = Path(stage) / "plan.json"
         _run([*args, "--dry-run", "--report", str(plan), "--", *packages],
@@ -375,71 +482,6 @@ def _install_missing(python: Path, packages: list[str], *, app_root: Path, sci_r
              log_path, env=env, stop=stop, report=report)
 
 
-def _wheel_lock(wheels: Path, lock: Path, sci_root: Path) -> None:
-    lines = {}
-    for file in sorted(wheels.glob("*.whl")):
-        name, version, _ = file.name.split("-", 2)
-        name = re.sub(r"[-_.]+", "-", name.lower())
-        if (not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name)
-                or not re.fullmatch(r"[0-9][A-Za-z0-9.!+_]*", version) or name in lines):
-            raise ValueError(f"Cannot lock the resolved wheel {file.name}.")
-        with file.open("rb") as source:
-            digest = file_digest(source, "sha256").hexdigest()
-        lines[name] = f"{name}=={version} --hash=sha256:{digest}"
-    if not lines:
-        raise ValueError("No wheels were resolved for the Sci Manager profile.")
-    lock.write_text("\n".join(lines[name] for name in sorted(lines)) + "\n", encoding="ascii")
-    cache = sci_root.resolve() / "wheels"
-    if cache.resolve() == cache:
-        try:
-            cache.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return
-        for file in wheels.glob("*.whl"):
-            try:
-                (cache / file.name).hardlink_to(file)
-            except OSError:
-                # The staged wheel remains available if this cache is on another volume.
-                continue
-
-
-def _prepare_managed(seed: Path, app_root: Path, sci_root: Path, frontend: str, rules: RuntimePolicy, *,
-                     profile: str, log_path: Path, wheelhouse: Path | None, report, stop) -> Path:
-    base = compatible_seed(seed, sci_root, rules)
-    info = environment_info(base)
-    version = info.get("python", "")
-    if not satisfies(version, rules.python):
-        raise ValueError("Could not determine the Python release for Sci Manager.")
-    needs_tk = frontend == "tkinter"
-    if not rules.packages:
-        report("manager")
-        python = ensure_managed_runtime(sci_root, profile, base, version, needs_tk=needs_tk)
-    else:
-        with TemporaryDirectory(dir=log_path.parent, prefix="sci-manager-") as temp:
-            work = Path(temp)
-            wheels = work / "wheels"
-            wheels.mkdir()
-            lock = work / "requirements.lock"
-            resolver = base
-            if "pip" not in info:
-                env = work / "resolver"
-                _run([str(base), "-m", "venv", str(env)], log_path, stop=stop)
-                resolver = _python(env)
-            report("pip")
-            options, env = _pip_options(app_root, sci_root, wheelhouse)
-            # Resolve the full dependency graph for the pinned Python release,
-            # including packages already present in the resolver's interpreter.
-            _run([str(resolver), "-m", "pip", "download", "--no-cache-dir", "--dest", str(wheels),
-                  *options, "--", *rules.packages], log_path, env=env, stop=stop, report=report)
-            _wheel_lock(wheels, lock, sci_root)
-            report("manager")
-            python = ensure_managed_runtime(sci_root, profile, base, version, needs_tk=needs_tk, lock=lock, wheels=wheels)
-    report("verify")
-    if not _probe(python, rules.packages, frontend, python_range=rules.python, stop=stop, log_path=log_path):
-        raise ValueError("The Sci Manager profile failed Raman's dependency check.")
-    return python
-
-
 def prepare_runtime(
     seed: Path, *, app_root: Path, sci_root: Path, frontend: str,
     log_path: Path, wheelhouse: Path | None = None,
@@ -450,21 +492,8 @@ def prepare_runtime(
     if frontend == "tkinter" and features is None and not rules.plugins:
         rules = replace(rules, packages=[])
     profile = runtime_profile(frontend, rules)
-    ready = _find_ready(sci_root, frontend, rules, profile=profile, stop=stop, log_path=log_path)
-    if (prefer_manager or ready is None) and manager_can_assemble(sci_root, profile):
-        if ready is not None and ready == managed_runtime(sci_root, profile):
-            return ready
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            return _prepare_managed(seed, app_root, sci_root, frontend, rules, profile=profile,
-                                    log_path=log_path, wheelhouse=wheelhouse, report=report, stop=stop)
-        except InterruptedError:
-            raise
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            with log_path.open("a", encoding="utf-8") as log:
-                print(f"Could not prepare profile {profile} with Sci Manager: {exc}", file=log)
-            if ready is None and rules.packages:
-                raise ValueError(f"Sci Manager could not prepare {profile}: {exc}") from exc
+    ready = _find_ready(sci_root, frontend, rules, profile=profile, stop=stop, log_path=log_path,
+                        reuse=not prefer_manager and frontend != "core")
     if ready:
         return ready
     if frontend == "tkinter" and not rules.packages:
@@ -472,12 +501,12 @@ def prepare_runtime(
     log_path.parent.mkdir(parents=True, exist_ok=True)
     sci_root.mkdir(parents=True, exist_ok=True)
     try:
-        with _setup_lock(log_path.parent if sys.platform == "darwin" else sci_root):
+        with _setup_lock(log_path.parent if sys.platform in ("win32", "darwin") else sci_root):
             created = None
             try:
                 # Other shared environments can be reused, but are never pip targets on macOS.
                 candidates = (_python(root) for root in _candidate_roots(sci_root)
-                              if sys.platform != "darwin" or root == sci_root / "env")
+                              if sys.platform not in ("win32", "darwin") or root == sci_root / "env")
                 python = next((path for path in candidates
                                if satisfies(environment_info(path).get("python", ""), rules.python)), None)
                 if python is None:
@@ -498,5 +527,7 @@ def prepare_runtime(
             finally:
                 if created is not None:
                     _discard_new_env(created, sci_root)
+    except PackageNetworkError:
+        raise
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise ValueError(f"Could not prepare the shared Sci environment: {exc}. See {log_path}.") from exc

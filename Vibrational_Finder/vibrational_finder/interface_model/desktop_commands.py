@@ -36,6 +36,9 @@ def _element(value):
     return type(value) is str and value in ELEMENT_SYMBOLS
 
 
+REQUEST_ID = "raman.desktop.request"
+
+
 PLUGIN_MENUS = {
     "file": (Command.PLUGIN_EXPORT,),
     "tools": (Command.PLUGIN_ANALYSIS, Command.CANCEL_PLUGIN_ANALYSIS),
@@ -91,7 +94,7 @@ def register_requests(app, target, spec, edits):
         *spec.toolbar.buttons, *spec.toolbar.attached_buttons, *spec.plot_controls.toggles,
         spec.project_add_series, *spec.project_order_buttons,
     )})
-    receipt = SchemaRef("raman.desktop.request", 1)
+    receipt = SchemaRef(REQUEST_ID, 1)
     app.schemas.register(SchemaDescriptor(receipt, "Accepted desktop command", "json"))
     schemas = {}
     for command in Command:
@@ -107,7 +110,7 @@ def register_requests(app, target, spec, edits):
 
         def prepare(state, params, action=key):
             value = json.loads(params.payload) if params is not None else None
-            ref = RevisionRef(ObjectId("raman.desktop.request"), RevisionId(uuid4().hex))
+            ref = RevisionRef(ObjectId(REQUEST_ID), RevisionId(uuid4().hex))
             snapshot = Snapshot(receipt, json.dumps([action, value]).encode())
             return ProjectChange(state.revision, select=(ref,), revisions=(ObjectRevision(ref, snapshot),))
 

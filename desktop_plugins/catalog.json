@@ -6,7 +6,7 @@
       "id": "raman.ru",
       "version": "1.0.0",
       "name": "Русский язык",
-      "host": "1.0.6",
+      "host": "1.1.0",
       "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json",
       "bundled": true
     },
@@ -14,9 +14,18 @@
       "id": "raman.qt",
       "version": "1.0.0",
       "name": "Raman · Qt",
-      "host": "1.0.6",
+      "host": "1.1.0",
       "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json",
       "bundled": true
+    },
+    {
+      "id": "raman-publication",
+      "name": "Raman · Spectra from published data",
+      "version": "0.1.4",
+      "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json",
+      "url": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip",
+      "size": 33639,
+      "sha256": "35fb9e5daee5b1fde247e72ba167eed719ffe97ea1b20fae4493499ede2a02e7"
     }
   ]
 }

@@ -1,8 +1,9 @@
 """Project-wide undo. Core owns the immutable project. RPFF is an asynchronous recovery copy."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import closing, ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
+from pathlib import Path
 from vibrational_finder.io import project_sqlite as codec
 import logging
 import sqlite3
@@ -41,6 +42,12 @@ def recover_document():
                 save_project(state, path, overwrite=False)
                 load_project(path)
                 marker.unlink()
+                # The verified recovered project is now the durable copy.
+                for temporary in (root / "changes.rpff", root / "undo.db"):
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        logging.warning("Could not remove recovered working file %s", temporary)
                 return path
         except sqlite3.OperationalError:
             continue
@@ -151,6 +158,40 @@ class _Reader(codec._Reader):
         return raw
 
 
+@dataclass(frozen=True)
+class HistoryTransfer:
+    """Detached Save As plan. Deleted content stays private to this workspace."""
+    path: Path
+    assets: tuple
+    cubes: tuple
+    axes: tuple
+    pending: Future | None
+
+    def stage(self):
+        # Drain readers of the old file on the save worker. Recovery failure
+        # must not prevent an explicit save from rescuing the current revision.
+        if self.pending is not None:
+            wait((self.pending,))
+        # Stream only file-backed objects missing from the new snapshot. The
+        # temporary store has no project roots and survives recovery resets.
+        if not (self.assets or self.cubes or self.axes):
+            return
+        if not self.path.exists():
+            try:
+                codec.initialize(self.path)
+            except OSError:
+                self.path.unlink(missing_ok=True)
+                raise
+        with codec._transaction(self.path, write=True) as tx, ExitStack() as stack:
+            writer = codec._Writer(tx, self.path, stack)
+            for asset in self.assets:
+                asset.copy_to(writer)
+            for data in self.cubes:
+                writer.map_blocks(data)
+            for keys, source, count in self.axes:
+                writer.axis(codec._DeferredAxis.deferred(source, keys, count))
+
+
 class DocumentHistory:
     def __init__(self, session, state, root, contexts, revisions):
         self.session = session
@@ -164,12 +205,15 @@ class DocumentHistory:
         self.known = set()
         self.recovery = False
         self.deferred = {}
+        self._revision_axes = {}
         self.archives = {}
         self.copied_assets = set()
         contexts.callback(self.archives.clear)
         self.cubes = {}
         self.tail = None
         self.pending = {}
+        self.persisted = set()
+        self.rebuild = False
         self.copied = set()
         self.copied_axes = set()
         self.token = None
@@ -216,6 +260,7 @@ class DocumentHistory:
         return self._change(state.revision, blocks, root, kind)
 
     def edit(self, key, snapshot, expected):
+        previous = self.entry()["root"]
         self.session.invoke(key, uuid4().hex, expected, snapshot)
         entry = self.entry()
         reader = _Reader(self)
@@ -223,6 +268,8 @@ class DocumentHistory:
         sections = json.loads(reader.get(root))
         added = {k: reader.get(k) for k in (root, *sections.values()) if k not in self.known}
         self.known.update(added)
+        # Workspace-only edits leave the trace objects unchanged.
+        self._revision_axes[root] = self._revision_axes[previous]
         self._schedule(entry, added)
         from vibrational_finder.interface_model.workspace_actions import VISIBILITY, UI_FIELDS
         if key == VISIBILITY:
@@ -248,6 +295,7 @@ class DocumentHistory:
         self.known.update(blocks.added)
         self.cubes.update(blocks.sources_by_id)
         self.deferred.update(blocks.deferred)
+        self._revision_axes[root] = tuple(blocks.deferred)
         if kind == "open" or not self.recovery:
             self.pending.update(blocks.added)
         else:
@@ -261,9 +309,46 @@ class DocumentHistory:
             return "pending"
         return "failed" if self.tail.exception() is not None else "durable"
 
-    def rebind_assets(self, saved):
-        for key, items in self.archives.items():
-            self.archives[key] = tuple(saved.get(a, a) for a in items)
+    def prepare_transfer(self, snapshot):
+        private = self.path.with_name("undo.db")
+        # Unpublished imports already have independent immutable backing.
+        def external(item):
+            return isinstance(item.source, Path) and item.source != private
+
+        included = set(snapshot.plugin_data)
+        maps = {layer.data.revision for layer in snapshot.maps}
+        axes = {axis.keys for axis in codec.deferred_axes(snapshot)}
+        return HistoryTransfer(
+            private,
+            tuple(dict.fromkeys(a for items in self.archives.values() for a in items
+                                if external(a) and a not in included)),
+            tuple(data for key, data in self.cubes.items() if external(data) and key not in maps),
+            tuple((keys, source, count) for keys, (source, count) in self.deferred.items()
+                  if source != private and keys not in axes and not self.known.issuperset(keys)),
+            self.tail,
+        )
+
+    def bind_saved(self, snapshot, transfer):
+        """Switch sources only after both writes succeed, preserving concurrent edits."""
+        assets = {a: a for a in snapshot.plugin_data}
+        maps = {layer.data.revision: layer.data for layer in snapshot.maps}
+        if transfer is not None:
+            # A queued recovery may still hold readers for the previous file.
+            # It must release them before the caller can move or delete it.
+            if self.tail is not None and self.tail is not transfer.pending:
+                wait((self.tail,))
+            assets.update((a, replace(a, source=transfer.path)) for a in transfer.assets)
+            maps.update((data.revision, replace(data, source=transfer.path)) for data in transfer.cubes)
+            for keys, _, count in transfer.axes:
+                self.deferred[keys] = transfer.path, count
+            for axis in codec.deferred_axes(snapshot):
+                self.deferred[axis.keys] = axis.path, axis.count
+            self.deferred = {keys: src for keys, src in self.deferred.items()
+                             if not self.known.issuperset(keys)}
+        if assets:
+            for key, items in self.archives.items():
+                self.archives[key] = tuple(assets.get(a, a) for a in items)
+        self.cubes.update(maps)
 
     def _assets(self, sections):
         return self.archives[sections["plugin_data"]] if "plugin_data" in sections else ()
@@ -284,7 +369,8 @@ class DocumentHistory:
         if sources is None:
             sources = {row[0]: self.cubes[row[0]] for row in self._maps(reader, sections)}
 
-        axes = self.deferred.copy()
+        axes = {keys: self.deferred[keys] for keys in self._revision_axes[entry["root"]]
+                if keys in self.deferred and not self.known.issuperset(keys)}
 
         def publish():
             if added:
@@ -333,6 +419,16 @@ class DocumentHistory:
             self.saved = content
             if latest == content:
                 self.marker.unlink(missing_ok=True)
+                # This runs on the same queue as recovery writes. Keep undo in
+                # Core and repopulate the disk copy only after another edit.
+                self.path.unlink(missing_ok=True)
+                self.current = self.token = None
+                self.copied.clear()
+                self.copied_assets.clear()
+                self.copied_axes.clear()
+                self.persisted.update(self.pending)
+                self.pending.clear()
+                self.rebuild = True
             elif pending is not None and pending.exception() is not None:
                 raise RuntimeError("The newer recovery copy was not saved.")
             else:
@@ -350,6 +446,9 @@ class DocumentHistory:
             if self.token is not None:
                 tx.generation("head", expected=self.token)
             writer = codec._Writer(tx, self.path, stack)
+            if self.rebuild:
+                for key in self.persisted:
+                    writer.put(self.revisions.get(self.block_ref(key)).snapshot.payload)
             for raw in self.pending.values():
                 writer.put(raw)
             for keys, (path, count) in axes.items():
@@ -363,7 +462,9 @@ class DocumentHistory:
                     asset.copy_to(writer)
             token = codec.publish(tx, entry["root"])
             number = codec._version(tx)[0]
+        self.persisted.update(self.pending)
         self.pending.clear()
+        self.rebuild = False
         self.copied_assets.update((a.info.sha256, a.keys) for a in assets)
         self.copied.update(sources)
         self.copied_axes.update(axes)

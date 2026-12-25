@@ -39,6 +39,10 @@ def load_messages(root: Path, sci: Path, *, acquire=False) -> dict[str, str]:
             raise ValueError("Invalid language package.") from exc
     if not isinstance(data, dict) or not data or not all(isinstance(v, str) for v in data.values()):
         raise ValueError("Invalid language dictionary.")
+    # A newer shell can introduce labels before the pinned language pack is updated.
+    fallback = Path(__file__).with_name("ru_fallback.txt")
+    if fallback.is_file():
+        data = {**json.loads(fallback.read_text(encoding="utf-8")), **data}
     return data
 
 
@@ -52,6 +56,10 @@ def _initial_messages():
 
 
 _MESSAGES = _initial_messages()
+
+
+def current_language():
+    return "ru" if _MESSAGES else "en"
 
 
 def tr(text: str, *, context: str = "") -> str:

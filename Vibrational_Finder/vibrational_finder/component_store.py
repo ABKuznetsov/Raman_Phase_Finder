@@ -8,17 +8,21 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from zipfile import ZipFile, BadZipFile
 
-from .core.app_paths import host_root, raman_profile_root, sci_runtime_root
+from .core.app_paths import host_root, raman_profile_root, sci_runtime_root, shared_updates, shared_archive
 from .core.scientific_core_runtime import BUNDLED_CORE, BUNDLED_DIGEST, CORE_VERSION
 from .metadata import APP_VERSION, HOST_VERSION
 
 PARTS = ("shell", "core")
-BASE = {"shell": HOST_VERSION, "core": BUNDLED_CORE}
+# Older launchers pass only the host version when mounting a downloaded shell.
+BASE = {"shell": os.environ.get("RAMAN_BUNDLED_SHELL",
+                                HOST_VERSION if "RAMAN_HOST_VERSION" in os.environ else APP_VERSION),
+        "core": BUNDLED_CORE}
 RUNNING = {"shell": APP_VERSION, "core": CORE_VERSION}
 LIMIT = {"shell": 24 << 20, "core": 8 << 20}
 VERSION = re.compile(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:(a|b|rc|\.post)(\d{1,6}))?", re.ASCII)
@@ -86,11 +90,14 @@ class Pin:
 
     @property
     def path(self):
-        return folder() / self.digest / self.name
+        legacy = folder() / self.digest / self.name
+        if shared_updates() and not legacy.is_file():
+            return host_root() / "layers" / self.part / self.digest / "package.whl"
+        return legacy
 
     @property
     def source(self):
-        return self.path.parent / "Vibrational_Finder"
+        return folder() / self.digest / "Vibrational_Finder"
 
     def verify(self):
         if self.path.is_symlink() or self.path.stat().st_size > LIMIT[self.part]:
@@ -103,6 +110,8 @@ class Pin:
     def _tree(self, destination=None):
         # Never import a stale, modified or extra file from a cached shell.
         base = destination or self.source
+        if base.resolve() != base.absolute():
+            raise ValueError("Invalid shell directory")
         expected = set()
         with ZipFile(self.path) as archive:
             members = archive.infolist()
@@ -132,9 +141,16 @@ class Pin:
     def stage(self, payload):
         if len(payload) > LIMIT[self.part] or sha256(payload).hexdigest() != self.digest:
             raise ValueError("SHA-256 mismatch")
-        atomic(self.path, payload)
+        if self.path.name != "package.whl":
+            atomic(self.path, payload)
+        elif not self.path.exists():
+            with tempfile.TemporaryDirectory(dir=folder()) as directory:
+                temp = Path(directory) / self.name
+                temp.write_bytes(payload)
+                shared_archive("layers", self.part, self.digest, self.digest, source=temp)
         if self.part == "shell" and not self.source.exists():
-            with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
+            self.source.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=self.source.parent) as temp:
                 tree = Path(temp) / "source"
                 self._tree(tree)
                 tree.rename(self.source)
@@ -169,8 +185,19 @@ def pin(data, part, field="selected"):
     return value
 
 
+def launch_pin(data, part):
+    item = pin(data, part)
+    # Older 1.0.6 preview shells override only some Qt modules. Pairing these
+    # with a new renderer breaks import of the shared panel API on startup.
+    if (item and part == "shell" and version_key(HOST_VERSION) >= version_key("1.0.6") and
+            version_key(item.version) < max(version_key("1.0.6.post8"), version_key(BASE["shell"])) and
+            (host_root() / "toolkit/installer.ini").is_file()):
+        return None
+    return item
+
+
 def selected(part):
-    item = pin(state(), part)
+    item = launch_pin(state(), part)
     return item.version if item else BASE[part]
 
 
@@ -178,6 +205,7 @@ def _apply(env, pins):
     shell, core = pins["shell"], pins["core"]
     env["RAMAN_HOST_ROOT"] = str(host_root())
     env["RAMAN_HOST_VERSION"] = HOST_VERSION
+    env["RAMAN_BUNDLED_SHELL"] = BASE["shell"]
     env["RAMAN_BUNDLED_CORE"] = json.dumps([BUNDLED_CORE, BUNDLED_DIGEST])
     env.pop("RAMAN_CORE_PIN", None)
     if core:
@@ -192,7 +220,7 @@ def configure_launch(env):
     try:
         data = state(strict=True)
         for part in PARTS:
-            item = pin(data, part)
+            item = launch_pin(data, part)
             if item:
                 item.verify()
             pins[part] = item
@@ -215,6 +243,7 @@ require_scientific_core()
 from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.apps.frontend_session import FrontendSession
 from vibrational_finder.io.project_io import load_project
+from vibrational_finder.scientific_results_controller import ScientificResultsController
 from vibrational_finder import component_store, component_updates
 with tempfile.TemporaryDirectory() as work:
     os.environ["IR_RAMAN_SCI_ROOT"] = work
@@ -223,8 +252,13 @@ with tempfile.TemporaryDirectory() as work:
     path = Path(work) / "sample.xy"
     path.write_text("100 7\\n200 15\\n300 4\\n")
     with FrontendSession([str(path)], None) as host:
+        results = ScientificResultsController(host._document)
+        source = results.capture_spectrum(host._document.active_spectrum().id)
+        maximum, _ = results.summarize_spectrum(source)
         saved = host._document.prepare_save(path.with_suffix(".rpff"), overwrite=False).write()
-        if list(load_project(saved).raman_spectra[0].y) != [7,15,4]:
+        state = load_project(saved)
+        if (list(state.raman_spectra[0].y) != [7,15,4] or
+                not any(a.ref == maximum and a.payload.value == 15 for a in state.artifacts)):
             raise ValueError("Project round trip failed")
 """
 
@@ -243,24 +277,84 @@ def _probe(pins):
         raise ValueError("Compatibility check failed. " + result.stderr.decode(errors="replace")[-240:])
 
 
-def change(part, action, item=None, payload=None):
+def change(part, action, item=None, payload=None, *, source=None, keep_previous=True):
     if part not in PARTS:
         raise ValueError("Unknown component")
     with _lock():
-        data = state()
-        current = pin(data, part)
+        data = state(strict=True)
+        current = launch_pin(data, part)
+        old = data.get(part, {})
         if action == "install":
             if item.part != part or version_key(item.version) <= version_key(selected(part)):
                 raise ValueError("This release is no longer newer.")
             item.stage(payload)
         elif action == "rollback" and "previous" in data.get(part, {}):
+            requested = item
             item = pin(data, part, "previous")
+            if payload is not None:
+                if requested != item or item is None:
+                    raise ValueError("The previous version changed.")
+                item.stage(payload)
+            source = old.get("previous_source")
         elif action == "reset":
             item = None
         else:
             raise ValueError("No previous version")
-        pins = {k: item if k == part else pin(data, k) for k in PARTS}
+        pins = {k: item if k == part else launch_pin(data, k) for k in PARTS}
         _probe(pins)
         data[part] = {"selected": asdict(item) if item else None,
-                      "previous": asdict(current) if current else None}
+                      "previous": asdict(current) if current else None,
+                      "source": source, "previous_source": old.get("source")}
+        # A running process may still import files from the previous directory.
+        # Only retire explicitly declined copies after a successful restart.
+        retired = old.get("retired", [])
+        if current and not keep_previous:
+            if not old.get("source") and part == "core":
+                raise ValueError("No verified download link for this Core version. Keep a local copy.")
+            if not old.get("source"):
+                from .metadata import GITHUB_URL
+                data[part]["previous_source"] = [f"{GITHUB_URL}/releases/download/v{current.version}/{current.name}",
+                                                  current.path.stat().st_size]
+            retired = [*retired, asdict(current)]
+        data[part]["retired"] = [entry for entry in retired if entry != data[part]["selected"]]
         atomic(folder() / "active.json", json.dumps(data).encode())
+
+
+def retire_downloads():
+    """Keep bundled files, the running version and everything outside verified release trees."""
+    with _lock():
+        data = state(strict=True)
+        changed = False
+        for part in PARTS:
+            record = data.get(part, {})
+            selected_pin = pin(data, part)
+            if RUNNING[part] != (selected_pin.version if selected_pin else BASE[part]):
+                continue
+            for entry in list(record.get("retired", ())):
+                old = Pin(**entry)
+                root = old.path.parent
+                if (old.part != part or old.version == RUNNING[part] or root.resolve() != root.absolute()
+                        or (selected_pin and old.digest == selected_pin.digest)):
+                    continue
+                if old.path.exists():
+                    old.verify()
+                    if old.path.name == "package.whl":
+                        try:
+                            shared_archive("layers", part, old.digest, old.digest)
+                        except OSError:
+                            # Do not keep asking for elevation on each startup.
+                            record["retired"].remove(entry)
+                            changed = True
+                            continue
+                    else:
+                        old.path.unlink()
+                    if part == "shell":
+                        shutil.rmtree(old.source)
+                    try:
+                        old.source.parent.rmdir()
+                    except OSError:
+                        pass
+                record["retired"].remove(entry)
+                changed = True
+        if changed:
+            atomic(folder() / "active.json", json.dumps(data).encode())

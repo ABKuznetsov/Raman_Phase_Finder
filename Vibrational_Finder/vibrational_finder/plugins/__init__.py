@@ -208,10 +208,10 @@ class PluginRegistry:
 
 
 @lru_cache(maxsize=1)
-def plugin_session() -> tuple[PluginRegistry, tuple[PluginLoadIssue, ...]]:
+def _session():
     from vibrational_finder.core.app_paths import app_data_root
     from vibrational_finder.plugins import bundled
-    from vibrational_finder.plugins.installed_loader import PluginLoadIssue, load_installed_plugins
+    from vibrational_finder.plugins.installed_loader import PluginSession
     from vibrational_finder.plugins.package_store import PluginStore
 
     registry = PluginRegistry()
@@ -219,11 +219,23 @@ def plugin_session() -> tuple[PluginRegistry, tuple[PluginLoadIssue, ...]]:
         if package.ispkg:
             module = import_module(f"{bundled.__name__}.{package.name}")
             registry.register(module.PLUGIN)
-    store = PluginStore(app_data_root() / "plugins")
-    issues = load_installed_plugins(store, registry)
-    if not any(issue.plugin_id == "" for issue in issues):
-        issues += tuple(PluginLoadIssue(ident, message) for ident, message in store.cleanup_inactive())
-    return registry, issues
+    return PluginSession(PluginStore(app_data_root() / "plugins"), registry)
+
+
+def prepare_desktop_plugins():
+    """Register project readers and numerical methods before opening any documents."""
+    session = _session()
+    session.start(defer_ui=True)
+    return session
+
+
+def plugin_session() -> tuple[PluginRegistry, tuple[PluginLoadIssue, ...]]:
+    session = _session()
+    session.start()
+    return session.registry, session.issues
+
+
+plugin_session.cache_clear = _session.cache_clear
 
 
 def get_registry() -> PluginRegistry:

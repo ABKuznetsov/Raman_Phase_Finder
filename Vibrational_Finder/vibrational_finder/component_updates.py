@@ -23,7 +23,7 @@ from . import component_store as store
 from .apps.distribution import Asset, offline
 from .core.app_paths import host_root, raman_profile_root, sci_runtime_root
 from .interface_model.language import tr
-from .metadata import GITHUB_REPOSITORY, GITHUB_URL, HOST_VERSION, UPDATE_MANIFEST_URL
+from .metadata import GITHUB_REPOSITORY, GITHUB_URL, HOST_VERSION, MIN_SHELL_HOST, UPDATE_MANIFEST_URL
 from .runtime_compat import satisfies
 
 SHELL_INDEX = f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/main/toolkit/updates/layers.json"
@@ -99,7 +99,7 @@ class Release:
         if not valid and not (self.pin == _MIRROR and self.url == _MIRROR_URL):
             raise ValueError("Invalid release URL")
 
-    def install(self):
+    def verified_payload(self):
         try:
             payload = _get(self.url, self.size)
         except _NETWORK:
@@ -123,7 +123,38 @@ class Release:
                 raise ValueError("Incompatible wheel metadata")
             if self.pin.part == "core" and any(not m.filename.startswith(("scientific_core/", info)) for m in members):
                 raise ValueError("Invalid Scientific Core package")
-        store.change(self.pin.part, "install", self.pin, payload)
+        return payload
+
+    def install(self, *, keep_previous=True):
+        store.change(self.pin.part, "install", self.pin, self.verified_payload(),
+                     source=[self.url, self.size], keep_previous=keep_previous)
+
+
+def rollback(part):
+    record = store.state(strict=True)
+    previous = store.pin(record, part, "previous")
+    if previous and not previous.path.is_file():
+        source = record[part].get("previous_source")
+        if not source:
+            raise ValueError(text("No download link for this version.", "Нет ссылки на эту версию."))
+        release = Release(previous, *source, "")
+        store.change(part, "rollback", previous, release.verified_payload())
+    else:
+        store.change(part, "rollback")
+
+
+def retention_question(part):
+    data = store.state()
+    current = store.pin(data, part)
+    if not current or (part == "core" and not data[part].get("source")):
+        return ""
+    warning = text(" Removing a shared archive affects all accounts and requires administrator approval.",
+                   " Удаление общего пакета затрагивает все учётные записи и потребует прав администратора."
+                   ) if current.path.name == "package.whl" else ""
+    return text(f"Keep {current.version} for offline rollback? If you choose No, rollback will require a download "
+                "and the original release must still be available.",
+                f"Оставить {current.version} на диске для отката без интернета? Если выбрать «Нет», "
+                "при откате понадобится скачать эту версию, пока она доступна.") + warning
 
 
 def compatible(requirements):
@@ -178,15 +209,18 @@ def lookup(part):
         return plugin_updates()
     current = store.version_key(store.selected(part))
     if part == "shell":
-        offer = _installer_offer() if (host_root() / "toolkit/components.json").is_file() else None
-        if offer:
-            return offer
+        # Compare the native launcher, never the version of a staged updater.
+        host = store.version_key(HOST_VERSION)
+        if host < store.version_key(MIN_SHELL_HOST):
+            return _installer_offer()
         catalog = json.loads(_get(SHELL_INDEX, 2 << 20))
         if catalog["app_id"] != "ir_raman_phase_finder" or catalog["manifest_version"] != 1:
             raise ValueError("Invalid Raman catalogue")
         entry = catalog["shell"]
         if entry.get("installer_bridge"):
             return None
+        if host < store.version_key(entry.get("minimum_host", MIN_SHELL_HOST)):
+            return _installer_offer()
         if entry["host_api"] != 1 or entry["sdk_api"] != 1:
             raise ValueError(text("New installer required", "Нужен новый установщик"))
         pin = store.Pin("shell", entry["version"], entry["sha256"])
@@ -223,6 +257,31 @@ def lookup(part):
         description = catalog["info"].get("description") or ""
         return Release(best.pin, best.url, best.size, description[:4096])
     return best
+
+
+def update_cli(*, install, keep_previous=None):
+    """Use the same version selection, verification and rollback store as both desktops."""
+    current = store.selected("shell")
+    offer = lookup("shell")
+    if offer is None:
+        print(f"Raman {current} is up to date.")
+        return 0
+    native = isinstance(offer, Installer)
+    name = offer.asset.name if native else offer.pin.name
+    print(f"Raman {HOST_VERSION if native else current} -> {name}")
+    if install:
+        if not (host_root() / "toolkit/components.json").is_file():
+            raise ValueError("Run the update from an installed copy of Raman.")
+        if native:
+            offer.install()
+        else:
+            question = retention_question("shell")
+            if question and keep_previous is None and sys.stdin and sys.stdin.isatty():
+                print(question + " [Y/n]", file=sys.stderr, flush=True)
+                keep_previous = input().strip().casefold() not in ("no", "n", "н", "нет")
+            offer.install(keep_previous=keep_previous is not False)
+        print("Confirm installation in your system." if native else "Restart Raman to use the updated shell.")
+    return 0
 
 
 def _settings():
@@ -349,7 +408,7 @@ class Controller:
         for part in self.pending:
             self.errors[part] = text("Timed out", "Время ожидания истекло")
         self.pending.clear()
-        # Prefer a complete application upgrade over independent component offers.
+        # Keep the order stable regardless of which background check finished first.
         self.offers = {k: self.offers[k] for k in PARTS if k in self.offers}
         if self.manual or (self.offers and preferences().get("startup", True)):
             self.present()
@@ -359,7 +418,7 @@ class Controller:
             self.generation += 1
             self.pending.clear()
 
-    def change(self, part, action):
+    def change(self, part, action, *, keep_previous=True):
         if self.busy or self.pending or not self.installed:
             return
         offer = self.offers.get(part)
@@ -371,7 +430,12 @@ class Controller:
         def work():
             try:
                 if action == "install":
-                    offer.install()
+                    if isinstance(offer, Release):
+                        offer.install(keep_previous=keep_previous)
+                    else:
+                        offer.install()
+                elif action == "rollback":
+                    rollback(part)
                 else:
                     store.change(part, action)
                 result.put("")

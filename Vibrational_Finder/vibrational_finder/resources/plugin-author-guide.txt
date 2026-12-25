@@ -138,6 +138,25 @@ release, API and declared (slot, id) items must exactly match the manifest.
   package (optionally with workflows); workflow-only uses "restart".
   A PanelDescriptor has no default shortcut. Open it via OpenPanel or a
   workspace. Set target_id="sidebar.processing" only for a Processing shortcut.
+  For a persistent right-hand tab in Qt and Tk use target_id="sidebar.tab"
+  with ui.panel.add. Actions on that tab may also declare ChoiceParameter
+  (a tuple of allowed strings and its default) and FileParameter (extensions
+  without dots). A file path is supplied only after an explicit user choice.
+  Return ShowPanelTable(panel_id, caption, columns, rows) to display up to
+  2,000 rows of plain text in that tab. Use immutable tuples and up to 8 columns.
+  Supply a plot_layer_id from the same result and one PlotRowPoint(x, y,
+  label_index) per row for two-way selection. Keep full precision, set y=None
+  for positions only. label_index is optional and indexes PlotLayerData.labels.
+  PlotLabel(mode=True, ...) uses the mode visibility switch for text and
+  the assignment visibility switch for assignment and optional assignment_ru.
+  low_area_rows lists the zero-based indices with known areas below 1% of
+  the maximum before rounding. Filtering never removes rows from the result.
+  Set reference_json to a complete Raman v2 card to offer review in the
+  User Library and .rref export. The user chooses where and whether to save.
+  Omit local paths and unrelated project data from this portable result.
+  With data.spectrum.selected.read the context includes spectrum_id and
+  spectrum_name. With data.project.results.publish use storage.publish(...,
+  link_selected=True) for host-stamped spectrum ID and input digest.
 - Action capabilities: optional "data.spectrum.selected.read" or
   "data.bands.selected.read" supply selected science data when granted.
   "data.artifacts.references.read" exposes allowed saved artifact handles.

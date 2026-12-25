@@ -17,7 +17,8 @@ _STANDARD = ARTIFACT_KINDS | {"map", "raman_maps", "spectra", "artifacts", "rama
 
 
 class StorageSession:
-    def __init__(self, authorization, assets, guard):
+    def __init__(self, authorization, assets, guard, *, selected=None):
+        self.selected = selected
         self.method = authorization.method
         self.guard = guard
         self.allowed = {s for s in PROJECT_SCOPES if authorization.allows(s)}
@@ -86,13 +87,20 @@ class _Handle:
         session.guard()
         return session
 
-    def publish(self, title, payload, *, inputs=(), parameters=None):
+    def publish(self, title, payload, *, inputs=(), parameters=None, link_selected=False):
         session = self._require(PROJECT_PUBLISH)
+        provenance = {}
+        if link_selected:
+            from vibrational_finder.plugin_host.background_history import background_input_digest
+            selected = session.selected
+            if not selected or not selected.spectrum_id or selected.spectrum is None:
+                raise PermissionError("Linking a result requires permission to read the selected spectrum.")
+            provenance = dict(source_spectrum_id=selected.spectrum_id, input_digest=background_input_digest(selected.spectrum))
         if len(session.results) >= MAX_SCIENTIFIC_ARTIFACTS:
             raise ValueError("Too many scientific results.")
         ref = ArtifactRef(artifact_kind(payload), new_project_object_id("artifact"))
         result = ScientificArtifact(ref, title, session.method, payload, inputs=inputs,
-                                    parameters={} if parameters is None else parameters)
+                                    parameters={} if parameters is None else parameters, **provenance)
         self._require(PROJECT_PUBLISH)
         session.results.append(result)
         session.changed = True

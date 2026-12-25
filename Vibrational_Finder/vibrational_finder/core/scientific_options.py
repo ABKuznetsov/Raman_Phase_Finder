@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import METHOD_VERSION
 from vibrational_finder.plugin_api.background import MethodRef, ParameterSpec
 
 from .gain_types import GainWindow
@@ -13,7 +13,7 @@ from .gain_types import GainWindow
 
 ARPLS_LOG10_LAMBDA = ParameterSpec("log10_lambda", "Smoothness log10(lambda)", "integer", 6, 2, 10, 1)
 ARPLS_METHOD = MethodRef("raman", "raman.baseline.arpls", "1.0.0", None)
-NATIVE_BAND_DETECTOR = MethodRef("raman", "raman.band_detection.default", APP_VERSION, None)
+NATIVE_BAND_DETECTOR = MethodRef("raman", "raman.band_detection.default", METHOD_VERSION, None)
 NATIVE_SMOOTHERS = ("savgol", "moving", "gaussian")
 NATIVE_SMOOTHING_DEFAULTS = MappingProxyType({"window": 9, "polyorder": 2, "gaussian_sigma": 1.0, "passes": 1})
 
@@ -44,7 +44,7 @@ def auto_smoothing_window(x, y) -> int:
 def native_smoothing_method(method: str) -> MethodRef:
     if method not in NATIVE_SMOOTHERS:
         raise ValueError("Unsupported built-in smoothing method.")
-    return MethodRef("raman", f"raman.smoothing.{method}", APP_VERSION, None)
+    return MethodRef("raman", f"raman.smoothing.{method}", METHOD_VERSION, None)
 
 
 @dataclass(slots=True)

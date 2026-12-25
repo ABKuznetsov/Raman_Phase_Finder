@@ -56,3 +56,13 @@ class StartupHandshake:
 
     def mark_ready(self) -> None:
         self._write(self.ready_file, "ready")
+        from vibrational_finder import component_store as store
+        from threading import Thread
+
+        def cleanup():
+            try:
+                if any(store.state().get(part, {}).get("retired") for part in store.PARTS):
+                    store.retire_downloads()
+            except Exception:
+                pass  # A busy or unverifiable version stays on disk.
+        Thread(target=cleanup, name="Raman version cleanup", daemon=True).start()

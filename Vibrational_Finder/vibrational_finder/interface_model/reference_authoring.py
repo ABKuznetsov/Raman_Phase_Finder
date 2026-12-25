@@ -55,7 +55,7 @@ BAND = (
     Field("position_cm1", "Raman shift, cm⁻¹", "required number"),
     Field("intensity", "Intensity", "number"), Field("intensity_label", "Relative intensity label"),
     Field("fwhm_cm1", "FWHM", "nonnegative"), Field("uncertainty_cm1", "Uncertainty, cm⁻¹", "nonnegative"),
-    Field("mode", "Mode"), Field("symmetry", "Symmetry"), Field("assignment", "Assignment"),
+    Field("mode", "Vibration mode"), Field("symmetry", "Symmetry"), Field("assignment", "Assignment"),
     Field("polarization", "Polarization"), Field("orientation", "Orientation"),
     Field("confidence", "Confidence"), Field("confidence_value", "Numeric confidence", "number"),
     Field("comment", "Source / comment", "multiline"), Field("profile_id", "Linked profile", "profile"), LINKS,
@@ -69,13 +69,13 @@ SOURCE = (
 FORMS = {"card": CARD, "profiles": PROFILE, "bands": BAND, "sources": SOURCE}
 TABS = (
     ("profiles", "Profiles", ("Profile ID", "Points", "Profile x unit", "Profile y unit", "Linked sources")),
-    ("bands", "Bands", ("Raman shift, cm⁻¹", "Intensity", "FWHM", "Assignment", "Linked profile", "Linked sources")),
+    ("bands", "Bands", ("Shift, cm⁻¹", "Intensity", "FWHM", "Vibration mode", "Symmetry", "Assignment", "Profiles", "Sources")),
     ("sources", "Sources", ("Source ID", "Source type", "Citation", "Source database", "DOI")),
 )
 COLLECTION_ACTIONS = {
     "profiles": (("attach", "Add spectrum…"), ("edit", "Edit…"), ("replace", "Replace spectrum…"), ("remove", "Remove")),
-    "bands": (("add", "Add…"), ("edit", "Edit…"), ("remove", "Remove")),
-    "sources": (("add", "Add…"), ("edit", "Edit…"), ("remove", "Remove")),
+    "bands": (("add", "Add band…"), ("edit", "Edit…"), ("remove", "Remove")),
+    "sources": (("add", "Add source…"), ("edit", "Edit…"), ("remove", "Remove")),
 }
 
 
@@ -160,7 +160,8 @@ class ReferenceCardDraft:
                           ", ".join(p.get("source_ids") or ())) for p in self._data[section])
         if section == "bands":
             return tuple((b.get("position_cm1"), b.get("intensity") if b.get("intensity") not in (None, "")
-                          else b.get("intensity_label"), b.get("fwhm_cm1"), b.get("assignment"), b.get("profile_id"),
+                          else b.get("intensity_label"), b.get("fwhm_cm1"), b.get("mode"), b.get("symmetry"),
+                          b.get("assignment"), b.get("profile_id"),
                           ", ".join(b.get("source_ids") or ())) for b in self._data[section])
         return tuple((s["id"], dict(SOURCE_TYPES).get(s.get("type"), s.get("type")),
                       s.get("citation"), s.get("database"), s.get("doi")) for s in self._data["sources"])

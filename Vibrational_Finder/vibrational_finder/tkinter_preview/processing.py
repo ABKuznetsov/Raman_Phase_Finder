@@ -102,6 +102,8 @@ class ProcessingPane(ttk.Frame):
         if self.section:
             self._forms[self.section.key] = {key: var.get() for key, (var, _) in self.fields.items()}
         self.section = section
+        from vibrational_finder.apps import processing_defaults
+        section = processing_defaults.editor(section)
         for widget in self.body.winfo_children():
             widget.destroy()
         _release_fields(self.fields)
@@ -141,7 +143,8 @@ class ProcessingPane(ttk.Frame):
         if section.methods:
             self.provider_combo.pack(side="left", fill="x", expand=True)
             choices(self.provider_combo, ("Built-in", *(name for name, _ in method_choices(section.methods))))
-            self.provider_combo.current(0)
+            method = processing_defaults.provider(section.key, section.methods)
+            self.provider_combo.current(section.methods.index(method) + 1 if method else 0)
         else:
             self.provider_combo.set("")
         self._choose_method()

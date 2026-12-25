@@ -2,15 +2,21 @@
 
 from dataclasses import replace
 import tkinter as tk
-from tkinter import simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+from pathlib import Path
 
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.interface_model.method_editor import editor_parameters
 from vibrational_finder.interface_model.plugin_presentation import HOST_VIEWS, PROCESSING_TARGET, panel_actions
 from vibrational_finder.interface_model.scientific_results import result_label
 from vibrational_finder.plugin_api.frontend import CANCEL_PLUGIN_ACTION, CLEAR_PLUGIN_LAYERS, RUN_PLUGIN_ACTION
+from vibrational_finder.plugin_api.ui import ChoiceParameter, FileParameter
 
-from .language import caption
+from .language import caption, choices, heading, watch
+from vibrational_finder.interface_model.plugin_presentation import (
+    filtered_panel_rows, panel_caption, panel_rows, panel_detail,
+    export_panel_reference, panel_reference,
+)
 
 
 def _enabled(widget, value):
@@ -22,6 +28,7 @@ class ScrollFrame(ttk.Frame):
         super().__init__(parent)
         canvas = tk.Canvas(self, height=height, width=200, borderwidth=0, highlightthickness=0,
                            background=ttk.Style(self).lookup("TFrame", "background"))
+        self.canvas = canvas
         scrollbar = ttk.Scrollbar(self, command=canvas.yview)
         scrollbar.pack(side="right", fill="y")
         canvas.configure(yscrollcommand=scrollbar.set)
@@ -32,6 +39,10 @@ class ScrollFrame(ttk.Frame):
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
         canvas.bind("<MouseWheel>", lambda event: canvas.yview_scroll(-int(event.delta / 120), "units"))
 
+    def reveal_result(self):
+        if self.winfo_exists():
+            self.canvas.yview_moveto(1.)
+
 
 class ParameterForm(ttk.Frame):
     def __init__(self, parent, descriptor):
@@ -39,15 +50,54 @@ class ParameterForm(ttk.Frame):
         self.descriptor = descriptor
         self.fields = {}
         self.columnconfigure(1, weight=1)
-        for row, field in enumerate(descriptor.parameters):
-            ttk.Label(self, text=field.label, wraplength=160).grid(row=row, column=0, sticky="w", padx=(0, 5))
-            editor = ttk.Spinbox(self, from_=field.minimum, to=field.maximum, increment=field.step, width=12)
-            editor.insert(0, str(field.default))
+        self.options = {}
+        self.advanced = tk.BooleanVar(self)
+        hidden = []
+        def toggle():
+            for widget in hidden:
+                widget.grid() if self.advanced.get() else widget.grid_remove()
+        row = -1
+        for field in descriptor.parameters:
+            row += 1
+            advanced = field.id in getattr(descriptor, "advanced_parameters", ())
+            if advanced and not hidden:
+                caption(ttk.Checkbutton(self, variable=self.advanced, command=toggle),
+                        "Advanced settings").grid(row=row, columnspan=2, sticky="w")
+                row += 1
+            if isinstance(field, FileParameter):
+                path = tk.StringVar(self)
+                name = tk.StringVar(self)
+                def choose(spec=field, dest=path, display=name):
+                    picked = filedialog.askopenfilename(parent=self, title=tr(spec.label),
+                                                        filetypes=[(tr(spec.label), spec.pattern)])
+                    if picked:
+                        dest.set(picked)
+                        display.set(Path(picked).name)
+                caption(ttk.Button(self, command=choose), field.label).grid(row=row, column=0, sticky="ew")
+                label = ttk.Label(self, textvariable=name, wraplength=145)
+                label.grid(row=row, column=1, sticky="w", padx=5)
+                self.fields[field.id] = path
+                if advanced:
+                    hidden.extend(self.grid_slaves(row=row))
+                continue
+            caption(ttk.Label(self, wraplength=160), field.label).grid(row=row, column=0, sticky="w", padx=(0, 5))
+            if isinstance(field, ChoiceParameter):
+                self.options[field.id] = field.choices
+                editor = choices(ttk.Combobox(self, state="readonly", width=13), field.choices)
+                editor.current(field.choices.index(field.default))
+            else:
+                editor = ttk.Spinbox(self, from_=field.minimum, to=field.maximum, increment=field.step, width=12)
+                editor.insert(0, str(field.default))
             editor.grid(row=row, column=1, sticky="ew", pady=2)
             self.fields[field.id] = editor
+            if advanced:
+                hidden.extend(self.grid_slaves(row=row))
+        toggle()
 
     def values(self):
-        return editor_parameters(self.descriptor, {key: field.get() for key, field in self.fields.items()})
+        return editor_parameters(self.descriptor, {
+            key: self.options[key][field.current()] if key in self.options else field.get()
+            for key, field in self.fields.items()})
 
 
 class ParameterPicker(simpledialog.Dialog):
@@ -94,31 +144,41 @@ class PluginPanel(ttk.Frame):
         self.actions = tuple((a.route, a.descriptor) for a in actions)
         self.buttons = {}
         self.result_buttons = []
-        ttk.Label(self, style="Title.TLabel", text=panel.title, wraplength=275).pack(fill="x", pady=2)
+        header = ttk.Frame(self)
+        header.pack(fill="x")
+        caption(ttk.Label(header, style="Title.TLabel", wraplength=230), panel.title).pack(side="left")
+        from .learning_help import plugin_help
+        plugin_help(header, panel)
         if isinstance(panel.description, str) and panel.description:
-            ttk.Label(self, text=panel.description[:2000], wraplength=275, justify="left").pack(fill="x", pady=3)
+            caption(ttk.Label(self, wraplength=285, justify="left"), panel.description[:2000]).pack(fill="x", pady=3)
         for action in actions:
             route = replace(action.route, workspace_id=workspace)
-            group = ttk.LabelFrame(self, text=action.descriptor.label, padding=5)
+            inline = panel.target_id == "sidebar.tab"
+            group = ttk.Frame(self) if inline else ttk.LabelFrame(self, text=action.descriptor.label, padding=5)
             group.pack(fill="x", pady=3)
+            plugin_help(group, action.descriptor)
             if isinstance(action.descriptor.description, str) and action.descriptor.description:
                 ttk.Label(group, text=action.descriptor.description[:2000], wraplength=260,
                           justify="left").pack(fill="x")
             form = ParameterForm(group, action.descriptor)
             form.pack(fill="x")
             error = ttk.Label(group, wraplength=260)
-            error.pack(fill="x")
 
             def invoke(selected=route, edits=form, notice=error):
                 try:
                     values = edits.values()
                 except ValueError as exc:
-                    notice.configure(text=str(exc))
+                    caption(notice, str(exc))
+                    notice.pack(fill="x")
                     return
                 receipt = owner.invoke(selected, values)
-                notice.configure(text="" if receipt else owner.desktop.status.get())
+                notice.pack_forget()
+                if not receipt:
+                    notice.configure(text=owner.desktop.status.get())
+                    notice.pack(fill="x")
 
-            button = caption(ttk.Button(group, command=invoke), "Run")
+            button = (caption(ttk.Button(group, command=invoke), action.descriptor.label) if inline
+                      else caption(ttk.Button(group, command=invoke), "Run"))
             button.pack(fill="x")
             self.buttons[action.route] = button
         for result in panel.result_views:
@@ -126,7 +186,109 @@ class PluginPanel(ttk.Frame):
                                 command=lambda selected=result: owner.show_panel_result(panel.id, selected, self))
             button.pack(fill="x", pady=2)
             self.result_buttons.append((result, button))
+        self.output = ttk.Frame(self)
+        self.hide_weak = tk.BooleanVar(self, value=False)
+        self.output.pack(fill="both", expand=True)
         self.sync(actions, owner.desktop.view)
+
+    def _export_card(self, data):
+        path = filedialog.asksaveasfilename(parent=self, title=tr("Export .rref…"),
+                                            filetypes=[("Raman", "*.rref")],
+                                            initialfile="Raman.rref", defaultextension=".rref")
+        if path:
+            try:
+                export_panel_reference(data, path)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror(tr("Export .rref…"), tr(str(exc)), parent=self)
+
+    def show_table(self, data):
+        self.data, self.table = data, None
+        plot = getattr(self.owner.desktop, "plot", None)
+        if plot is not None:
+            plot.bind_panel_table(data, self.owner.select_plot_row)
+        for child in self.output.winfo_children():
+            child.destroy()
+        watch(ttk.Label(self.output, wraplength=290, justify="left"), "result",
+              lambda obj: obj.configure(text=panel_caption(data))).pack(fill="x", pady=4)
+        if not data.rows:
+            return
+        if data.low_area_rows:
+            toggle = ttk.Checkbutton(self.output, variable=self.hide_weak, command=lambda: filter_rows())
+            caption(toggle, "Hide below 1%").pack(anchor="w", pady=2)
+        if data.reference_json:
+            options = ttk.Frame(self.output)
+            options.pack(fill="x", pady=2)
+            def review():
+                self.owner.desktop.reference_library(create=True, payload=panel_reference(data))
+            caption(ttk.Button(options, command=review), "Save as reference…").pack(side="left", fill="x", expand=True)
+            caption(ttk.Button(options, command=lambda: self._export_card(data)),
+                    "Export .rref…").pack(side="left", padx=(4, 0))
+        columns = tuple(f"col{i}" for i in range(len(data.columns)))
+        table = ttk.Treeview(self.output, columns=columns, show="headings", height=10, selectmode="browse")
+        self.table = table
+        for key, title in zip(columns, data.columns):
+            heading(table, key, title)
+            table.column(key, width=max(40, 260 // len(columns)), minwidth=32)
+        detail = ttk.Label(self.output, wraplength=310, justify="left")
+        if data.details or data.details_ru:
+            detail.pack(side="bottom", fill="x", pady=4)
+        if len(columns) > 5:
+            horizontal = ttk.Scrollbar(self.output, command=table.xview, orient="horizontal")
+            horizontal.pack(side="bottom", fill="x")
+            table.configure(xscrollcommand=horizontal.set)
+        scroll = ttk.Scrollbar(self.output, command=table.yview)
+        scroll.pack(side="right", fill="y")
+        table.configure(yscrollcommand=scroll.set)
+        table.pack(fill="both", expand=True)
+        hidden = frozenset()
+
+        def select(*_):
+            selection = table.selection()
+            index = int(selection[0]) if selection else -1
+            detail.configure(text=panel_detail(data, index))
+            if plot is not None and data.plot_points:
+                plot.select_panel_row(data, index, hidden)
+
+        def filter_rows():
+            nonlocal hidden
+            selection = table.selection()
+            hidden, current = filtered_panel_rows(data, self.hide_weak.get(), int(selection[0]) if selection else -1)
+            table.set_children("", *(str(i) for i in range(len(data.rows)) if i not in hidden))
+            if current >= 0:
+                table.selection_set(str(current))
+                table.focus(str(current))
+                table.see(str(current))
+            elif selection:
+                table.selection_remove(*selection)
+            select()
+
+        def render(obj):
+            rows = panel_rows(data)
+            for i, row in enumerate(rows):
+                if obj.exists(str(i)):
+                    obj.item(str(i), values=row)
+                else:
+                    obj.insert("", "end", iid=str(i), values=row)
+            if len(columns) > 5:
+                from tkinter.font import nametofont
+                font = nametofont("TkDefaultFont", root=obj)
+                for j, key in enumerate(columns):
+                    width = max(font.measure(obj.heading(key, "text")), max(font.measure(r[j]) for r in rows))
+                    obj.column(key, width=min(245, width + 10), minwidth=min(245, width + 10))
+            select()
+
+        watch(table, "rows", render)
+        table.bind("<<TreeviewSelect>>", select)
+        filter_rows()
+
+    def select_plot_row(self, data, index):
+        if data is not getattr(self, "data", None) or self.table is None or not self.table.winfo_exists():
+            return False
+        key = str(index)
+        self.table.selection_set(key)
+        self.table.focus(key)
+        self.table.see(key)
+        return True
 
     def sync(self, actions, view):
         available = {a.id for a in view.actions}
@@ -142,6 +304,8 @@ class PluginViews:
         self.desktop = desktop
         self.panel_host = None
         self.panel_widget = None
+        self.tabs = {}
+        self.table_selection = None
         self.workspace = None
         self.workspace_spec = None
         self.workspace_panels = []
@@ -185,7 +349,7 @@ class PluginViews:
                 for action in view.plugin_actions:
                     if action.route.target != target or action.descriptor.id not in declaration.action_ids:
                         continue
-                    native.add_command(label=action.descriptor.label, command=lambda item=action: self.ask_action(item),
+                    native.add_command(label=tr(action.descriptor.label), command=lambda item=action: self.ask_action(item),
                                        state="normal" if action.enabled and RUN_PLUGIN_ACTION in action_ids else "disabled")
         self.shortcut_menu.delete(0, "end")
         for panel in panels:
@@ -231,6 +395,9 @@ class PluginViews:
             self.desktop._submit_panel(CANCEL_PLUGIN_ACTION, targets=(view.jobs[-1].target,))
 
     def open_panel(self, key):
+        if key in self.tabs:
+            self.desktop.sidebar.tabs.select(self.tabs[key][0])
+            return
         panel = next((panel for panel in self.desktop.view.panels if panel.id == key), None)
         if panel is None:
             return
@@ -338,9 +505,41 @@ class PluginViews:
             refs = tuple(item.ref for item in view.scientific_results if item.ref.kind == result.artifact_kind)
             self._show_result(refs, result.title, parent, panel=panel)
 
+    def select_plot_row(self, data, index):
+        tab = self.tabs.get(data.panel_id)
+        if not tab or not tab[1].select_plot_row(data, index):
+            return False
+        page = tab[0]
+        self.desktop.sidebar.tabs.select(page)
+        page.after_idle(page.reveal_result)
+        return True
+
     def observe(self, view):
         self._menus(view)
         panels = {panel.id: panel for panel in view.panels}
+        notebook = self.desktop.sidebar.tabs
+        if self.table_selection != view.active_spectrum:
+            self.table_selection = view.active_spectrum
+            for _, widget in self.tabs.values():
+                for child in widget.output.winfo_children():
+                    child.destroy()
+        for key, (page, widget) in tuple(self.tabs.items()):
+            current = self._panel_actions(key)
+            if panels.get(key) != widget.panel or widget.actions != tuple((a.route, a.descriptor) for a in current):
+                if getattr(self.desktop, "plot", None) is not None:
+                    self.desktop.plot.detach_panel_table(key)
+                notebook.forget(page)
+                page.destroy()
+                del self.tabs[key]
+            else:
+                widget.sync(current, view)
+        for key, panel in panels.items():
+            if panel.target_id == "sidebar.tab" and key not in self.tabs and self._panel_actions(key):
+                page = ScrollFrame(notebook)
+                widget = PluginPanel(page.body, panel, self._panel_actions(key), self)
+                widget.pack(fill="x")
+                notebook.add(page, text=panel.title)
+                self.tabs[key] = page, widget
         if self.panel_widget is not None:
             widget = self.panel_widget
             panel = panels.get(widget.panel.id)
@@ -373,4 +572,7 @@ class PluginViews:
             return
         for key in event.panel_ids:
             self.open_panel(key)
+        for table in event.tables:
+            if table.panel_id in self.tabs:
+                self.tabs[table.panel_id][1].show_table(table)
         self._show_result(event.artifacts, tr("Plugin result"), self.desktop.root)

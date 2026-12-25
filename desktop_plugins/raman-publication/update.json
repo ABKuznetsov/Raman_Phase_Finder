@@ -1,0 +1,6 @@
+{
+  "id": "raman-publication",
+  "name": "Raman · Spectra from published data",
+  "version": "0.1.4",
+  "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json"
+}

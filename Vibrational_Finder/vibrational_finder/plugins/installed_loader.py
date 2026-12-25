@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass, replace
 import importlib
 import json
@@ -13,6 +14,7 @@ from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
+from threading import RLock
 from weakref import finalize
 
 from vibrational_finder.plugin_api.background import ParameterSpec
@@ -23,6 +25,7 @@ from vibrational_finder.plugin_api.ui import (
 )
 from vibrational_finder.plugin_api.workflow import PIPELINE_SLOT, PipelineDefinition
 from vibrational_finder.plugins import Contribution, Plugin, PluginRegistry, RegisteredContribution
+from vibrational_finder.plugins.loading import LoadObserver, PluginLoadEvent, load_observer
 from vibrational_finder.plugins.package_store import (
     ANALYSIS_LIVE_SLOTS, LIVE_PYTHON_ACTIVATIONS, PRESENTATION_LIVE_SLOTS, PYTHON_RUNTIME,
     REFRESH_ANALYSIS_METHODS, REFRESH_PRESENTATION,
@@ -160,7 +163,7 @@ def _presentation_access(plugin: Plugin, manifest: PackageManifest) -> dict[tupl
             if not isinstance(target, str) or PLACEMENT_PERMISSIONS.get(target) not in access[key]:
                 raise ValueError(f"UI menu {item.id!r} does not match its declared placement scope.")
         elif isinstance(implementation, PanelDescriptor):
-            if implementation.target_id not in (None, "sidebar.processing"):
+            if implementation.target_id not in (None, "sidebar.processing", "sidebar.tab"):
                 raise ValueError(f"Unsupported shortcut target for UI panel {item.id!r}.")
         if descriptor.id != item.id:
             raise ValueError(f"The descriptor ID for UI contribution {item.id!r} does not match.")
@@ -283,6 +286,8 @@ def _remember_activation(store: PluginStore, entry: InstalledPlugin) -> None:
 def load_installed_plugins(
     store: PluginStore, registry: PluginRegistry, *, only_slot: str | None = None,
     only_slots: frozenset[str] | None = None,
+    progress: LoadObserver | None = None, defer_ui: set[str] | None = None,
+    only_ids: frozenset[str] | None = None,
 ) -> tuple[PluginLoadIssue, ...]:
     """Load approved releases, optionally restricted to a set of slots.
 
@@ -294,25 +299,90 @@ def load_installed_plugins(
         entries = store.installed()
     except (OSError, ValueError) as exc:
         return (PluginLoadIssue("", str(exc)),)
-    issues = []
-    permissions = PermissionStore(store.root)
+    progress = progress or load_observer.get()
+    pending = []
     for installed in entries:
-        if not installed.enabled:
+        if not installed.enabled or (only_ids is not None and installed.id not in only_ids):
             continue
         try:
-            if _register(installed, registry, permissions, only_slots=only_slots) and only_slots is None:
+            manifest = read_installed_manifest(installed.path)
+        except (OSError, ValueError, RecursionError):
+            manifest = None  # Preserve the normal error and last-active recovery path.
+        if manifest is not None:
+            slots = {slot for slot, _ in manifest.contributions}
+            if only_slots is not None and (not slots or not slots <= only_slots or manifest.runtime != PYTHON_RUNTIME):
+                continue
+            if (defer_ui is not None and manifest.runtime == PYTHON_RUNTIME and slots
+                    and slots <= PRESENTATION_LIVE_SLOTS | ANALYSIS_LIVE_SLOTS):
+                defer_ui.add(installed.id)
+                continue
+        pending.append((installed, manifest.name if manifest else installed.id))
+    issues = []
+    permissions = PermissionStore(store.root)
+    for index, (installed, name) in enumerate(pending, 1):
+        event = PluginLoadEvent(installed.id, installed.version, name, index, len(pending))
+        if progress:
+            progress(event)
+        try:
+            active = _register(installed, registry, permissions, only_slots=only_slots)
+            if active and (only_slots is None or only_ids is not None):
                 _remember_activation(store, installed)
-            continue
         except _PermissionRequired as exc:
             issues.append(PluginLoadIssue(installed.id, str(exc), permission_denied=True))
         except (Exception, SystemExit) as exc:
             issues.append(PluginLoadIssue(installed.id, f"{type(exc).__name__}: {exc}"))
+        else:
+            if progress:
+                progress(replace(event, status="ready" if active else "skipped"))
+            continue
         version = installed.last_active
+        recovered = False
         if version and version != installed.version:
             try:
                 previous = replace(installed, version=version, path=store.release_path(installed.id, version))
-                _register(previous, registry, permissions, only_slots=only_slots)
+                recovered = _register(previous, registry, permissions, only_slots=only_slots)
             except (Exception, SystemExit):
                 # The staged build's error stays visible; never recover by bypassing an old permission.
                 pass
+        if progress:
+            progress(replace(event, status="fallback" if recovered else "failed", error=issues[-1].message))
     return tuple(issues)
+
+
+class PluginSession:
+    """Keep one registry for long-lived dispatchers, publishing a completed batch on the UI thread."""
+
+    def __init__(self, store: PluginStore, registry: PluginRegistry):
+        self.store, self.registry = store, registry
+        self.issues = ()
+        self.pending = set()
+        self._started = False
+        self._lock = RLock()
+
+    def start(self, *, defer_ui=False):
+        with self._lock:
+            if self._started:
+                return
+            self._started = True
+            self.issues = load_installed_plugins(self.store, self.registry,
+                                                 defer_ui=self.pending if defer_ui else None)
+            if not self.pending:
+                self._cleanup()
+
+    def load_pending(self, progress: LoadObserver):
+        candidate = copy(self.registry)
+        issues = load_installed_plugins(self.store, candidate, only_ids=frozenset(self.pending),
+                                        only_slots=PRESENTATION_LIVE_SLOTS | ANALYSIS_LIVE_SLOTS,
+                                        progress=progress)
+        return candidate, issues
+
+    def publish(self, result):
+        candidate, issues = result
+        self.registry.adopt_live_release(candidate)
+        self.issues += issues
+        self.pending.clear()
+        self._cleanup()
+
+    def _cleanup(self):
+        if not any(issue.plugin_id == "" for issue in self.issues):
+            self.issues += tuple(PluginLoadIssue(ident, message) for ident, message in self.store.cleanup_inactive())

@@ -1,6 +1,6 @@
 [project]
 name = "raman-phase-finder"
-version = "1.0.6"
+version = "1.1.0"
 description = "Raman Phase Finder spectroscopy search-match toolkit."
 requires-python = ">=3.11,<3.16"
 dependencies = [

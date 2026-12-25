@@ -1,72 +1,104 @@
-"""Resolve live spectroscopy controls to concise, non-executing explanations."""
-from __future__ import annotations
-
-from dataclasses import dataclass
-
-from PySide6.QtWidgets import QWidget
+"""Translate Qt widgets and header positions to shared Raman help targets."""
+from PySide6.QtCore import QPoint, QRect
+from vibrational_finder.interface_model.learning import COLUMNS, ELEMENTS, PROCESSING, article, plugin_article
 
 
-@dataclass(frozen=True)
-class HelpArticle:
-    title: str
-    what: str
-    why: str
-    how: str
-    topic: str
+def controls(w):
+    bar, side = w.plot_control_bar, w.composition_panel
+    items = dict(w.top_toolbar._button_widgets)
+    items.update(help=w._layout_state.help_button, layout=w._layout_state.pin_button,
+                 more=w.top_toolbar.more_button, tree=w.project_tree, series=w.add_series_button,
+                 plot=w.spectrum_plot, mode=bar.spectrum_display_mode, aspect=bar.plot_aspect_mode,
+                 normalize=bar.normalize_checkbox, offset=bar.offset_slider,
+                 calibrate=bar.axis_calibration_checkbox, black=bar.all_observed_black_button,
+                 elements=side.element_table, query=side.query_edit, find=side.search_button,
+                 clear=side.reset_button, candidates=w.candidate_workspace.table,
+                 accepted=w.accepted_components_workspace.table, processing=w.action_bar,
+                 result=w.candidate_workspace.result_help, details=w._sidebar_tabs["details"])
+    for key, section in w.action_bar._preprocessing_sections.items():
+        name = {"background": "baseline", "bands": "peak_editor", "calibration": "calibrate"}.get(key, key)
+        items.setdefault(name, section.toggle)
+    return items
 
 
-def _article(topic: str, title: str, what: str, why: str, how: str) -> HelpArticle:
-    return HelpArticle(title, what, why, how, topic)
+def locate(w, key, reveal=False):
+    tab = ("elements" if key in ELEMENTS else "processing" if key in PROCESSING
+           else "details" if key == "details" else None)
+    if tab and reveal:
+        w.show_sidebar(tab)
+    items = controls(w)
+    column = COLUMNS.index(key) if key in COLUMNS else None
+    target = items.get("candidates" if column is not None else key)
+    if reveal and key in PROCESSING and target is not None and key != "processing":
+        w.action_bar.processing_scroll.ensureWidgetVisible(target)
+    if tab and w.right_tabs.currentWidget() != w._sidebar_tabs[tab]:
+        tabs = w.right_tabs.tabBar()
+        return tabs, tabs.tabRect(w.right_tabs.indexOf(w._sidebar_tabs[tab]))
+    if target is None or not target.isVisible():
+        if key in ("export", "residual"):
+            menu = w.menuBar()
+            name = "file" if key == "export" else "search"
+            index = next(i for i, section in enumerate(w.presentation.menus) if section.id == name)
+            return menu, menu.actionGeometry(menu.actions()[index])
+        target = w.top_toolbar.more_button
+        if not target.isVisible():
+            target = w.menuBar()
+    if column is not None and target == items["candidates"]:
+        header = target.horizontalHeader()
+        if reveal:
+            target.horizontalScrollBar().setValue(0 if column < 3 else target.horizontalScrollBar().maximum())
+        return header.viewport(), QRect(header.sectionViewportPosition(column), 0,
+                                        header.sectionSize(column), header.height())
+    return target, target.rect()
 
 
-def resolve_help(window, widget: QWidget, global_pos=None) -> tuple[QWidget, HelpArticle]:
-    toolbar = window.top_toolbar
-    direct = {
-        toolbar.new_button: _article("projects.new", "New project", "Start an empty Raman project.", "Separate unrelated measurements and interpretations.", "Save the current project first if it contains changes."),
-        toolbar.open_button: _article("projects.open", "Open project", "Open a portable Raman project.", "Restore measurements, processing, accepted results and display state together.", "Choose an .rpff or .scp file."),
-        toolbar.save_button: _article("projects.save", "Save project", "Save the current Raman analysis as .rpff or .scp.", "Keep scientific data and reconstruction instructions portable.", "Use Save after changing data, processing or accepted results."),
-        toolbar.import_button: _article("projects.import", "Import Raman", "Add measured vibrational spectra to the project.", "Imported spectra are the observations used for processing and search.", "Choose supported Raman text or instrument files."),
-        toolbar.match_button: _article("search.identify", "Identify compounds", "Compare the active spectrum with enabled spectroscopy references.", "Candidate scores help rank possible compounds; they are not probabilities.", "Set element restrictions if needed, then run identification."),
-        toolbar.bands_button: _article("bands.search", "Band search", "Detect and edit Raman bands before matching.", "Band positions provide a compact representation for reference search.", "Open the band editor, review detected bands, then run the search."),
-        toolbar.reset_button: _article("processing.reset", "Reset processing", "Restore the active spectrum to its imported signal.", "Processing experiments remain reversible.", "Use this after an unsuitable smoothing, baseline or crop operation."),
-        toolbar.fit_button: _article("plot.fit", "Fit plot", "Show the complete spectrum or visible reference range.", "Return quickly after zooming or panning.", "Scroll vertically or pinch to zoom at the cursor. Scroll sideways to pan. Double-click to fit."),
-        toolbar.export_button: _article("export.figure", "Export figure", "Export the assembled scientific figure as PNG, JPEG, SVG or PDF.", "Vector formats retain editable text and layers for publication work.", "Arrange the canvas first, then choose the output format and size."),
-        window.project_tree: _article("projects.tree", "Project tree", "Organise Raman spectra into project series.", "The active spectrum and checked visible spectra are separate states.", "Select to activate; use checks to control multi-spectrum display."),
-        window.action_bar: _article("processing", "Spectrum processing", "Apply reversible smoothing, baseline, crop, despike, normalization and calibration.", "Prepare the measured signal without altering the imported source data.", "Open one section, preview the result, then apply or undo it."),
-        window.candidate_workspace.table: _article("results.candidates", "Candidate results", "Reference spectra ranked against the active Raman measurement.", "Candidates remain hypotheses until accepted.", "Select to preview and double-click to accept a result."),
-        window.accepted_components_workspace.table: _article("results.accepted", "Accepted results", "Compounds accepted for the active spectrum.", "Accepted components are retained separately from the candidate list.", "Toggle visibility, inspect color and remove results when needed."),
-        window._layout_state.pin_button: _article("appearance.layout", "Edit layout", "Unlock or save the relative panel and table arrangement.", "The same proportions can be restored across HD, QHD and Retina screens.", "Enable editing, resize panels and columns, then switch it off to save."),
-        window.ui_scale_combo: _article("appearance.scale", "Interface scale", "Scale controls from 75% to 150% without changing spectral coordinates.", "Match control size to the monitor and viewing distance.", "Choose a percentage; the setting is stored with workspace preferences."),
-    }
-    help_button = window._layout_state.help_button
-    direct[help_button] = _article(
-        "help.context", "Context help", "Click-to-explain mode for Raman controls.",
-        "Learn a control without running its command.",
-        "Turn Help on, click a control, then press Escape or Help again to return.",
-    )
-    element_buttons = window.composition_panel.element_table._buttons
-    symbol = next((name for name, button in element_buttons.items() if button is widget), None)
-    if symbol is not None:
-        mode = window.element_states.get(symbol, "neutral")
-        if mode == "required":
-            meaning = "Candidate formulas must contain this element."
-        elif mode == "excluded":
-            meaning = "Candidate formulas containing this element are excluded."
-        else:
-            meaning = "This element may be present and does not currently restrict the search."
-        return widget, _article(
-            "elements.filter", f"{symbol} element filter", meaning,
-            "Chemical restrictions narrow reference search; they are not measured composition values.",
-            "Left-click to require it, right-click to exclude it, or drag across several cells.",
-        )
-    current: QWidget | None = widget
+def resolve_help(w, widget, position):
+    items = controls(w)
+    reverse = {value: key for key, value in items.items() if value is not None}
+    tabs = w.right_tabs.tabBar()
+    current = widget
     while current is not None:
-        if current in direct:
-            return current, direct[current]
+        if descriptor := getattr(current, "_raman_help", None):
+            if topic := plugin_article(descriptor):
+                return current, current.rect(), topic
+        if current == tabs:
+            index = tabs.tabAt(tabs.mapFromGlobal(position))
+            for key, page in w._sidebar_tabs.items():
+                if w.right_tabs.indexOf(page) == index:
+                    return tabs, tabs.tabRect(index), article(key)
+        if current in reverse:
+            key = reverse[current]
+            if key == "candidates":
+                header = current.horizontalHeader()
+                column = header.logicalIndexAt(header.viewport().mapFromGlobal(position).x())
+                if 0 <= column < len(COLUMNS):
+                    key = COLUMNS[column]
+            target, rect = locate(w, key)
+            return target, rect, article(key)
         current = current.parentWidget()
-    return widget, _article(
-        "control", widget.accessibleName() or "Raman control",
-        widget.toolTip() or "A control in the current spectroscopy workspace.",
-        "It configures the current Raman operation.",
-        "Turn off Help to operate this control.",
-    )
+    return widget, widget.rect(), article("workspace")
+
+
+def read_state(w, sources, preset):
+    from vibrational_finder.interface_model.learning import facts, scores
+    from vibrational_finder.plugin_api.frontend import ALL_SELECTED
+    project, ui = w.project, w.project.ui
+    table = w.candidate_workspace.table
+    sample = w.active_spectrum()
+    tab = next((name for name, page in w._sidebar_tabs.items() if w.right_tabs.currentWidget() == page), "")
+    scored, gain = scores(w.candidate_workspace._phase_rows.values())
+    scored = scored or bool(w.candidate_workspace._results and not w.candidate_workspace._phase_rows)
+    connected = any(check.isChecked() and check.property("hasReferences")
+                    for check in w.source_settings_panel.source_checkboxes.values())
+    return facts(sample.name if sample else "", sources=sources, preset=preset, tab=tab,
+                 library=connected,
+                 series=project.series, query=w.composition_panel.query_edit.text().strip(),
+                 clear=not w.element_states and not w.composition_panel.query_edit.text().strip(),
+                 bands=project.sample_bands.get(project.active_spectrum_key),
+                 band_selected=w.band_information_card.isVisible(), candidates=table.rowCount(),
+                 scored=scored, gain=gain, preview=table.currentRow() >= 0,
+                 accepted=w.accepted_components_workspace.table.rowCount(),
+                 multiple=len(project.spectrum_order_ids) > 1, checked=len(project.visible_observed_keys) > 1,
+                 overlay=ui.display_mode == ALL_SELECTED, normalized=ui.normalization_mode != "none",
+                 offset=ui.multi_offset != 10, black=w.plot_control_bar.all_observed_black_button.isChecked(),
+                 grid=ui.plot_view_settings.get("grid_visible"), saved=w.document.path and not w.document.dirty)

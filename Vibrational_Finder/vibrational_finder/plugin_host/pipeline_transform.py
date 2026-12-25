@@ -7,7 +7,7 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 from vibrational_finder.cancellation import checkpoint
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import METHOD_VERSION
 from vibrational_finder.plugin_api.artifacts import ArtifactDiagnostics, SpectrumResult, validate_artifact_parameters
 from vibrational_finder.plugin_api.background import MethodRef, SpectrumView, normalize_parameters
 from vibrational_finder.plugin_api.common import Parameters
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from vibrational_finder.plugin_host.analysis_dispatch import AnalysisDispatcher, AnalysisMethod
 
 
-NATIVE_NORMALIZATION = MethodRef("raman", "raman.transform.normalize.max", APP_VERSION, None)
+NATIVE_NORMALIZATION = MethodRef("raman", "raman.transform.normalize.max", METHOD_VERSION, None)
 
 
 def _normalize_max(spectrum: SpectrumView) -> TransformResult:

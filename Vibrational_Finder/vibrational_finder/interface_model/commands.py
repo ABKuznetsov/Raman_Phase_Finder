@@ -43,6 +43,12 @@ class Command(StrEnum):
     SCIENTIFIC_RESULTS = "raman.results.scientific"
     DESKTOP_INTERFACE = "raman.interface.settings"
     SHOW_HELP = "raman.help.show"
+    LEARN_FINDER = "raman.help.learn"
+    DATABASE_GUIDE = "raman.help.databases"
+    EXPLAIN_RESULT = "raman.help.result"
+    QUICK_HELP = "raman.help.quick"
+    DEMO = "raman.help.demo"
+    OFFLINE_HELP = "raman.help.offline"
     CONTEXT_HELP = "raman.help.context"
     CHECK_UPDATES = "raman.update.check"
     DISPLAY_MODE = frontend.DISPLAY_MODE

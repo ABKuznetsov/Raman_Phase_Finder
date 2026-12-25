@@ -8,7 +8,7 @@ from vibrational_finder.interface_model.language import tr
 
 def instrument_dialog(parent, *, importing=False):
     win = tk.Toplevel(parent)
-    win.title(tr("Measurement settings" if importing else "Instruments"))
+    win.title(tr("Measurement settings" if importing else "Instrument settings"))
     win.transient(parent)
     body = ttk.Frame(win, padding=16)
     body.pack(fill="both", expand=True)

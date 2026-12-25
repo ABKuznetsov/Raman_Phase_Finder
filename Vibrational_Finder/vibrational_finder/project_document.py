@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from vibrational_finder.core.document_history import HistoryTransfer
     from vibrational_finder.interface_model.workbench import CoreWorkbench
 
 from vibrational_finder.core.incremental_processing import ProcessingSession
@@ -62,10 +63,13 @@ class ProjectSaveRequest:
     revision: int
     content_revision: int
     generation: object = field(repr=False)
+    transfer: HistoryTransfer | None = field(default=None, repr=False)
 
     def write(self) -> Path:
         from vibrational_finder.io.project_io import save_project
 
+        if self.transfer is not None:
+            self.transfer.stage()
         return save_project(self.snapshot, self.path, overwrite=self.overwrite)
 
 
@@ -139,6 +143,13 @@ class ProjectDocument:
     @property
     def dirty(self) -> bool:
         return self._content_revision != self._saved_content_revision
+
+    @property
+    def needs_save_on_close(self) -> bool:
+        # Spectra passed to the launcher start at revision zero but still
+        # have no project file. A new empty window needs no confirmation.
+        return self.dirty or (self.path is None and bool(
+            self.state.raman_spectra or self.state.maps or self.state.plugin_data or self.state.artifacts))
 
     def replace_state(self, state: VibrationalProjectState, *, path: Path | None) -> None:
         state.normalize()
@@ -295,11 +306,13 @@ class ProjectDocument:
         snapshot._legacy_archive = self.state._legacy_archive
         return ProjectSaveRequest(
             snapshot, target, overwrite, self.revision, self._content_revision, self._generation,
+            self._workbench.history.prepare_transfer(snapshot) if self.path != target else None,
         )
 
     def complete_save(self, request: ProjectSaveRequest, saved: Path) -> bool:
-        if request.generation is not self._generation:
+        if request.generation is not self._generation or self._workbench is None:
             return False
+        self._workbench.history.bind_saved(request.snapshot, request.transfer)
         if self.path != saved:
             from vibrational_finder.io.project_sqlite import rebind_axes
 
@@ -309,8 +322,6 @@ class ProjectDocument:
         if request.snapshot.plugin_data:
             saved_assets = {a: a for a in request.snapshot.plugin_data}
             self.state.plugin_data = tuple(saved_assets.get(a, a) for a in self.state.plugin_data)
-            if self._workbench is not None:
-                self._workbench.history.rebind_assets(saved_assets)
         if request.snapshot.maps:
             # A user can select a different region while a save is in flight.
             from dataclasses import replace

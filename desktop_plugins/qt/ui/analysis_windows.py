@@ -305,6 +305,14 @@ class SpectroscopyFinderWindow(
         self.apply_native_theme(self._dark_theme)
         self._theme_observer = SystemThemeObserver(self)
         self._theme_observer.changed.connect(lambda dark, _previous: self.apply_native_theme(dark))
+        i18n.watch(self, "desktop-language", lambda obj: obj._refresh_language(), initial=False)
+
+    def _refresh_language(self):
+        self._apply_plot_appearance()
+        if self._plugin_plot_layers is not None:
+            self._plugin_plot_layers.update_labels()
+        if self.statusBar().currentMessage() == getattr(self, "_plugin_completion_notice", None):
+            self.statusBar().clearMessage()
 
     @staticmethod
     def _placeholder(text: str, object_name: str) -> QLabel:

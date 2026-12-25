@@ -9,7 +9,7 @@ from pathlib import Path
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.scientific_core_runtime import CORE_VERSION, require_scientific_core
 from vibrational_finder.io.scientific_artifact_codec import decode_artifact_payload, encode_artifact_payload
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import METHOD_VERSION
 from vibrational_finder.plugin_api.artifacts import (
     ArtifactDiagnostics, ScalarResult, ScientificArtifact, SpectrumResult, TableColumn, TableResult,
 )
@@ -19,7 +19,7 @@ from vibrational_finder.plugin_host.method_catalog import register_artifact_sche
 from vibrational_finder.project_series import new_project_object_id
 
 
-INTENSITY_SUMMARY = MethodRef("raman", "raman.artifacts.intensity-summary", APP_VERSION, None)
+INTENSITY_SUMMARY = MethodRef("raman", "raman.artifacts.intensity-summary", METHOD_VERSION, None)
 _PROJECT = "raman.intensity-summary"
 _OUTPUTS = (("maximum", "scalar", "Maximum intensity"), ("extrema", "table", "Intensity extrema"))
 

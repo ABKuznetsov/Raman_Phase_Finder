@@ -1,118 +1,134 @@
-"""Persistent click-to-explain mode that never executes the intercepted command."""
-from __future__ import annotations
+"""Qt adapter for the shared offline help and learning contract."""
+from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout, QWidget
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QRubberBand, QVBoxLayout, QWidget
-
-from vibrational_finder.ui.context_help_topics import HelpArticle, resolve_help
+from vibrational_finder.interface_model.language import tr
+from .context_help_topics import resolve_help
 
 
-class _HelpPopup(QFrame):
-    def __init__(self, parent: QWidget) -> None:
-        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
-        self.setObjectName("contextHelpPopup")
-        self.setProperty("independentUiScale", True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setStyleSheet(
-            "QFrame#contextHelpPopup { background: #fff7f8; color: #2c1720; "
-            "border: 2px solid #c8324b; border-radius: 9px; }"
-            "QLabel { color: #2c1720; background: transparent; }"
-        )
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(6)
-        self.heading = QLabel()
-        self.heading.setStyleSheet("font-size: 16px; font-weight: 600;")
-        self.body = QLabel()
-        self.body.setWordWrap(True)
-        self.body.setMaximumWidth(380)
-        layout.addWidget(self.heading)
-        layout.addWidget(self.body)
+class Mark(QFrame):
+    def __init__(self, window):
+        super().__init__(window)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setObjectName("learningMark")
+        self.setStyleSheet("#learningMark {background: transparent; border: 3px solid #a477ff;}")
+        self.hide()
 
-    def show_article(self, article: HelpArticle, target: QWidget) -> None:
-        self.heading.setText(article.title)
-        self.body.setText(f"{article.what}\n\nWhy: {article.why}\n\nHow: {article.how}")
-        self.adjustSize()
-        position = target.mapToGlobal(QPoint(target.width() + 10, 0))
-        self.move(position)
+    def point(self, target, rect):
+        if not target.isVisible() or target.window() != self.window():
+            self.hide()
+            return
+        origin = target.mapTo(self.parentWidget(), QPoint())
+        self.setGeometry(rect.intersected(target.rect()).translated(origin))
+        self.raise_()
         self.show()
 
 
 class ContextHelpController(QObject):
-    def __init__(self, window) -> None:
+    def __init__(self, window):
         super().__init__(window)
         self.window = window
         self.enabled = False
-        self.popup = _HelpPopup(window)
-        self.highlight = QRubberBand(QRubberBand.Shape.Rectangle, window)
-        self.highlight.setProperty("independentUiScale", True)
+        self.coach = None
+        self.highlight = Mark(window)
+        self.popup = QFrame(window, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self.popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.popup.setObjectName("contextHelpPopup")
+        self.popup.setStyleSheet("#contextHelpPopup { background: #261e33; border: 2px solid #a477ff; }"
+                                 "QLabel { color: #fff; background: transparent; }")
+        layout = QVBoxLayout(self.popup)
+        layout.setContentsMargins(15, 12, 15, 12)
+        self.heading, self.body = QLabel(), QLabel()
+        for label in (self.heading, self.body):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setFixedWidth(360)
+            layout.addWidget(label)
+        self.heading.setStyleSheet("font-size: 16px; font-weight: bold; color: #dac2ff;")
+        self.hover = QTimer(self)
+        self.hover.setInterval(45)
+        self.hover.timeout.connect(self._hover)
 
-    def set_enabled(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        if enabled == self.enabled:
+    def open(self, page):
+        from .learning_help import open_help
+        open_help(self, page)
+
+    def set_enabled(self, enabled):
+        if bool(enabled) == self.enabled:
             return
-        self.enabled = enabled
+        self.enabled = bool(enabled)
         app = QApplication.instance()
-        if app is not None:
-            if enabled:
-                app.installEventFilter(self)
-                app.setOverrideCursor(Qt.CursorShape.WhatsThisCursor)
-            else:
-                app.removeEventFilter(self)
-                app.restoreOverrideCursor()
-        if not enabled:
+        if enabled:
+            app.installEventFilter(self)
+            app.setOverrideCursor(Qt.CursorShape.WhatsThisCursor)
+            self.last_pos = None
+            self.hover.start()
+        else:
+            self.hover.stop()
+            app.removeEventFilter(self)
+            app.restoreOverrideCursor()
             self.popup.hide()
             self.highlight.hide()
         button = self.window._layout_state.help_button
         if button is not None:
             with QSignalBlocker(button):
-                button.setChecked(enabled)
+                button.setChecked(self.enabled)
         self.window.top_toolbar._apply_style(self.window._dark_theme)
 
-    def _belongs_to_window(self, widget: QWidget) -> bool:
-        current: QWidget | None = widget
-        while current is not None:
-            if current is self.window:
-                return True
-            current = current.parentWidget()
-        return False
+    def _hover(self):
+        pos = QCursor.pos()
+        if pos == self.last_pos:
+            return
+        self.last_pos = pos
+        widget = QApplication.widgetAt(pos)
+        if widget and widget.window() == self.window:
+            target, rect, _ = resolve_help(self.window, widget, pos)
+            self.highlight.point(target, rect)
 
-    def _show_highlight(self, target: QWidget) -> None:
-        top_left = target.mapTo(self.window, QPoint(0, 0))
-        self.highlight.setGeometry(target.rect().translated(top_left))
-        self.highlight.show()
+    def _show(self, widget, pos):
+        target, rect, (title, body) = resolve_help(self.window, widget, pos)
+        self.highlight.point(target, rect)
+        self.heading.setText(title)
+        self.body.setText(body + "\n\n" + tr("Esc or Help to exit"))
+        self.popup.adjustSize()
+        area = self.window.screen().availableGeometry()
+        width, height = self.popup.width(), self.popup.height()
+        x = pos.x() + 16 if pos.x() + width + 16 < area.right() else pos.x() - width - 16
+        self.popup.move(max(area.left(), x), max(area.top(), min(pos.y()+12, area.bottom()-height)))
+        self.popup.show()
 
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API
-        if not self.enabled or not isinstance(watched, QWidget) or not self._belongs_to_window(watched):
+    def eventFilter(self, watched, event):
+        if not self.enabled or not isinstance(watched, QWidget):
             return False
         kind = event.type()
-        if kind in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride) and event.key() == Qt.Key.Key_Escape:
-            event.accept()
-            if kind == QEvent.Type.KeyPress:
-                from vibrational_finder.interface_model.commands import Command
-
-                self.window.desktop_commands.invoke("toolbar", Command.CONTEXT_HELP, False)
-            return True
-        if watched is self.popup or self.popup.isAncestorOf(watched):
+        E = QEvent.Type
+        if watched == self.window and kind == E.Hide:
+            self.set_enabled(False)
             return False
-        help_button = self.window._layout_state.help_button
-        if watched is help_button or (help_button is not None and help_button.isAncestorOf(watched)):
+        if watched.window() not in (self.window, self.popup):
             return False
-        if kind == QEvent.Type.MouseButtonPress:
-            target, article = resolve_help(self.window, watched)
-            self._show_highlight(target)
-            self.popup.show_article(article, target)
+        if kind in (E.ShortcutOverride, E.KeyPress, E.KeyRelease):
+            if kind == E.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.set_enabled(False)
             event.accept()
             return True
-        if kind in (
-            QEvent.Type.MouseButtonRelease,
-            QEvent.Type.MouseButtonDblClick,
-            QEvent.Type.ContextMenu,
-            QEvent.Type.Wheel,
-            QEvent.Type.KeyPress,
-            QEvent.Type.KeyRelease,
-            QEvent.Type.ShortcutOverride,
-        ):
-            event.accept()
-            return True
-        return kind == QEvent.Type.ToolTip
+        if watched.window() == self.popup:
+            if kind == E.MouseButtonPress:
+                self.popup.hide()
+            return False
+        button = self.window._layout_state.help_button
+        if watched is button or (button and button.isAncestorOf(watched)):
+            return False
+        if kind == E.MouseButtonPress:
+            self._show(watched, event.globalPosition().toPoint())
+        elif kind in (E.MouseMove, E.Enter):
+            if hasattr(event, "globalPosition"):
+                target, rect, _ = resolve_help(self.window, watched, event.globalPosition().toPoint())
+                self.highlight.point(target, rect)
+            return False
+        elif kind not in (E.MouseButtonRelease, E.MouseButtonDblClick, E.ContextMenu, E.Wheel,
+                          E.ToolTip, E.TouchBegin, E.TouchEnd, E.Gesture):
+            return False
+        event.accept()
+        return True

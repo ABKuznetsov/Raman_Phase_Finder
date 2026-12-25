@@ -64,6 +64,7 @@ class VibrationalMatchResult:
     # (reference_bands index, measured peak position); None denotes old or unscored results.
     matched_peak_pairs: list[tuple[int, float]] | None = None
     match_rank: PluginMatchRank | None = None
+    score_terms: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass(slots=True)

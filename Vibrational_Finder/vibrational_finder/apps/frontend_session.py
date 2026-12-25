@@ -756,13 +756,14 @@ class FrontendSession:
 
         outcome = controller.run(request)
         rows = []
+        from .frontend_phases import match_evidence
         for match in outcome.result.matches:
             checkpoint()
             card = match.candidate
             rows.append(FrontendTableRow((
                 card.source, card.formula, card.name or card.entry_id,
                 excitation_wavelength_nm(card), match.score.combined, None,
-            )))
+            ), markers=tuple(b.position for b in match.reference_bands), evidence=match_evidence(match)))
         table = FrontendTable(
             BAND_SEARCH_RESULTS, "Band search results",
             tuple(column.label for column in CANDIDATES.columns), tuple(rows),
@@ -1240,14 +1241,29 @@ class FrontendSession:
         # Permission edits may grant trust to a package skipped during the last load.
         self._plugins.replace_dispatcher(None)
 
+        from vibrational_finder.plugins.loading import load_observer
+        observer = load_observer.get()
+        errors = []
+
+        def report(event):
+            if observer:
+                observer(event)
+            if event.error:
+                errors.append(f"{event.label} — {event.error}")
+            with self._lock:
+                if not self._closed and not self._cancel.is_set():
+                    self._job = replace(self._job, completed=event.completed, total=event.total,
+                                        message=event.line, plugin_load=event)
+                    self._advance()
+
         def refresh():
             from vibrational_finder.cancellation import checkpoint
 
-            dispatcher = self._plugins.load()
+            dispatcher = self._plugins.load(progress=report, maintain=self._handshake is not None)
             with self._lock:
                 checkpoint()
                 self._plugins.replace_dispatcher(dispatcher)
-                self._finish_job()
+                self._finish_job(" · ".join(errors))
 
         self._queue_job("raman.plugins.refresh-ui", refresh)
 
@@ -1526,7 +1542,7 @@ class FrontendSession:
                                             inspect=any(table.id == BAND_SEARCH_RESULTS for table in tables)),
                 )
         plugin_layers = self._plugins.visible_layers(
-            document, active, native=not (pending or background or workspace and (
+            document, active, native=not (pending or background or active is not None and workspace and (
                 workspace.normalized or workspace.stacked
             )),
         )
@@ -1641,6 +1657,7 @@ class FrontendSession:
             project_title=document.state.project_name if document is not None else None,
             project_tree=tree,
             project_modified=document.dirty if document is not None else False,
+            needs_save_on_close=document is not None and document.needs_save_on_close,
             actions=tuple(actions),
             tables=tuple(tables),
             layers=(pending.layers + (phase_layers if band_detection is not None else ()) if pending else
@@ -1794,6 +1811,8 @@ class FrontendSession:
         return self._source_settings
 
     def _submit_source_settings(self, command):
+        from vibrational_finder.interface_model import database_guide as db
+
         action = command.action_id
         identifier, values = command.reference_source_id, command.parameters
         if command.targets or command.selected_paths or command.reference_query is not None or command.reference_fetch is not None:
@@ -1804,6 +1823,16 @@ class FrontendSession:
             valid = isinstance(command.source_connection, SourceConnection)
         elif action == SET_SOURCE_ENABLED:
             valid = values.keys() == {"enabled"} and type(values["enabled"]) is bool
+        elif action == MAINTAIN_SOURCE and values.get("operation") == db.OPERATION:
+            try:
+                choices = db.requested_sources(values)
+            except ValueError as exc:
+                return FrontendCommandReceipt("rejected", message=str(exc))
+            if not db.downloads_enabled():
+                return FrontendCommandReceipt("rejected", message=db.NO_NETWORK)
+            if identifier is not None or not {c.source_id for c in choices}.issubset(row.id for row in self._source_rows):
+                return FrontendCommandReceipt("rejected", message=db.UNAVAILABLE)
+            return self._queue_job(action, lambda: self._run_source_settings(command, downloads=choices))
         elif action == MAINTAIN_SOURCE:
             valid = (values.keys() in ({"operation"}, {"operation", "package"})
                      and values["operation"] in ("update", "clear", "build_index", "clear_index")
@@ -1818,8 +1847,9 @@ class FrontendSession:
             return FrontendCommandReceipt("rejected", message="Choose a current source and a valid operation.")
         return self._queue_job(action, lambda: self._run_source_settings(command))
 
-    def _run_source_settings(self, command):
-        from vibrational_finder.cancellation import checkpoint
+    def _run_source_settings(self, command, *, downloads=()):
+        from vibrational_finder.cancellation import JobCancelled, checkpoint
+        from vibrational_finder.interface_model import database_guide as db
         from vibrational_finder.services.source_management import source_operation_message
         from vibrational_finder.services.source_settings import source_id
 
@@ -1836,9 +1866,27 @@ class FrontendSession:
         elif action == DISCONNECT_SOURCE:
             settings.disconnect(name)
             name = None
+        elif downloads:
+            from vibrational_finder.interface_model.language import tr
+
+            def progress(label):
+                with self._lock:
+                    checkpoint()
+                    self._job = replace(self._job, message=tr(db.DOWNLOADING).format(name=label))
+                    self._advance()
+
+            message = db.download_collections(settings, downloads, progress)
+            name = downloads[0].name
         elif action == MAINTAIN_SOURCE:
             operation = values["operation"]
-            result = settings.operate(name, operation, values.get("package") or None)
+            try:
+                result = settings.operate(name, operation, values.get("package") or None)
+            except JobCancelled:
+                raise
+            except Exception as exc:
+                if operation == "update" and any(item.name == name for item in db.SOURCES):
+                    raise RuntimeError(db.retry_message(name)) from exc
+                raise
             message = source_operation_message(name, operation, result)
         rows = settings.rows(refresh=action == LIST_SOURCE_SETTINGS)
         sources = self._get_reference_catalog().sources(managed_rows=rows)

@@ -52,7 +52,9 @@ def capture_action_context(document, spectrum, authorization):
     artifacts = ()
     if document is not None and authorization.allows(ARTIFACT_REFERENCES_READ):
         artifacts = tuple(artifact.ref for artifact in document.state.artifacts)
-    return UIContext(document is not None, trace, bands, artifacts)
+    identified = spectrum is not None and authorization.allows(SELECTED_SPECTRUM_READ)
+    return UIContext(document is not None, trace, bands, artifacts,
+                     spectrum.id if identified else "", spectrum.name if identified else "")
 
 
 def prepare_action(dispatcher, route, document, spectrum, values, releases):
@@ -90,7 +92,7 @@ def prepare_action(dispatcher, route, document, spectrum, values, releases):
         )
     storage = None
     if document is not None and any(authorization.allows(s) for s in PROJECT_SCOPES):
-        storage = StorageSession(authorization, document.state.plugin_data, require_current_data)
+        storage = StorageSession(authorization, document.state.plugin_data, require_current_data, selected=context)
     return PresentationRun(authorization, ActionRequest(context, parameters), generation, revision, spectrum,
                            runtime=runtime, data_access=data_access, storage=storage)
 
@@ -115,7 +117,7 @@ class PresentationRun:
 class PluginLayerOrigin:
     authorization: PresentationAuthorization
     generation: object = field(repr=False)
-    spectrum: ObservedSpectrum = field(repr=False, compare=False)
+    spectrum: ObservedSpectrum | None = field(repr=False, compare=False)
     bands: tuple[BandView, ...] | None = field(repr=False)
 
     @classmethod

@@ -114,21 +114,21 @@ class UserReferenceLibraryDialog(_ReferenceCardFileDialog):
         self.edit_button.setEnabled(selected)
         self.export_button.setEnabled(selected)
 
-    def add_reference(self) -> None:
-        self._open_editor(None)
+    def add_reference(self, *, payload=None) -> None:
+        self._open_editor(None, payload=payload)
 
     def _edit_selected(self) -> None:
         card_id = self._selected_id()
         if card_id in self.cards:
             self._open_editor(card_id)
 
-    def _open_editor(self, card_id: str | None) -> None:
+    def _open_editor(self, card_id: str | None, *, payload=None) -> None:
         if self.reference_io_busy():
             return
         original = self.cards.get(card_id) if card_id is not None else None
         try:
             snapshot = self.catalog.open_user_edit(self.catalog.user_edit_target(card_id, original)) if original else None
-            draft = ReferenceCardDraft(snapshot)
+            draft = ReferenceCardDraft(snapshot, payload=payload)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, i18n.tr("Invalid reference"), i18n.tr(str(exc)))
             self.refresh()

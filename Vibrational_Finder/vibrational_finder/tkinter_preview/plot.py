@@ -11,7 +11,7 @@ import tkinter as tk
 
 from vibrational_finder.band_plot import (
     BAND_FILL, BAND_LINE, BAND_PREVIEW_FILL, BAND_PREVIEW_LINE, PlotBandDrag, band_plot_menu, label_priority,
-    measured_band_hit, measured_band_size, place_band_label,
+    measured_band_hit, measured_band_size, place_band_label, place_mode_label,
 )
 from vibrational_finder.core.display import WindowRefreshRate
 from vibrational_finder.core.plot_runtime import (
@@ -21,6 +21,7 @@ from vibrational_finder.interface_model.language import tr
 from vibrational_finder.plot_legends import LegendViewport
 from vibrational_finder.plugin_api.plot_bands import BandLabelView, BandPlotView
 from vibrational_finder.plugin_api.frontend import MOVE_PLOT_BAND
+from vibrational_finder.interface_model.plugin_presentation import PlotTableSelection, ROW_HIGHLIGHT, plot_label_text
 from vibrational_finder.plot_projection import SPECTRUM_OVERLAY_COLORS, offset_intensities
 from vibrational_finder.plot_settings import (
     plot_axis_label, plot_axis_tick_spacing, plot_axis_value, plot_style_from_view_settings, wavelength_tick_labels,
@@ -179,6 +180,10 @@ class SpectrumPlot(ttk.Frame):
         self._title = _DEFAULT_TITLE
         self._spectrum: SpectrumView | None = None
         self._layers: tuple[FrontendLayer, ...] = ()
+        self._row_links = {}
+        self._mode_labels = []
+        self._row_label_hits = {}
+        self._row_press = None
         self._experiment = True
         self._axis_preview = False
         self._band_plot = BandPlotView()
@@ -343,6 +348,8 @@ class SpectrumPlot(ttk.Frame):
             if limits is not None:
                 x = full_x_range(*limits)
         y = merge_limits(y_ranges) or self._measurement_y
+        if self._spectrum is None and y and any(m.label_only and m.layer == "plugin-mark" for m in self._marks):
+            y = (y[0], y[1] + .09 * (y[1] - y[0]))
         navigation = PlotNavigation(full_view(x, y))
         if navigation != self._navigation or refit:
             self._drag = None
@@ -417,11 +424,17 @@ class SpectrumPlot(ttk.Frame):
         was_fitted = self._view == self._navigation.full
         self._experiment = experiment
         self._spectrum, self._layers = spectrum, layers
+        for key, (data, _, _) in tuple(self._row_links.items()):
+            if not any(layer.id == key and layer.data is data for layer in layers):
+                del self._row_links[key]
+        self._row_press = None
         if new_trace and getattr(self, "_reference_cards", ()):
             self._render_reference_cards()
         self._leave(None)
         self._series.clear()
         self._marks.clear()
+        self._mode_labels.clear()
+        self._row_label_hits.clear()
         self._annotations.clear()
         self._band_label_widths.clear()
         if spectrum is not None:
@@ -492,7 +505,10 @@ class SpectrumPlot(ttk.Frame):
                 self._annotations.extend((replace(label, y=intensity(label.y)), tag) for label in layer.annotations)
             else:
                 labels = {}
-                for m in data.labels:
+                for index, m in enumerate(data.labels):
+                    if m.mode:
+                        self._mode_labels.append((layer.id, index, m, intensity(m.y)))
+                        continue
                     labels.setdefault((m.x, intensity(m.y), _color(m.color)), []).append(m.text)
                 self._marks.extend(_Mark(*anchor, "\n".join(lines), True, tag) for anchor, lines in labels.items())
 
@@ -603,13 +619,75 @@ class SpectrumPlot(ttk.Frame):
             self._cursor_x = position
             self._draw_cursor()
 
+    def detach_panel_table(self, panel_id):
+        for key, (_, link, _) in tuple(self._row_links.items()):
+            if link.table.panel_id == panel_id:
+                del self._row_links[key]
+                self._row_press = None
+                self._draw_row_highlight()
+
+    def bind_panel_table(self, table, picked):
+        self.detach_panel_table(table.panel_id)
+        if table.plot_points:
+            for layer in self._layers:
+                if layer.id == table.plot_layer_id:
+                    self._row_links[layer.id] = (layer.data, PlotTableSelection(table), picked)
+                    break
+
+    def select_panel_row(self, table, index, hidden=frozenset()):
+        entry = self._row_links.get(table.plot_layer_id)
+        if entry and entry[1].table is table:
+            entry[1].select(index, hidden)
+            self._draw_row_highlight()
+
+    def _row_projection(self):
+        left, top, right, bottom = self._box()
+        (xlo, xhi), (ylo, yhi) = self._view
+
+        def project(x, y):
+            return (left + (x-xlo) * (right-left) / (xhi-xlo),
+                    None if y is None else bottom - (y-ylo) * (bottom-top) / (yhi-ylo))
+        return project
+
+    def _draw_row_highlight(self):
+        canvas = self._canvas
+        canvas.delete("plugin-row")
+        if not self._row_links:
+            return
+        project = self._row_projection()
+        left, top, right, bottom = self._box()
+        for _, link, _ in self._row_links.values():
+            point = link.point
+            if point is None:
+                continue
+            x, y = project(point.x, point.y)
+            if left <= x <= right:
+                canvas.create_line(x, top, x, bottom, fill=ROW_HIGHLIGHT, width=2, dash=(5, 4), tags="plugin-row")
+                if y is not None and top <= y <= bottom:
+                    canvas.create_oval(x-5, y-5, x+5, y+5, fill=ROW_HIGHLIGHT, outline="white",
+                                       width=2, tags="plugin-row")
+
+    def _row_hit(self, x, y):
+        if not self._row_links or pointer_fraction((x, y), self._box()) is None:
+            return None
+        project = self._row_projection()
+        for key, (_, link, picked) in reversed(self._row_links.items()):
+            label = next((i for i, (l, t, r, b) in self._row_label_hits.get(key, ())
+                          if l <= x <= r and t <= y <= b), None)
+            candidates = link.candidates(x, y, project, label)
+            if candidates:
+                return link, candidates, picked
+        return None
+
     def _double_click(self, event: tk.Event) -> None:
-        if self.legends.hit(event.x, event.y) or measured_band_hit(self._band_hits, event.x, event.y):
+        if (self.legends.hit(event.x, event.y) or measured_band_hit(self._band_hits, event.x, event.y)
+                or self._row_hit(event.x, event.y)):
             self._start_pan(event)
         else:
             self.fit()
 
     def _start_pan(self, event: tk.Event) -> None:
+        self._row_press = None
         self._band_pressed = None
         self._band_drag = self._band_drag_x = None
         if self.legends.start(event.x, event.y):
@@ -626,6 +704,8 @@ class SpectrumPlot(ttk.Frame):
                 if self._on_band_edit is not None:
                     marker = next(item for item in self._band_plot.markers if item.target == target)
                     self._band_drag = PlotBandDrag(marker, self._plot_x(event.x), self._view[0])
+            elif self._row_links:
+                self._row_press = position
 
     def _end_pan(self, event: tk.Event) -> None:
         if self.legends.end(event.x, event.y):
@@ -647,6 +727,18 @@ class SpectrumPlot(ttk.Frame):
                 if destination != drag.marker.x:
                     self._on_band_edit(MOVE_PLOT_BAND, target, {"position": destination}, revision)
                 return
+        if self._row_press is not None:
+            x, y = self._row_press
+            self._row_press = None
+            if (event.x-x)**2 + (event.y-y)**2 <= 16:
+                hit = self._row_hit(event.x, event.y)
+                if hit:
+                    link, indices, picked = hit
+                    index = link.pick(indices)
+                    if picked(link.table, index):
+                        self._draw_row_highlight()
+                        self._drag = None
+                        return
         if self._drag is not None:
             self._pan(event)
         self._drag = None
@@ -654,6 +746,11 @@ class SpectrumPlot(ttk.Frame):
     def _pan(self, event: tk.Event) -> None:
         if self.legends.move(event.x, event.y):
             return
+        if self._row_press is not None:
+            x, y = self._row_press
+            if (event.x-x)**2 + (event.y-y)**2 <= 16:
+                return
+            self._row_press = None
         if self._band_pressed is not None:
             _, _, (x, y) = self._band_pressed
             if self._band_drag_x is None and (event.x - x) ** 2 + (event.y - y) ** 2 <= 16:
@@ -763,6 +860,12 @@ class SpectrumPlot(ttk.Frame):
         relative = bool(self._workspace and self._workspace.normalized) or (
             self._spectrum is None and (self._reference_profiles or self._layers))
         y_label = tr("Relative intensity" if relative else "Intensity")
+        if canvas is not self._canvas:
+            from vibrational_finder.plot_export.preferences import export_caption, label_language
+            language = label_language()
+            if language != "plot":
+                x_label = "Raman shift" if self._kind == "raman" else "Wavenumber"
+                y_label = "Relative intensity" if relative else "Intensity"
         x_unit = self._spectrum.x_unit if self._spectrum else "cm⁻¹"
         y_unit = "" if relative else self._spectrum.y_unit if self._spectrum else "a.u."
         for side, fixed, direction, horizontal in (
@@ -799,7 +902,10 @@ class SpectrumPlot(ttk.Frame):
                     canvas.create_text(end + direction * 3, pixel, anchor="w" if direction > 0 else "e",
                                        text=text, fill=color, font=tick_font)
             if getattr(settings, f"{side}_axis_label_visible"):
-                text = f"{axis.text} ({axis.units})" if axis.units else axis.text
+                name = axis.text
+                if canvas is not self._canvas and not getattr(settings, f"{side}_axis_label"):
+                    name = export_caption(name, language)
+                text = f"{name} ({axis.units})" if axis.units else name
                 offset = settings.tick_length + (settings.tick_font_size * (2 if horizontal else 4)
                                                 if values_visible else 0) + settings.label_font_size * .75 + 4
                 center = fixed + direction * offset
@@ -886,9 +992,13 @@ class SpectrumPlot(ttk.Frame):
                 self._draw_marker(canvas, x, y, mark.color, mark.layer)
             if mark.label and (mark.layer != "spectrum-mark" or settings.layer_peak_labels_visible):
                 upward = mark.label_only or mark.layer == "spectrum-mark"
-                canvas.create_text(x + 5, y - 2 if upward else y + 1, anchor="sw" if upward else "nw",
+                centered = mark.label_only and mark.layer == "plugin-mark"
+                canvas.create_text(x if centered else x + 5, y - 2 if upward else y + 1,
+                                   anchor="s" if centered else "sw" if upward else "nw",
                                    text=mark.label, fill=mark.color, font=("TkDefaultFont", 9), tags=("peak-label",))
 
+        if not exporting and self._row_links:
+            self._draw_row_highlight()
         hits = []
         band_preview = self._band_plot.preview
         fill, outline = (BAND_PREVIEW_FILL, BAND_PREVIEW_LINE) if band_preview else (BAND_FILL, BAND_LINE)
@@ -924,7 +1034,25 @@ class SpectrumPlot(ttk.Frame):
                                      traces_visible=settings.layer_observed_visible)
         self._draw_band_labels(canvas, (left + 2, top + 2, right - 2, bottom - 2), sx, sy, occupied,
                                show_bands=show_bands)
-        if self._spectrum is None and not self.reference_lines and not self._reference_profiles and not self._series:
+        if not exporting:
+            self._row_label_hits.clear()
+        for key, index, label, y in self._mode_labels:
+            text = plot_label_text(label, settings)
+            if not text:
+                continue
+            lines = text.split("\n")
+            size = max(map(self._band_font.measure, lines)) + 4, self._band_font.metrics("linespace")*len(lines)+4
+            x = sx(label.x)
+            placed = place_mode_label((x, sy(y)), size, box, occupied)
+            if placed:
+                rect, _ = placed
+                canvas.create_text((rect[0]+rect[2])/2, rect[1]+1, anchor="n", justify="center",
+                                   text=text, fill=_color(label.color),
+                                   font=self._band_font, tags=("peak-label",))
+                if not exporting:
+                    self._row_label_hits.setdefault(key, []).append((index, rect))
+        if (self._spectrum is None and not self.reference_lines and not self._reference_profiles
+                and not self._series and not self._marks):
             canvas.create_text((left + right) / 2, (top + bottom) / 2, text=tr("No spectrum selected"), fill=self._axis_color)
 
     def _draw_band_labels(self, canvas, bounds, sx, sy, occupied, *, show_bands):

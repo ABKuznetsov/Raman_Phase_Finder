@@ -11,7 +11,7 @@ from vibrational_finder.interface_model.language import tr
 class InstrumentDialog(QDialog):
     def __init__(self, parent, *, importing=False):
         super().__init__(parent)
-        self.setWindowTitle(tr("Measurement settings" if importing else "Instruments"))
+        self.setWindowTitle(tr("Measurement settings" if importing else "Instrument settings"))
         self.setMinimumWidth(435)
         self.metadata = None
         layout = QVBoxLayout(self)

@@ -25,7 +25,7 @@ _BASE_IDS = {USER_LIBRARY_NAME: "user", ProjectReferenceSource.name: "project", 
 DESCRIPTIONS = {
     USER_LIBRARY_NAME: "Your measured and literature references, stored in one local JSON library.",
     "RRUFF": "Measured mineral Raman reference spectra.",
-    "ROD": "Measured mineral Raman reference spectra.",
+    "ROD": "Experimental and calculated Raman spectra from the Raman Open Database.",
     ProjectReferenceSource.name: "References stored in the current project.",
 }
 

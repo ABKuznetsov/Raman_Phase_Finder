@@ -30,6 +30,8 @@ from PySide6.QtWidgets import (
 )
 
 from vibrational_finder.ui import language as i18n
+from vibrational_finder.interface_model import database_guide as db
+from vibrational_finder.interface_model.data_sources import overview_details, package_label, source_name
 from vibrational_finder.services.source_settings import SourceSettings, source_category
 from vibrational_finder.plugin_api.data import SourceConnection
 from vibrational_finder.services.editable_reference import USER_LIBRARY_NAME, user_reference_root
@@ -48,6 +50,22 @@ _REST_LIBRARIES_SETTING = "sources/rest_catalogs_v1"
 
 
 class SourceOverviewTable(QTableWidget):
+    def show_source(self, index, row, inspect):
+        labels = (source_name(row.name), i18n.tr(row.state.capitalize()), overview_details(row, inspect=inspect))
+        for column, value in enumerate(labels):
+            item = QTableWidgetItem(value)
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            if column == 0:
+                item.setData(Qt.ItemDataRole.UserRole, row.name)
+                item.setData(Qt.ItemDataRole.UserRole + 1, (row, inspect))
+            tooltip = "<br>".join(escape(part) for part in (value, row.path or row.website) if part)
+            item.setToolTip(f"<qt>{tooltip}</qt>")
+            self.setItem(index, column, item)
+
+    def retranslate(self):
+        for index in range(self.rowCount()):
+            self.show_source(index, *self.item(index, 0).data(Qt.ItemDataRole.UserRole + 1))
+
     def sizeHintForColumn(self, column: int) -> int:  # noqa: N802 - Qt API
         hint = super().sizeHintForColumn(column)
         if column not in (0, 1):
@@ -69,7 +87,8 @@ class SourceActionCard(QFrame):
         self.grid.setContentsMargins(8, 7, 8, 8)
         self.grid.setColumnStretch(0, 1)
         self.grid.setColumnStretch(1, 1)
-        title = QLabel(name)
+        title = QLabel()
+        i18n.watch(title, "name", lambda label: label.setText(self.display_name()))
         title.setTextFormat(Qt.TextFormat.PlainText)
         title.setProperty("uiRole", "sectionTitle")
         title.setWordWrap(True)
@@ -79,12 +98,12 @@ class SourceActionCard(QFrame):
         info.setText("?")
         info.setProperty("databaseHelp", True)
         info.setFixedSize(24, 20)
-        info.setAccessibleName(f"About {name}")
-        info.setToolTip(description)
-        info.clicked.connect(lambda: QToolTip.showText(info.mapToGlobal(info.rect().bottomLeft()), description, info))
+        i18n.watch(info, "about", lambda obj: obj.setAccessibleName(i18n.tr("About {name}").format(name=self.display_name())))
+        i18n.caption(info, description, "setToolTip")
+        info.clicked.connect(lambda: QToolTip.showText(info.mapToGlobal(info.rect().bottomLeft()), info.toolTip(), info))
         heading.addWidget(info)
         self.grid.addLayout(heading, 0, 0, 1, 2)
-        detail = QLabel(description)
+        detail = i18n.label(description)
         detail.setTextFormat(Qt.TextFormat.PlainText)
         detail.setProperty("uiRole", "muted")
         detail.setWordWrap(True)
@@ -92,15 +111,19 @@ class SourceActionCard(QFrame):
         self.actions: dict[str, QPushButton] = {}
         self.preferred_package: str | None = None
         self.packages = QComboBox(self)
-        self.packages.setAccessibleName(f"{name} package")
+        i18n.watch(self.packages, "package", lambda obj: obj.setAccessibleName(
+            i18n.tr("{name} package").format(name=self.display_name())))
         self.packages.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.packages.hide()
         self.grid.addWidget(self.packages, 2, 0, 1, 2)
 
+    def display_name(self):
+        return i18n.tr(self.name) if self.name == "Additional databases" else source_name(self.name)
+
     def add_action(self, key: str, label: str, callback, *, available: bool = True) -> QPushButton:
         offset, column = divmod(len(self.actions), 2)
-        button = QPushButton(label)
-        button.setAccessibleName(f"{self.name}: {label}")
+        button = i18n.caption(QPushButton(), label)
+        i18n.watch(button, "action", lambda obj: obj.setAccessibleName(f"{self.display_name()} · {i18n.tr(label)}"))
         button.setProperty("available", available)
         if key in {"update", "add_reference"}:
             button.setProperty("databaseAction", "emphasis")
@@ -175,6 +198,7 @@ class SourceSettingsPanel(QWidget):
         self.source_table = SourceOverviewTable(0, 3)
         self.source_table.setObjectName("sourceSettingsTable")
         i18n.headers(self.source_table, ("Database", "Status", "Details"))
+        i18n.watch(self.source_table, "rows", SourceOverviewTable.retranslate, initial=False)
         self.source_table.setAlternatingRowColors(True)
         self.source_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.source_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -241,11 +265,6 @@ class SourceSettingsPanel(QWidget):
         hint = super().minimumSizeHint()
         return QSize(min(hint.width(), 220), hint.height())
 
-    @staticmethod
-    def _kind_label(kinds) -> str:
-        labels = {"raman": "Raman", "ftir": "FTIR", "unknown": "Unknown"}
-        return ", ".join(labels.get(kind.value, kind.value) for kind in kinds)
-
     def _visible_source_names(self) -> list[str]:
         mode = self.source_filter.currentData()
 
@@ -305,7 +324,7 @@ class SourceSettingsPanel(QWidget):
                     widget.hide()
                     widget.deleteLater()
         for row_index in reversed(range(self.source_table.rowCount())):
-            name = self.source_table.item(row_index, 0).text()
+            name = self.source_table.item(row_index, 0).data(Qt.ItemDataRole.UserRole)
             if name in changed and name not in updated:
                 self.source_table.removeRow(row_index)
 
@@ -313,7 +332,7 @@ class SourceSettingsPanel(QWidget):
             if name not in updated:
                 continue
             item = self.source_table.item(row_index, 0)
-            if item is None or item.text() != name:
+            if item is None or item.data(Qt.ItemDataRole.UserRole) != name:
                 self.source_table.insertRow(row_index)
             self._write_source_row(row_index, updated[name], selected_packages.get(name), inspect=False)
         self.source_checkboxes = {name: self.source_checkboxes[name] for name in names}
@@ -326,16 +345,9 @@ class SourceSettingsPanel(QWidget):
         self, row_index: int, row: SourceStatus, selected_package: str | None, *, inspect: bool = True,
     ) -> None:
         name = row.name
-        count = f"{row.count} reference{'s' if row.count != 1 else ''}" if inspect else ""
-        details = " · ".join(part for part in (row.detail, self._kind_label(row.kinds), count) if part)
-        values = (name, row.state.capitalize(), details)
-        for column, value in enumerate(values):
-            item = QTableWidgetItem(value)
-            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            tooltip = "<br>".join(escape(part) for part in (value, row.path or row.website) if part)
-            item.setToolTip(f"<qt>{tooltip}</qt>")
-            self.source_table.setItem(row_index, column, item)
-        toggle = QCheckBox(name)
+        self.source_table.show_source(row_index, row, inspect)
+        toggle = i18n.watch(QCheckBox(), "name", lambda obj: obj.setText(source_name(name)))
+        toggle.setProperty("hasReferences", row.state == "ready" and row.count > 0)
         toggle.setChecked(row.enabled)
         i18n.caption(toggle, "Use in search. This does not download data.", "setToolTip")
         toggle.toggled.connect(lambda checked, name=name: self._set_search_source(name, checked))
@@ -406,8 +418,8 @@ class SourceSettingsPanel(QWidget):
     def reference_io_busy(self) -> bool:
         return self._user_library_dialog is not None and self._user_library_dialog.reference_io_busy()
 
-    def add_reference(self) -> None:
-        self._user_library().add_reference()
+    def add_reference(self, *, payload=None) -> None:
+        self._user_library().add_reference(payload=payload)
 
     def manage_user_library(self) -> UserReferenceLibraryDialog:
         dialog = self._user_library()
@@ -440,9 +452,10 @@ class SourceSettingsPanel(QWidget):
             card.add_action("add_reference", "Add reference…", self.add_reference)
             card.add_action("manage", "Manage…", self.manage_user_library)
             return card
-        for package in row.packages:
-            suffix = i18n.tr(" (cached)") if package.cached else ""
-            card.packages.addItem(package.label + suffix, package.key)
+        for index, package in enumerate(row.packages):
+            card.packages.addItem(package_label(package), package.key)
+            i18n.watch(card.packages, ("package", index),
+                       lambda obj, i=index, p=package: obj.setItemText(i, package_label(p)), initial=False)
         if row.packages:
             card.packages.setCurrentIndex(max(0, card.packages.findData(selected_package)))
             card.packages.show()
@@ -486,11 +499,11 @@ class SourceSettingsPanel(QWidget):
         ) == QMessageBox.StandardButton.Yes
 
     def _request_clear_cache(self, name: str) -> None:
-        if self._confirm("Clear source cache", f"Delete downloaded cache files for {name}?"):
+        if self._confirm(i18n.tr("Clear source cache"), i18n.tr("Delete downloaded cache files for {name}?").format(name=source_name(name))):
             self.clearCacheRequested.emit(name)
 
     def _request_clear_index(self, name: str) -> None:
-        if self._confirm("Clear line index", f"Delete the derived line index for {name}?"):
+        if self._confirm(i18n.tr("Clear line index"), i18n.tr("Delete the derived line index for {name}?").format(name=source_name(name))):
             self.clearIndexRequested.emit(name)
 
     def set_operation_pending(self, name: str, operation: str) -> None:
@@ -501,22 +514,33 @@ class SourceSettingsPanel(QWidget):
             "clear_index": "Clearing line index",
         }
         self._operation_running = True
-        i18n.value_label(self.operation_status, f"{labels.get(operation, operation)} {name}…", "")
+        text = (i18n.tr(db.DOWNLOADING).format(name=name) if operation == db.OPERATION
+                else f"{i18n.tr(labels.get(operation, operation))} · {source_name(name)}…")
+        i18n.value_label(self.operation_status, text, "")
         self._apply_operation_state()
 
     def set_operation_succeeded(self, name: str, operation: str, message: str = "") -> None:
         self._operation_running = False
         self.refresh()
-        i18n.value_label(self.operation_status, message or f"{name}: {operation} complete", "")
+        if operation == db.OPERATION:
+            self.sourcesChanged.emit()
+        i18n.value_label(self.operation_status, message or f"{source_name(name)} · {i18n.tr('Completed')}", "")
 
     def set_operation_failed(self, name: str, operation: str, message: str) -> None:
         self._operation_running = False
-        i18n.value_label(self.operation_status, f"{name}: {message}", "")
+        if operation == "update" and any(item.name == name for item in db.SOURCES):
+            message = db.retry_message(name)
+        elif operation != db.OPERATION:
+            message = f"{source_name(name)} · {i18n.tr(message)}"
+        i18n.value_label(self.operation_status, message, "")
         self._apply_operation_state()
 
     def set_operation_cancelled(self, name: str, operation: str) -> None:
         self._operation_running = False
-        i18n.value_label(self.operation_status, f"{name}: {operation} cancelled", "")
+        if operation == db.OPERATION:
+            i18n.value_label(self.operation_status, "", "Download cancelled")
+        else:
+            i18n.value_label(self.operation_status, f"{source_name(name)} · {i18n.tr('Cancelled')}", "")
         self._apply_operation_state()
 
     def _set_search_source(self, name: str, enabled: bool) -> None:
@@ -524,7 +548,7 @@ class SourceSettingsPanel(QWidget):
         self.sourcesChanged.emit()
 
     def _choose_user_library(self) -> None:
-        path, _filter = QFileDialog.getOpenFileName(self, i18n.tr("Add spectroscopy library"), "", "CSV libraries (*.csv);;All files (*)")
+        path, _filter = QFileDialog.getOpenFileName(self, i18n.tr("Add spectroscopy library"), "", i18n.tr("CSV libraries (*.csv);;All files (*)"))
         if path:
             self._connect(SourceConnection("csv", path))
 
@@ -564,7 +588,7 @@ class SourceSettingsPanel(QWidget):
 
     def _choose_url_library(self) -> None:
         url, accepted = QInputDialog.getText(
-            self, "Add spectroscopy catalog", "Direct HTTPS URL of a Raman JSON catalog:",
+            self, i18n.tr("Add spectroscopy catalog"), i18n.tr("Direct HTTPS URL of a Raman JSON catalog:"),
         )
         if accepted:
             self._connect(SourceConnection("json", url))
@@ -592,10 +616,10 @@ class SourceSettingsPanel(QWidget):
         else:
             self.refresh()
         for row in range(self.source_table.rowCount()):
-            if self.source_table.item(row, 0).text() == name:
+            if self.source_table.item(row, 0).data(Qt.ItemDataRole.UserRole) == name:
                 self.source_table.selectRow(row)
                 break
-        i18n.value_label(self.operation_status, message, "")
+        i18n.value_label(self.operation_status, "", message)
         self.sourcesChanged.emit()
 
     def _disconnect_library(self, name: str) -> None:

@@ -189,4 +189,16 @@ def render_plugin_author_sdk(profile: str = "full") -> str:
             parts += (_mini_worker(profile, workers),)
         else:
             parts += (_mini_typed(profile, guide), _typed_reference(slots))
+    if profile == "full" or "ui.action" in _PROFILE_SLOTS[profile]:
+        parts += ("""OFFLINE CONTEXT HELP (Qt and Tk)
+from vibrational_finder.plugin_api.ui import HelpTopic, ActionDescriptor
+command = ActionDescriptor("example.inspect", "Inspect",
+    help_en=HelpTopic("Shows band positions.", "Check assignments.", "Select a spectrum and run Inspect.", "Inspect"),
+    help_ru=HelpTopic("Показывает положения полос.", "Для проверки назначений.", "Выберите спектр и нажмите Inspect.", "Проверка"))
+Use these optional trailing keyword arguments on ActionDescriptor, PanelDescriptor and WorkspaceDescriptor.
+Keep the normal registration, placement and permission declarations. No extra slot or permission is needed.
+Each section is plain text (1–1600 characters). An optional title (up to 120 characters) overrides the label.
+Supply both languages. If one is missing the other is used. Reading help never calls the action.
+Help > Manual includes topics for available plugin views. A panel and its actions can show local ? buttons.
+Use getattr(ui, "HelpTopic", None) to detect support before passing these keywords to older hosts.""",)
     return "\n\n".join(parts) + "\n"

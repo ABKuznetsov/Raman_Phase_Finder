@@ -9,7 +9,9 @@
 ## Download
 
 - [macOS 1.0.6 for Apple Silicon (unsigned PKG)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_macOS_1.0.6.pkg)
-- [Windows 1.0.6 for x64 (EXE)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_Setup_1.0.6.exe)
+- [Windows x64 · 1.1.0 Full · offline setup (297 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe)
+- [Windows x64 · 1.1.0 Light · offline Tk (29 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe)
+- [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Included in both Windows installers.
 - Linux: [run from source](#run-from-source) with Python 3.11 or 3.12.
 
 See [all releases and release notes](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases).
@@ -83,13 +85,16 @@ Third-party databases are loaded separately from the application code. WURM is d
 
 ### Windows
 
-[Download the Windows x64 installer for 1.0.6](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_Setup_1.0.6.exe). Run it on Windows 10 version 1809 or later or Windows 11 and approve the administrator prompt. Setup installs Raman in `%ProgramFiles%\Raman Phase Finder` and creates a Start menu shortcut.
+Choose [Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe) to install Qt and the scientific libraries offline. [Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) includes Python, Tk and Scientific Core. Light reuses compatible libraries in the Sci environment and can download missing Qt and analysis packages on first launch. Both installers include the Qt interface plugin, Russian translation and DFT → Raman.
 
-- **Upgrading from 1.0.1 or 1.0.2** — Save your project, then choose **Help → Check for updates → Download and install**. Raman verifies the installer’s size and SHA-256 before launching it. After setup, open Raman Phase Finder from the Start menu.
-- **Upgrading from 1.0.0** — Close Raman and run the [1.0.6 installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.0.6/Raman_Phase_Finder_Setup_1.0.6.exe) manually.
+On Windows 10 version 1809 or later or Windows 11, run the x64 installer and approve the administrator prompt. Setup installs Raman and its plugins in `%ProgramFiles%\Raman Phase Finder`. Settings and user data are under `%LocalAppData%\Sci\apps\Raman Phase Finder`.
+
+**Updating an existing installation**
+
+- **1.0.6 or later** — Save your project, choose **Help → Check for updates**, install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
+- **Earlier versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) directly or use the existing updater to reach 1.0.6, then check for updates again. Version 1.0.0 requires a manual installation.
+- **DFT → Raman** — After a shell update, open the Plugin Center and check for plugin updates. You can also install [plugin.zip](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) from a file. Enable the plugin and review its permissions. In the DFT → Raman tab, open published results to view the modes, compare a profile with a measurement and save a reference to your library or an RREF file. Bond-model intensities are estimates.
 - **Compatibility** — If your workflow requires OpenSpecy, Oulu CRD, WURM or measured phase subtraction, keep [version 1.0.2](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.0.2).
-
-Setup includes Python, Tk, Scientific Core, the Qt interface plugin and the Russian translation. For offline use, select Tk and clear optional downloads. Raman reuses compatible Sci environments and stores user settings and data under `%LocalAppData%\Sci\apps\Raman Phase Finder`. Qt may need to download missing libraries.
 
 ### macOS
 

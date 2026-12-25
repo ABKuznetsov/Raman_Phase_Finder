@@ -88,6 +88,17 @@ def place_band_label(point, size, anchor, bounds, occupied):
     return None
 
 
+def place_mode_label(point, size, bounds, occupied):
+    """Keep long assignments inside the plot but never show off-screen modes."""
+    x, y = point
+    left, top, right, bottom = bounds
+    if not (left <= x <= right and top <= y <= bottom):
+        return None
+    half = size[0] / 2
+    center = min(max(x, left + half + 2), right - half - 2)
+    return place_band_label((center, y), size, 1, bounds, occupied)
+
+
 def _sample_numpy(x, y, bands, plot_node, np):
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
     finite = np.isfinite(x) & np.isfinite(y)

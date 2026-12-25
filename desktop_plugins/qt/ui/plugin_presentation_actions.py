@@ -17,7 +17,7 @@ from vibrational_finder.plugin_host.presentation_work import (
 from vibrational_finder.plugin_api.background import Scalar
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.ui import (
-    OpenPanel, PanelResultView, ShowArtifact, ShowPlotLayer,
+    OpenPanel, PanelResultView, ShowArtifact, ShowPlotLayer, ShowPanelTable,
 )
 from vibrational_finder.plugin_host.presentation_dispatch import (
     PresentationAction, PresentationDispatcher,
@@ -34,6 +34,7 @@ class PluginPresentationActionsMixin:
         self._plugin_presentation_job = None
         self._plugin_run = None
         self._plugin_panel_id = None
+        self._plugin_tabs = {}
         self._plugin_workspace = None
         self._plugin_plot_layers = None
         self._plugin_layer_stamps: dict[str, PluginLayerOrigin] = {}
@@ -43,6 +44,7 @@ class PluginPresentationActionsMixin:
         self._presentation_shortcuts = {}
         items = {"toolbar.search": [], "menu.plugins": [], "sidebar.processing": []}
         catalog = plugin_catalog(self._presentation)
+        self._sync_plugin_tabs(catalog)
         for action in catalog.actions:
             route = action.route
             if route.target is None:
@@ -50,7 +52,7 @@ class PluginPresentationActionsMixin:
             method = route.method
             key = f"action:{route.target}:{method.plugin_id}:{method.version}:{method.digest}:{method.contribution_id}"
             self._presentation_shortcuts[key] = (route.target, PresentationAction(method, action.descriptor))
-            items[route.target].append((key, action.descriptor.label))
+            items[route.target].append((key, tr(action.descriptor.label)))
         for panel in catalog.panels:
             if panel.target_id == "sidebar.processing":
                 key = f"panel:{panel.id}"
@@ -100,7 +102,7 @@ class PluginPresentationActionsMixin:
             job.stale.connect(lambda _outcome: self.statusBar().showMessage(tr("The plugin result is no longer current."), 5000))
             job.runningChanged.connect(lambda busy: None if busy else setattr(self, "_plugin_run", None))
         self._plugin_run = run
-        self.statusBar().showMessage(f"Running {action.descriptor.label}…")
+        self.statusBar().showMessage(tr("Running {action}…").format(action=tr(action.descriptor.label)))
         job.start(PresentationStage(run))
 
     def _apply_presentation_result(self, outcome: PresentationOutcome | InvocationOutcome) -> bool:
@@ -165,10 +167,17 @@ class PluginPresentationActionsMixin:
                 artifact_refs.append(intent.artifact)
             elif isinstance(intent, ShowPlotLayer):
                 self._set_plugin_layer(intent, run)
+        # A table may precede its layer in the response.
+        for intent in result.intents:
+            if isinstance(intent, ShowPanelTable) and intent.panel_id in self._plugin_tabs:
+                if self._plugin_plot_layers is not None:
+                    self._plugin_plot_layers.bind_table(intent)
+                self._plugin_tabs[intent.panel_id][0].widget().show_table(intent)
         if result.notices:
             self.statusBar().showMessage(" · ".join(result.notices), 6500)
         else:
-            self.statusBar().showMessage(tr("Plugin command finished."), 3500)
+            self._plugin_completion_notice = tr("Plugin command finished.")
+            self.statusBar().showMessage(self._plugin_completion_notice, 3500)
         self._open_plugin_result(tuple(dict.fromkeys(artifact_refs)), still_current=current)
         return True
 
@@ -189,6 +198,26 @@ class PluginPresentationActionsMixin:
             if accepted and selected in names and (still_current is None or still_current()):
                 self._show_scientific_results(names[selected], read_only=True)
 
+    def _sync_plugin_tabs(self, catalog):
+        desired = {panel.id: (panel, panel_actions(catalog.actions, panel.id))
+                   for panel in catalog.panels if panel.target_id == "sidebar.tab"}
+        for key, (page, signature) in tuple(self._plugin_tabs.items()):
+            if desired.get(key) != signature:
+                if self._plugin_plot_layers is not None:
+                    self._plugin_plot_layers.detach_table(key)
+                self.right_tabs.removeTab(self.right_tabs.indexOf(page))
+                page.deleteLater()
+                del self._plugin_tabs[key]
+        for key, signature in desired.items():
+            panel, actions = signature
+            if key not in self._plugin_tabs and actions:
+                page = QScrollArea()
+                page.setWidgetResizable(True)
+                page.setWidget(self._make_plugin_panel(key))
+                page.widget().rowPicked.connect(self._select_plugin_point)
+                self.right_tabs.addTab(page, panel.title.replace("&", "&&"))
+                self._plugin_tabs[key] = page, signature
+
     def _make_plugin_panel(self, panel_id: str, *, close=None, workspace_id: str | None = None) -> PluginPanelView:
         catalog = plugin_catalog(self._presentation)
         panel = next((panel for panel in catalog.panels if panel.id == panel_id), None)
@@ -202,6 +231,7 @@ class PluginPresentationActionsMixin:
                 action, values, panel_id=panel_id, workspace_id=workspace_id,
             ),
             lambda result: self._show_plugin_panel_result(panel_id, result), close=close,
+            create_reference=lambda payload: self.source_settings_panel.add_reference(payload=payload),
         )
 
     def _show_plugin_panel_result(self, panel_id: str, result: PanelResultView) -> None:
@@ -224,6 +254,9 @@ class PluginPresentationActionsMixin:
             self.statusBar().showMessage(tr("There are no saved results of this type."), 5000)
 
     def _show_plugin_panel(self, panel_id: str) -> None:
+        if panel_id in self._plugin_tabs:
+            self.right_tabs.setCurrentWidget(self._plugin_tabs[panel_id][0])
+            return
         try:
             editor = self._make_plugin_panel(panel_id, close=self._close_plugin_panel)
         except (OSError, ValueError, RecursionError) as exc:
@@ -296,19 +329,40 @@ class PluginPresentationActionsMixin:
         dialog.finished.connect(closed)
         dialog.show()
 
+    def _select_plugin_point(self, data, index, hidden):
+        if self._plugin_plot_layers is not None:
+            self._plugin_plot_layers.select_row(data, index, hidden)
+
+    def _select_plugin_row(self, data, index):
+        entry = self._plugin_tabs.get(data.panel_id)
+        if entry is None:
+            return False
+        page = entry[0]
+        panel = page.widget()
+        if not panel.select_plot_row(data, index):
+            return False
+        self.right_tabs.setCurrentWidget(page)
+        page.ensureWidgetVisible(panel.detail if not panel.detail.isHidden() else panel.table, 0, 8)
+        return True
+
     def _set_plugin_layer(self, intent: ShowPlotLayer, run: PresentationRun) -> None:
-        if run.spectrum is None:
+        if intent.data.standalone is not (run.spectrum is None):
             return
         if self._plugin_plot_layers is None:
             from vibrational_finder.ui.plugin_plot_layers import PluginPlotLayers
 
-            self._plugin_plot_layers = PluginPlotLayers(self.spectrum_plot)
+            self._plugin_plot_layers = PluginPlotLayers(self.spectrum_plot, self._select_plugin_row)
         self._plugin_plot_layers.set_layer(intent.layer_id, intent.data, project=self.project, spectrum=run.spectrum)
         self._plugin_layer_stamps[intent.layer_id] = PluginLayerOrigin.from_run(run)
         self._redraw_plugin_layers(self._plugin_native_plot)
 
     def _redraw_plugin_layers(self, native_view: bool) -> None:
         self._plugin_native_plot = native_view
+        key = (self.document._generation, getattr(self.active_spectrum(), "id", None))
+        if getattr(self, "_plugin_table_selection", None) != key:
+            for page, _ in self._plugin_tabs.values():
+                page.widget().clear_table()
+            self._plugin_table_selection = key
         if self._plugin_plot_layers is None:
             return
         spectrum = self.active_spectrum()

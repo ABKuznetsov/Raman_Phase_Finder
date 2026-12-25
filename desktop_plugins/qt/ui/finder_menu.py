@@ -1,14 +1,43 @@
 """Render the desktop menu descriptors and bind them to Qt handlers."""
 from __future__ import annotations
 
-import sys
-
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QComboBox, QMenuBar, QWidgetAction
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QMenuBar,
+                               QPlainTextEdit, QTextEdit, QWidgetAction)
 
+from vibrational_finder.interface_model import shortcuts
 from vibrational_finder.ui.language import caption
 from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.ui.fullscreen import FullscreenController
+
+
+class _EditingGuard(QObject):
+    def watch_focus(self, before, after):
+        if before is not None:
+            before.removeEventFilter(self)
+        if (isinstance(after, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QComboBox))
+                and after.window() is self.parent()):
+            after.installEventFilter(self)
+
+    def eventFilter(self, widget, event):
+        if (event.type() == QEvent.Type.ShortcutOverride
+                and QKeySequence(event.keyCombination()) in self.protected):
+            event.accept()
+            return True
+        return False
+
+
+def refresh_shortcuts(owner):
+    values = shortcuts.read(shortcuts.commands(owner.presentation.menus))
+    guard = owner._editing_guard
+    guard.protected = []
+    for key, action in owner._shortcut_actions.items():
+        value = values.get(key, "")
+        sequence = QKeySequence(value.replace("PageUp", "PgUp").replace("PageDown", "PgDown"))
+        action.setShortcut(sequence)
+        if shortcuts.protect_text_entry(value):
+            guard.protected.append(sequence)
 
 
 def build_finder_menu_bar(owner) -> QMenuBar:
@@ -20,6 +49,10 @@ def build_finder_menu_bar(owner) -> QMenuBar:
     invoke = owner.desktop_commands.invoke
 
     history = {}
+    owner._shortcut_actions = {}
+    owner._editing_guard = _EditingGuard(owner)
+    owner._editing_guard.protected = []
+    QApplication.instance().focusChanged.connect(owner._editing_guard.watch_focus)
     submenus = []
     for descriptor in descriptors:
         menu = menus[descriptor.id]
@@ -50,8 +83,7 @@ def build_finder_menu_bar(owner) -> QMenuBar:
                 caption(owner._fullscreen_controller.action, entry.tooltip, "setToolTip")
             else:
                 action = caption(QAction(owner), entry.label_key)
-                if entry.shortcut and (sys.platform == "darwin" or entry.command in (Command.UNDO_PROJECT, Command.REDO_PROJECT)):
-                    action.setShortcut(QKeySequence("Ctrl+" + entry.shortcut))
+                owner._shortcut_actions.setdefault(entry.command, action)
                 if entry.command in (Command.UNDO_PROJECT, Command.REDO_PROJECT):
                     history[entry.command] = action
                 action.triggered.connect(owner.presentation.callback(f"menu.{descriptor.id}", entry.command))
@@ -61,6 +93,7 @@ def build_finder_menu_bar(owner) -> QMenuBar:
                 if entry.command is Command.CHECK_UPDATES:
                     owner.check_updates_action = action
 
+    refresh_shortcuts(owner)
     menu_bar._owned_menus = [*menus.values(), *submenus]
     owner._owned_menus = menu_bar._owned_menus
     owner._plugin_tools_parent_menu = menus["plugins"]

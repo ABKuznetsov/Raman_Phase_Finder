@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from vibrational_finder.ui import language as i18n
-from vibrational_finder.interface_model.data_sources import REST_FIELDS
+from vibrational_finder.interface_model.data_sources import REST_FIELDS, mapping_cells
 from vibrational_finder.services.rest_library_source import RestConnection, RestFieldMapping
 from vibrational_finder.services.rest_mapping_preview import MappingRow, check_rest_mapping, check_rest_profile
 
@@ -44,9 +44,9 @@ class RestConnectionDialog(QDialog):
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
         connection_page = QWidget()
-        self.tabs.addTab(connection_page, "Connection")
+        i18n.caption(self.tabs, "Connection", "setTabText", self.tabs.addTab(connection_page, ""))
         connection_layout = QVBoxLayout(connection_page)
-        hint = QLabel(
+        hint = i18n.label(
             "Map fields from a public HTTPS JSON API using dotted paths, for example data.results. "
             "Adding this source does not contact the server."
         )
@@ -57,7 +57,7 @@ class RestConnectionDialog(QDialog):
         connection_layout.addLayout(form)
         for key, label, placeholder in REST_FIELDS:
             field = QLineEdit(values.get(key, ""))
-            field.setPlaceholderText(i18n.tr(placeholder))
+            i18n.caption(field, placeholder, "setPlaceholderText")
             field.setMaxLength(2048 if key == "url" else 200)
             field.setReadOnly(key == "url" and config is not None)
             self.inputs[key] = field
@@ -72,6 +72,7 @@ class RestConnectionDialog(QDialog):
         self.error.setWordWrap(True)
         layout.addWidget(self.error)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        i18n.standard_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -81,9 +82,9 @@ class RestConnectionDialog(QDialog):
 
     def _add_preview_tab(self) -> None:
         page = QWidget()
-        self.tabs.addTab(page, "Check mapping")
+        i18n.caption(self.tabs, "Check mapping", "setTabText", self.tabs.addTab(page, ""))
         layout = QVBoxLayout(page)
-        hint = QLabel(
+        hint = i18n.label(
             "Paste a sample JSON response and check it against the fields on the Connection tab. "
             "The sample is not saved, and links are never opened."
         )
@@ -91,8 +92,8 @@ class RestConnectionDialog(QDialog):
         layout.addWidget(hint)
         controls = QHBoxLayout()
         self.preview_input_kind = QComboBox()
-        self.preview_input_kind.addItem("Records response", "records")
-        self.preview_input_kind.addItem("Separate profile response", "profile")
+        i18n.choice(self.preview_input_kind, "Records response", "records")
+        i18n.choice(self.preview_input_kind, "Separate profile response", "profile")
         controls.addWidget(i18n.label("Sample type:"))
         controls.addWidget(self.preview_input_kind)
         controls.addStretch(1)
@@ -100,7 +101,7 @@ class RestConnectionDialog(QDialog):
         self.check_mapping_button.setAutoDefault(False)
         controls.addWidget(self.check_mapping_button)
         layout.addLayout(controls)
-        self.preview_summary = QLabel("Paste a response below to check the mapping.")
+        self.preview_summary = i18n.caption(QLabel(), "Paste a response below to check the mapping.")
         self.preview_summary.setTextFormat(Qt.TextFormat.PlainText)
         self.preview_summary.setWordWrap(True)
         layout.addWidget(self.preview_summary)
@@ -188,12 +189,10 @@ class RestConnectionDialog(QDialog):
         i18n.watch(self.preview_summary, ("setText",), summary)
 
     def _show_preview(self, rows: list[MappingRow]) -> None:
-        labels = {"ok": "Found", "error": "Error", "unchecked": "Not checked", "optional": "Optional"}
         table = self.preview_table
         table.setRowCount(len(rows))
         for index, row in enumerate(rows):
-            cells = (str(row.record) if row.record is not None else "Response", row.field, row.path,
-                     labels[row.level], row.detail)
+            cells = mapping_cells(row)
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)

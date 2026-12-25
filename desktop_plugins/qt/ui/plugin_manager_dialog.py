@@ -30,6 +30,7 @@ from vibrational_finder.plugins import PEAK_SHAPE, SOURCE, PluginRegistry
 from vibrational_finder.plugins.installed_loader import PluginLoadIssue, activate_installed_plugin
 from vibrational_finder.plugins.match_ranker import LocalMatchRankers
 from vibrational_finder.plugins import github_catalog as github
+from vibrational_finder.plugins import retention
 from vibrational_finder.plugins.online_catalog import OnlineCatalog, OnlineRelease
 from vibrational_finder.plugins.package_store import (
     ANALYSIS_LIVE_SLOTS, LINEAR_MATCH_RUNTIME, LIVE_PYTHON_ACTIVATIONS, NUMERICAL_WORKER_RUNTIMES, PYTHON_RUNTIME,
@@ -579,12 +580,23 @@ class PluginManagerDialog(QDialog):
                     if QMessageBox.question(self, tr("Plugin center"), center.catalog_label(release, installed)
                             + "\n" + tr("Apply this plugin after restart?"),
                             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-                        github.activate(release, path)
+                        if not github.activate(release, path, ask=self._ask_keep):
+                            return
+                        self._finish_zip(release, path)
                         self._refresh(tr("Restart Raman to apply the plugin change."))
                 else:
                     self.install_file(path, online_release=release)
 
         self._start_online(tr("Downloading plugin…"), download, stage)
+
+    def _ask_keep(self, prompt):
+        answer = QMessageBox.question(self, tr("Plugins"), prompt,
+                                      QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
+        return None if answer == QMessageBox.Cancel else answer == QMessageBox.Yes
+
+    def _finish_zip(self, release, path):
+        retention.finish_download(release, path, lambda prompt: QMessageBox.question(
+            self, tr("Plugins"), prompt, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes)
 
     def install_file(
         self, path: Path, *, expected_id: str | None = None, online_release: OnlineRelease | None = None,
@@ -643,10 +655,14 @@ class PluginManagerDialog(QDialog):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return False
+            keep = retention.previous_build(store, current, manifest.version, self._ask_keep)
+            if keep is None:
+                return False
             self._cancel_background_activation(manifest.id)
-            entry = store.install(path, expected_sha256=preview.sha256)
+            entry = store.install(path, expected_sha256=preview.sha256, keep_previous=keep)
             if online_release:
                 github.remember(online_release)
+                self._finish_zip(online_release, path)
         except (OSError, ValueError, RecursionError) as exc:
             error = "Could not update plugin: {error}" if expected_id else "Could not install plugin: {error}"
             self.status.setText(tr(error).replace("{error}", str(exc)))
@@ -885,11 +901,11 @@ class PluginManagerDialog(QDialog):
     def _rollback(self) -> None:
         key = "qt" if self._qt_selected() else "ru" if self._language_selected() else None
         if key and center.can_restore(key):
-            if QMessageBox.question(self, tr("Plugin center"), tr("Restore the bundled plugin?")) == QMessageBox.Yes:
+            if QMessageBox.question(self, tr("Plugin center"), retention.desktop_question(key)) == QMessageBox.Yes:
                 try:
                     github.restore(key)
                     self._refresh(tr("Restart Raman to apply the plugin change."))
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     self.status.setText(str(exc))
             return
         entry = self._selected()

@@ -8,7 +8,8 @@ import re
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
-from vibrational_finder.core.app_paths import host_root, raman_profile_root, sci_runtime_root
+from vibrational_finder.core.app_paths import (host_root, raman_profile_root, sci_runtime_root, shared_updates,
+                                               shared_archive, shared_plugins_root)
 from vibrational_finder.metadata import HOST_VERSION, PLUGIN_CATALOG
 from .online_catalog import OnlineRelease, _release, _unique_pairs
 from .package_store import inspect_package
@@ -45,7 +46,7 @@ def active(sci, key):
         version, digest, size = json.loads((folder / "active.json").read_text(encoding="utf-8"))
         if not re.fullmatch(r"[0-9a-f]{64}", digest) or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version):
             return None
-        path = folder / digest / "plugin.zip"
+        path = _archive(sci, key, digest)
         from vibrational_finder.component_store import version_key
         if version_key(version) <= version_key(bundled_version(key)):
             return None
@@ -56,8 +57,51 @@ def active(sci, key):
     return None
 
 
+def _archive(sci, key, digest):
+    if key not in DESKTOP.values() or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise ValueError("Invalid desktop package.")
+    legacy = _directory(sci, key) / digest / "plugin.zip"
+    if shared_updates() and not legacy.is_file():
+        return shared_plugins_root() / "desktop" / key / digest / "package.zip"
+    return legacy
+
+
 def restore(key):
-    (_directory(sci_runtime_root(), key) / "active.json").unlink(missing_ok=True)
+    from .retention import fetch
+    from vibrational_finder.component_store import atomic
+    sci = sci_runtime_root()
+    folder = _directory(sci, key)
+    previous = folder / "previous.json"
+    current = folder / "active.json"
+    if not previous.exists():
+        current.unlink(missing_ok=True)
+        return
+    version, digest, size = json.loads(previous.read_bytes())
+    target = _archive(sci, key, digest)
+    with TemporaryDirectory() as tmp:
+        source = target
+        if not source.exists():
+            source = Path(tmp) / "plugin.zip"
+            fetch("raman." + key, version, digest, source)
+        _publish(source, target, key, version, digest, size)
+    atomic(current, json.dumps([version, digest, size]).encode())
+    previous.unlink()
+
+
+def _publish(source, target, key, version, digest, size):
+    from vibrational_finder.component_store import atomic
+    from vibrational_finder.apps.distribution import Asset
+    asset = Asset("plugin.zip", digest, size)
+    if not asset.valid(source):
+        raise ValueError("Plugin checksum mismatch.")
+    validate_desktop(source, key, version, HOST_VERSION)
+    if target.name == "package.zip":
+        if not target.is_file():
+            shared_archive("desktop", key, digest, digest, source=source)
+    elif source != target:
+        atomic(target, source.read_bytes())
+    if not asset.valid(target):
+        raise ValueError("Invalid installed plugin.")
 
 
 def validate_desktop(path, key, version, host):
@@ -93,7 +137,7 @@ def validate_desktop(path, key, version, host):
             raise ValueError("Damaged plugin archive.")
 
 
-def activate(release, path):
+def activate(release, path, *, ask=None):
     from vibrational_finder.component_store import atomic, version_key
     if release.source != PLUGIN_CATALOG:
         raise ValueError("Reserved desktop plugin ID.")
@@ -107,10 +151,29 @@ def activate(release, path):
     if len(data) != release.size or sha256(data).hexdigest() != release.sha256:
         raise ValueError("Plugin checksum mismatch.")
     folder = _directory(sci, key)
-    package = folder / release.sha256 / "plugin.zip"
-    atomic(package, data)
-    validate_desktop(package, key, release.version, HOST_VERSION)
+    current = active(sci, key)
+    keep = True
+    if current:
+        from .retention import question
+        old = json.loads((folder / "active.json").read_bytes())
+        prompt = question(release.id, current[0], old[1], current[1].name == "package.zip")
+        if ask and prompt:
+            keep = ask(prompt)
+            if keep is None:
+                return False
+    package = _archive(sci, key, release.sha256)
+    _publish(path, package, key, release.version, release.sha256, release.size)
+    if current:
+        atomic(folder / "previous.json", json.dumps(old).encode())
+    else:
+        (folder / "previous.json").unlink(missing_ok=True)
     atomic(folder / "active.json", json.dumps([release.version, release.sha256, release.size]).encode())
+    if current and not keep and current[1] != package:
+        if current[1].name == "package.zip":
+            shared_archive("desktop", key, old[1], old[1])
+        elif current[1].resolve() == current[1].absolute():
+            current[1].unlink(missing_ok=True)
+    return True
 
 
 def catalog_url(value):
@@ -251,7 +314,17 @@ class GitHubCatalog:
         from vibrational_finder.component_updates import _get
         if release not in self.releases:
             raise ValueError("Recheck the plugin catalog.")
-        data = _get(release.url, release.size)
+        url = release.url
+        commit = ""
+        try:
+            ref = _get(f"https://api.github.com/repos/{repository(release.source)}/git/ref/heads/main", 65536)
+            candidate = json.loads(ref)["object"]["sha"]
+            if re.fullmatch("[0-9a-f]{40}", candidate):
+                commit = candidate
+                url = url.replace("/main/desktop_plugins/", f"/{commit}/desktop_plugins/")
+        except (OSError, HTTPException, ValueError, TypeError, KeyError):
+            pass  # A rate limit must not block a verified install from main.
+        data = _get(url, release.size)
         if len(data) != release.size or sha256(data).hexdigest() != release.sha256:
             raise ValueError("Plugin checksum mismatch. Recheck the catalog.")
         path = Path(path)
@@ -265,4 +338,7 @@ class GitHubCatalog:
                 if (manifest.id, manifest.version) != (release.id, release.version):
                     raise ValueError("Plugin ID or version mismatch.")
             package.replace(path)
+        if commit:
+            from .retention import remember_source
+            remember_source(release, commit)
         return path

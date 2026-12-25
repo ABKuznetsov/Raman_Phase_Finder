@@ -15,6 +15,8 @@ from vibrational_finder.metadata import APP_NAME
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Select the desktop shell before importing any GUI toolkit."""
+    from vibrational_finder.core.app_paths import configure_runtime_paths
+    configure_runtime_paths()
     parser = argparse.ArgumentParser(description=APP_NAME, allow_abbrev=False)
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--frontend", help=f"Use an installed desktop interface once (or set {FRONTEND_ENV}).")

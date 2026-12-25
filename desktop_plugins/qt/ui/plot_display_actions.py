@@ -9,7 +9,7 @@ from PySide6.QtCore import QPoint, QSettings, QSignalBlocker, Qt
 from PySide6.QtGui import QActionGroup, QGuiApplication
 
 from vibrational_finder.core.plot_runtime import SpectrumRuler
-from PySide6.QtWidgets import QDialog, QInputDialog, QMenu, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu, QVBoxLayout
 
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.apps.frontend_processing import PLOT_BAND_ACTIONS
@@ -378,7 +378,7 @@ class PlotDisplayActionsMixin:
         if dialog is not None and (force or dialog.isVisible()):
             self._plot_settings_panel.set_settings(self.project.ui.plot_view_settings)
 
-    def _store_live_plot_settings(self, changes: dict) -> None:
+    def _store_live_plot_settings(self, changes: dict) -> bool | None:
         stored = self.project.ui.plot_view_settings
         if any(changes.get(key) == "nm" and stored.get(key) != "nm"
                for key in ("bottom_axis_scale", "top_axis_scale")) and self._wavelength_context() is None:
@@ -386,7 +386,7 @@ class PlotDisplayActionsMixin:
             if len(spectra) == 1 and spectra[0].kind == SignalKind.RAMAN and is_wavenumber_unit(spectra[0].x_unit):
                 if not self._request_measured_laser():
                     self._sync_plot_settings_dialog(force=True)
-                    return
+                    return False
             else:
                 self.statusBar().showMessage(i18n.tr(
                     "Wavelength labels appear when the plotted spectra have compatible measurement settings."), 8000)
@@ -416,7 +416,7 @@ class PlotDisplayActionsMixin:
         generation, revision = document._generation, document.revision
         focus = document.state.active_spectrum_key
         laser, accepted = QInputDialog.getDouble(
-            self._plot_settings_dialog, i18n.tr("Raman excitation"),
+            QApplication.activeModalWidget() or self._plot_settings_dialog or self, i18n.tr("Raman excitation"),
             i18n.tr("Laser wavelength (nm)"), 0.0, 0.0, 100000.0, 3,
         )
         # A pending open can finish inside the native dialog's nested event loop.
@@ -506,11 +506,11 @@ class PlotDisplayActionsMixin:
         relative = not calibrating and (reference_comparison or self._plot_display_settings().normalized)
         apply_spectrum_appearance(
             self.spectrum_plot, settings,
-            title=spectrum.name if spectrum else "Raman Phase Finder: spectrum and candidate markers",
-            x_label="Raman shift" if reference_comparison or (
+            title=spectrum.name if spectrum else i18n.tr("Raman Phase Finder: spectrum and candidate markers"),
+            x_label=i18n.tr("Raman shift" if reference_comparison or (
                 spectrum is not None and spectrum.kind == SignalKind.RAMAN
-            ) else "Wavenumber",
-            y_label="Relative intensity" if relative else "Intensity",
+            ) else "Wavenumber"),
+            y_label=i18n.tr("Relative intensity" if relative else "Intensity"),
             y_unit="" if relative else spectrum.y_unit if spectrum else "a.u.",
             x_unit=spectrum.x_unit if spectrum else "cm⁻¹",
             all_black=bool(self.project.ui.plot_view_settings.get("all_observed_black", False)),

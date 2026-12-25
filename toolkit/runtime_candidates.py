@@ -14,7 +14,7 @@ import tomllib
 
 from vibrational_finder.core.app_paths import app_data_root, raman_profile_root
 from vibrational_finder.macos_runtime import apple_silicon_available, native_python_command
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import HOST_VERSION as APP_VERSION
 from vibrational_finder.runtime_compat import intersection, plugin_constraints, satisfies
 
 
@@ -192,13 +192,6 @@ def _resolve_runtime(sci: Path, profile: str):
         return None
 
 
-def manager_can_assemble(sci: Path, profile: str) -> bool:
-    if os.name != "nt":
-        return False
-    result = _resolve_runtime(sci, profile)
-    return result is not None and result.returncode in (0, 1)
-
-
 def _sci_interpreter(sci: Path, value) -> Path | None:
     if isinstance(value, str):
         path = Path(value)
@@ -209,12 +202,12 @@ def _sci_interpreter(sci: Path, value) -> Path | None:
     return None
 
 
-def _runtime_interpreter(sci: Path, output: bytes, profile: str) -> Path | None:
+def _runtime_interpreter(sci: Path, output: bytes, profile: str, release: str = APP_VERSION) -> Path | None:
     response = json.loads(output)
     if not isinstance(response, dict):
         return None
     if os.name == "nt" and (response.get("application"), response.get("release"), response.get("profile")) != (
-        "raman", APP_VERSION, profile,
+        "raman", release, profile,
     ):
         return None
     if sys.platform == "darwin":
@@ -235,14 +228,46 @@ def _runtime_interpreter(sci: Path, output: bytes, profile: str) -> Path | None:
     return _sci_interpreter(sci, response.get("interpreter"))
 
 
+def _inherit_windows_profile(sci: Path, profile: str) -> Path | None:
+    """Reuse a prior matching profile without writing another binding."""
+    registry = sci / "runtime-bindings" / "raman"
+    if not registry.is_dir() or registry.resolve() != sci.resolve() / "runtime-bindings" / "raman":
+        return None
+    for folder in sorted(registry.iterdir(), key=lambda path: path.stat().st_mtime, reverse=True):
+        release = folder.name
+        if (release == APP_VERSION or not re.fullmatch(r"\d{1,8}\.\d{1,8}\.\d{1,8}", release)
+                or tuple(map(int, release.split("."))) >= tuple(map(int, APP_VERSION.split(".")))
+                or folder.is_symlink()):
+            continue
+        path = folder / (profile + ".json")
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 512 * 1024:
+            continue
+        previous = _manager_request(sci, ["--resolve-runtime", "raman", "--release", release,
+                                          "--profile", profile], timeout=8)
+        if previous is None or previous.returncode:
+            continue
+        python = _runtime_interpreter(sci, previous.stdout, profile, release)
+        if python is None:
+            continue
+        # Resolve only. The manager's ensure command would write a new
+        # environment and binding outside the shared Sci/env directory.
+        return python
+    return None
+
+
 def managed_runtime(sci: Path, profile: str) -> Path | None:
     """Use the matching release and profile returned by Sci Manager."""
+    if os.name == "nt" and not any((sci / pool / "raman").is_dir()
+                                  for pool in ("runtime-bindings", "app-packages")):
+        return None
     try:
         result = _resolve_runtime(sci, profile)
         if result is None:
             return None
         if result.returncode == 0:
             return _runtime_interpreter(sci, result.stdout, profile)
+        if result.returncode == 1 and os.name == "nt":
+            return _inherit_windows_profile(sci, profile)
         if result.returncode == 64 and os.name == "nt":
             registry = sci / "app-packages" / "raman"
             if any((registry / channel / "active.json").is_file() for channel in ("stable", "beta")):
@@ -256,30 +281,9 @@ def managed_runtime(sci: Path, profile: str) -> Path | None:
                             candidate = _sci_interpreter(sci, str(Path(environment) / "Scripts" / "python.exe"))
                             if candidate:
                                 return candidate
-    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
         pass
     return None
-
-
-def ensure_managed_runtime(sci: Path, profile: str, python: Path, version: str, *, needs_tk: bool,
-                           lock: Path | None = None, wheels: Path | None = None) -> Path:
-    args = _runtime_args("--ensure-runtime", profile)
-    args += ["--python", version, "--interpreter", str(python.resolve())]
-    if needs_tk:
-        args.append("--tk")
-    if lock is not None and wheels is not None:
-        args += ["--requirements", str(lock.resolve()), "--wheels", str(wheels.resolve())]
-    result = _manager_request(sci, args, timeout=1200)
-    if result is None:
-        raise ValueError("Sci Manager is no longer available.")
-    if result.returncode:
-        detail = result.stderr.decode("utf-8", "replace").strip()
-        raise ValueError(detail or f"Sci Manager returned {result.returncode}.")
-    _resolve_runtime.cache_clear()
-    interpreter = _runtime_interpreter(sci, result.stdout, profile)
-    if interpreter is None:
-        raise ValueError("Sci Manager returned an invalid interpreter or runtime profile.")
-    return interpreter
 
 
 def manager_environments(sci: Path):
@@ -287,13 +291,16 @@ def manager_environments(sci: Path):
     if sys.platform == "darwin":
         # macOS bindings are release-specific and resolved by the native manager.
         return
-    root = sci / "managed-envs"
-    if _manager_executable(sci) is None or root.is_symlink() or not root.is_dir():
+    if _manager_executable(sci) is None:
         return
-    for folder in sorted(root.iterdir()):
-        if (folder.is_dir() and not folder.is_symlink() and (folder / "sci-profile.json").is_file()
-                and (folder / "pyvenv.cfg").is_file() and not (folder / ".installing").exists()):
-            yield folder
+    for name, stamp in (("managed-envs", "sci-profile.json"), ("env-packages", "sciapp-environment.json")):
+        root = sci / name
+        if root.is_symlink() or not root.is_dir():
+            continue
+        for folder in sorted(root.iterdir()):
+            if (folder.is_dir() and not folder.is_symlink() and (folder / stamp).is_file()
+                    and (folder / "pyvenv.cfg").is_file() and not (folder / ".installing").exists()):
+                yield folder
 
 
 def managed_pythons(sci: Path):

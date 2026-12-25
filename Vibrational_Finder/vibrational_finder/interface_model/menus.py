@@ -42,11 +42,11 @@ FULLSCREEN_ENTRY = MenuEntry(
 
 MENUS = (
     MenuDescriptor("file", "File", (
-        MenuEntry(Command.PROJECT_NEW, "New project"),
+        MenuEntry(Command.PROJECT_NEW, "New project", shortcut="N"),
         MenuEntry(Command.PROJECT_OPEN, "Open project…", shortcut="O"),
         MenuEntry(Command.PROJECT_HISTORY, "Open project version…"),
         MenuEntry(Command.PROJECT_SAVE, "Save project", shortcut="S"),
-        MenuEntry(Command.PROJECT_SAVE_AS, "Save project as…"),
+        MenuEntry(Command.PROJECT_SAVE_AS, "Save project as…", shortcut="Shift+S"),
         MenuEntry(Command.IMPORT_SPECTRUM, "Import data…", shortcut="I"),
         MenuEntry(Command.RAMAN_MAPS, "Raman maps (2D)…"),
         MenuEntry(Command.IMPORT_FOLDER, "Import folder…"),
@@ -73,8 +73,7 @@ MENUS = (
         FULLSCREEN_ENTRY,
     )),
     MenuDescriptor("instrument", "Instrument", (
-        MenuEntry(Command.INSTRUMENTS, "Instruments…"),
-        MenuEntry(Command.SPECTRAL_SETTINGS, "Spectral settings"),
+        MenuEntry(Command.INSTRUMENTS, "Instrument settings…"),
     )),
     MenuDescriptor("spectrum", "Spectrum", (
         MenuEntry(Command.SHOW_PROCESSING, "Processing"),
@@ -105,10 +104,16 @@ MENUS = (
         MenuEntry(Command.NEXT_COMPONENT, "Residual component search"),
     )),
     MenuDescriptor("settings", "Settings", (
-        MenuEntry(Command.DESKTOP_INTERFACE, "Desktop interface…"),
+        MenuEntry(Command.DESKTOP_INTERFACE, "Program settings…", shortcut=","),
     )),
     MenuDescriptor("help", "Help", (
-        MenuEntry(Command.SHOW_HELP, "Raman Finder help"),
+        MenuEntry(Command.LEARN_FINDER, "Learn Finder"),
+        MenuEntry(Command.DATABASE_GUIDE, "Databases and search"),
+        MenuEntry(Command.EXPLAIN_RESULT, "How was this result obtained?"),
+        MenuEntry(Command.QUICK_HELP, "Quick reference"),
+        MenuEntry(Command.SHOW_HELP, "Manual"),
+        MenuEntry(Command.DEMO, "Open example project"),
+        MenuEntry(Command.OFFLINE_HELP, "Security and offline use"),
         MenuEntry(Command.CHECK_UPDATES, "Check for updates…"),
     )),
 )

@@ -6,7 +6,9 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.parse import urlsplit
 import webbrowser
 
-from vibrational_finder.interface_model.data_sources import CONNECTION_TYPES, REST_FIELDS
+from vibrational_finder.interface_model.data_sources import (
+    CONNECTION_TYPES, REST_FIELDS, mapping_cells, package_label, source_detail, source_name,
+)
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.plugin_api.data import SourceConnection
 from vibrational_finder.plugin_api.frontend import (
@@ -16,7 +18,7 @@ from vibrational_finder.plugin_api.frontend import (
 from vibrational_finder.services.rest_library_source import RestConnection, RestFieldMapping
 from vibrational_finder.services.rest_mapping_preview import check_rest_mapping, check_rest_profile
 
-from .language import caption, choices, heading
+from .language import caption, choices, heading, watch
 
 
 class RestDialog(simpledialog.Dialog):
@@ -85,11 +87,10 @@ class RestDialog(simpledialog.Dialog):
         except (TypeError, ValueError) as exc:
             rows, summary = (), str(exc)
         self.summary.configure(text=summary)
-        labels = {"ok": "Found", "error": "Error", "unchecked": "Not checked", "optional": "Optional"}
         self.report.configure(state="normal")
         self.report.delete("1.0", "end")
         self.report.insert("1.0", "\n".join(
-            f"{row.record or tr('Response')} · {tr(row.field)} · {row.path} · {tr(labels[row.level])} · {row.detail}"
+            " · ".join(mapping_cells(row))
             for row in rows
         ))
         self.report.configure(state="disabled")
@@ -114,6 +115,7 @@ class SourceSettingsWindow(tk.Toplevel):
         self._selection = None
         self._package_by_source = {}
         self._jobs = set()
+        self._download = None
         self.title(tr("Spectroscopy databases"))
         self.geometry("900x550")
         self.minsize(670, 430)
@@ -173,7 +175,13 @@ class SourceSettingsWindow(tk.Toplevel):
         self.cancel_button = caption(ttk.Button(nav, command=self._cancel), "Cancel")
         self.cancel_button.pack(side="right")
         self.observe(desktop.view)
+        watch(self, "database", SourceSettingsWindow._retranslate, initial=False)
         self.refresh()
+
+    def _retranslate(self):
+        self.title(tr("Spectroscopy databases"))
+        self._shown = None
+        self._render_table()
 
     def _submit(self, action, **arguments):
         if self.desktop._submit(action, **arguments):
@@ -184,6 +192,31 @@ class SourceSettingsWindow(tk.Toplevel):
 
     def refresh(self):
         self._submit(LIST_SOURCE_SETTINGS)
+
+    def request_download(self, choices):
+        # The frontend only accepts source IDs returned by the latest list job.
+        self.observe(self.desktop.view)
+        self._download = choices
+        self._start_download_if_ready()
+
+    def _start_download_if_ready(self):
+        if self._download is None:
+            return
+        if any(job.status in ("queued", "running") for job in self.view.jobs):
+            return
+        from vibrational_finder.interface_model import database_guide as db
+        choices, self._download = self._download, None
+        if not choices or not db.downloads_enabled() or MAINTAIN_SOURCE not in self.desktop.active_actions:
+            self.status.configure(text=tr(db.UNAVAILABLE))
+            return
+        self.filter.current(0)
+        self._selection = choices[0].source_id
+        for choice in choices:
+            if choice.package:
+                self._package_by_source[choice.source_id] = choice.package
+        self._shown = None
+        self._render_table()
+        self._submit(MAINTAIN_SOURCE, parameters=db.download_parameters(choices))
 
     def _connect(self, kind, row=None):
         if kind == "rest":
@@ -233,7 +266,7 @@ class SourceSettingsWindow(tk.Toplevel):
             return
         if key in ("clear", "clear_index"):
             question = "Delete downloaded cache files for {name}?" if key == "clear" else "Delete the derived line index for {name}?"
-            if not messagebox.askyesno(tr("Database management"), tr(question).format(name=row.name),
+            if not messagebox.askyesno(tr("Database management"), tr(question).format(name=source_name(row.name)),
                                        parent=self, default="no"):
                 return
         values = {"operation": key}
@@ -259,7 +292,7 @@ class SourceSettingsWindow(tk.Toplevel):
         visible = [row for row in self.rows.values() if mode == "all" or row.category == mode]
         self.table.delete(*self.table.get_children())
         for row in visible:
-            self.table.insert("", "end", iid=row.id, values=(tr(row.name), tr(row.status.capitalize()),
+            self.table.insert("", "end", iid=row.id, values=(source_name(row.name), tr(row.status.capitalize()),
                                                              "✓" if row.enabled else "—",
                                                              row.count if row.count is not None else "—"))
         if self._selection not in {item.id for item in visible}:
@@ -277,12 +310,11 @@ class SourceSettingsWindow(tk.Toplevel):
         if state != self._shown:
             self._shown = state
             self.enabled.set(row is not None and row.enabled)
-            self.detail.configure(text="\n".join(tr(text) for text in (row.description, row.detail) if text) if row else "")
+            self.detail.configure(text="\n".join(filter(None, (tr(row.description), source_detail(row.name, row.detail)))) if row else "")
             self.toggle.state(["!disabled" if row and SET_SOURCE_ENABLED in actions else "disabled"])
             self.package.pack_forget()
             if row and row.packages:
-                caption_text = tr(" (cached)")
-                self.package.configure(values=[tr(p.label) + (caption_text if p.cached else "") for p in row.packages])
+                self.package.configure(values=[package_label(p) for p in row.packages])
                 self.package.current(next((i for i, item in enumerate(row.packages)
                                            if item.key == self._package_by_source.get(row.id)), 0))
                 self.package.pack(side="right")
@@ -316,3 +348,5 @@ class SourceSettingsWindow(tk.Toplevel):
         self.cancel_button.state(["!disabled" if CANCEL_SOURCE_OPERATION in actions else "disabled"])
         if view.jobs and view.jobs[-1].target in self._jobs:
             self.status.configure(text=self.desktop.status.get())
+        if self._download is not None:
+            self.after_idle(self._start_download_if_ready)

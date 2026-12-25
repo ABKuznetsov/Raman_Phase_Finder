@@ -32,12 +32,11 @@ class FinderTopToolbar(QWidget):
     matchSettingsRequested = Signal()
     residualSearchRequested = Signal()
     exportRequested = Signal()
-    plotSettingsRequested = Signal()
+    settingsRequested = Signal()
     databaseRequested = Signal()
     pluginsRequested = Signal()
     resetProcessingRequested = Signal()
     fitPlotRequested = Signal()
-    spectralSettingsRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None, *, presentation: DesktopPresentation | None = None) -> None:
         super().__init__(parent)
@@ -71,8 +70,7 @@ class FinderTopToolbar(QWidget):
             Command.FIT_PLOT: self.fitPlotRequested,
             Command.MANAGE_DATABASES: self.databaseRequested,
             Command.MANAGE_PLUGINS: self.pluginsRequested,
-            Command.PLOT_SETTINGS: self.plotSettingsRequested,
-            Command.SPECTRAL_SETTINGS: self.spectralSettingsRequested,
+            Command.DESKTOP_INTERFACE: self.settingsRequested,
         }
         self._invoke = None
         self._signals = signals

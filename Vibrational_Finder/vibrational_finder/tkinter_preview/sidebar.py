@@ -119,8 +119,9 @@ class AnalysisSidebar(ttk.Frame):
                             "Search database")
         self.find.grid(row=0, column=0, sticky="ew", padx=(0, 2))
         query.bind("<Return>", lambda _: self.find.invoke())
-        caption(ttk.Button(buttons, style="Emphasis.TButton", command=self.clear_filters),
-                "Clear search").grid(row=0, column=1, sticky="ew", padx=(2, 0))
+        self.clear = caption(ttk.Button(buttons, style="Emphasis.TButton", command=self.clear_filters),
+                             "Clear search")
+        self.clear.grid(row=0, column=1, sticky="ew", padx=(2, 0))
         self.redraw()
 
         self.accepted_title = _label(page, self._table.label_key, title=True)

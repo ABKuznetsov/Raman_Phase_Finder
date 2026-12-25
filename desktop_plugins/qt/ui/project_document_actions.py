@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QPushButto
 
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.io import PORTABLE_PROJECT_SUFFIX, load_project
+from vibrational_finder.interface_model.project_close import ProjectClose
 from vibrational_finder.metadata import APP_NAME
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.project_document import snapshot_project
@@ -31,7 +32,7 @@ class ProjectDocumentActionsMixin:
         self._project_file_jobs: list[BackgroundTaskHandle] = []
         self._project_file_operation: str | None = None
         self._project_open_done = None
-        self._confirmed_project_close = False
+        self._project_close = ProjectClose()
         self._project_open_cancel = i18n.caption(QPushButton(self), "Cancel opening")
         self.statusBar().addPermanentWidget(self._project_open_cancel)
         self._project_open_cancel.hide()
@@ -448,6 +449,7 @@ class ProjectDocumentActionsMixin:
         if not self.document.dirty:
             proceed()
             return True
+        before = self.document.revision
         choice = QMessageBox.question(
             self,
             i18n.tr("Unsaved project"),
@@ -458,6 +460,8 @@ class ProjectDocumentActionsMixin:
             QMessageBox.StandardButton.Save,
         )
         if choice == QMessageBox.StandardButton.Discard:
+            if before != self.document.revision:
+                return False
             proceed()
             return True
         if choice == QMessageBox.StandardButton.Save:
@@ -470,11 +474,20 @@ class ProjectDocumentActionsMixin:
             self._project_file_busy()
             return False
         self._cancel_project_open()
-        if self.isVisible() and self.document.dirty and not self._confirmed_project_close:
-            def close_confirmed() -> None:
-                self._confirmed_project_close = True
+        def ask(title, question):
+            button = QMessageBox.StandardButton
+            choice = QMessageBox.question(self, i18n.tr(title), i18n.tr(question),
+                                          button.Save | button.Discard | button.Cancel, button.Save)
+            return {button.Save: True, button.Discard: False}.get(choice)
+
+        def saved():
+            if self._project_close.saved(self.document.needs_save_on_close):
                 QTimer.singleShot(0, self.close)
-            self._request_document_replacement("close the project", close_confirmed)
+
+        if not self._project_close.request(
+            needs_save=self.isVisible() and self.document.needs_save_on_close,
+            revision=lambda: (id(self.document.state), self.document.revision), ask=ask,
+            save=lambda: self.request_save_project(after_save=saved, on_abort=self._project_close.abort),
+        ):
             return False
-        self._confirmed_project_close = False
         return all(handle.wait() for handle in list(self._project_file_jobs))

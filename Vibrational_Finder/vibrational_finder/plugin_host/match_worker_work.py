@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from vibrational_finder.cancellation import checkpoint, current_cancel_event
 from vibrational_finder.core.models import SignalKind
-from vibrational_finder.metadata import APP_VERSION
+from vibrational_finder.metadata import METHOD_VERSION
 from vibrational_finder.plugin_api.analysis import MATCH_SLOT, MatchResult
 from vibrational_finder.plugin_api.artifacts import (
     ArtifactPayload, BandsResult, MAX_SPECTRUM_POINTS, MAX_TEXT_CELL_CHARS, ScientificArtifact,
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from vibrational_finder.project_document import ProjectDocument
 
 
-_CAPTURE_SPECTRUM = MethodRef("raman", "raman.artifacts.capture-spectrum", APP_VERSION, None)
+_CAPTURE_SPECTRUM = MethodRef("raman", "raman.artifacts.capture-spectrum", METHOD_VERSION, None)
 
 
 @dataclass(frozen=True, slots=True)

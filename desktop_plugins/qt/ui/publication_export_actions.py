@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from os.path import lexists
 from pathlib import Path
 
@@ -7,7 +9,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox
 
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.plot_export.options import FORMAT_FILTERS, PlotExportFormat, figure_destination
-from vibrational_finder.plot_export.preferences import read_publication_preferences, save_publication_preferences
+from vibrational_finder.plot_export.preferences import EXPORT_DEFAULT, read_publication_preferences, save_publication_preferences
 from vibrational_finder.plot_export.snapshot import freeze_canvas
 from vibrational_finder.plugin_api.data import EXPORT_FORMAT_SLOT
 from vibrational_finder.plugin_host.data_formats import list_data_formats, snapshot_for_export
@@ -20,6 +22,27 @@ from vibrational_finder.ui.workspace_preferences import (
     LAST_PROJECT_DIRECTORY_KEY,
     LAST_PROJECT_SAVE_DIRECTORY_KEY,
 )
+
+
+@contextmanager
+def _export_axis_labels(plot, settings):
+    from vibrational_finder.plot_export.preferences import export_caption, label_language
+    language = label_language()
+    restore = []
+    try:
+        if language != "plot":
+            for side in ("bottom", "left", "top", "right"):
+                axis = plot.getAxis(side)
+                if getattr(settings, f"{side}_axis_label") or not axis.label.isVisible():
+                    continue
+                text = export_caption(axis.labelText, language)
+                if text != axis.labelText:
+                    restore.append((axis.label, axis.label.toHtml()))
+                    axis.label.setHtml(axis.labelString().replace(axis.labelText, text, 1))
+        yield
+    finally:
+        for label, html in restore:
+            label.setHtml(html)
 
 
 class PublicationExportActionsMixin:
@@ -49,7 +72,7 @@ class PublicationExportActionsMixin:
         initial, directory = read_publication_preferences()
         dialog = PlotExportDialog(
             self.spectrum_plot.size(),
-            initial,
+            initial or EXPORT_DEFAULT,
             self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -65,7 +88,7 @@ class PublicationExportActionsMixin:
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
-            with freeze_canvas(self.spectrum_plot) as figure:
+            with _export_axis_labels(self.spectrum_plot, self._plot_settings_model()), freeze_canvas(self.spectrum_plot) as figure:
                 self.publication_export_controller.export(figure, options, destination, overwrite=overwrite)
         except Exception as exc:
             QMessageBox.warning(self, tr("Export publication figure"), tr(str(exc)))

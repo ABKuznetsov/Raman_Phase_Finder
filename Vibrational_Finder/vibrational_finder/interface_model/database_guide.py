@@ -1,0 +1,127 @@
+"""First-run reference setup shared by desktop frontends. Opening it never starts a download."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+
+from vibrational_finder.apps.distribution import offline
+from vibrational_finder.cancellation import JobCancelled, checkpoint
+from vibrational_finder.component_store import atomic
+from vibrational_finder.core.app_paths import app_data_root
+from .language import tr
+from .learning import demo_mode
+
+
+@dataclass(frozen=True)
+class Download:
+    name: str
+    label: str
+    package: str | None = None
+
+    @property
+    def source_id(self):
+        return self.name.lower()
+
+
+SOURCES = (
+    Download("RRUFF", "RRUFF · Mineral spectra, excellent quality, unoriented", "excellent_unoriented"),
+    Download("ROD", "ROD · Experimental and calculated Raman spectra"),
+)
+TITLE = "Databases and search"
+HEADING = "Download reference spectra"
+INTRO = "Select one or both databases. They will download one at a time. You can search the saved spectra offline."
+SEARCH = (
+    ("Find a reference", "On the Elements tab, choose a database, enter a name or formula such as SiO2 and click Search database. Select a row to preview the spectrum."),
+    ("Identify a sample", "In Manage databases, check the sources to use. Import your spectrum and click Identify compounds. Select a candidate to compare the curves. Click ? for a breakdown of the score."),
+)
+HIDE = "Do not show again"
+LATER = "Not now"
+MANAGE = "Manage databases…"
+GET = "Download"
+NO_NETWORK = "Downloads are disabled in offline mode. You can connect a local library in Manage databases."
+SAVE_ERROR = "Could not save the startup preference."
+UNAVAILABLE = "This download is unavailable. Check the database status and try again."
+OPERATION = "download_collections"
+DOWNLOADING = "Downloading {name}…"
+DONE = "Downloaded"
+FAILED = "Could not download {name}. Try again later."
+
+
+def selected_sources(ids):
+    ids = set(ids)
+    return tuple(item for item in SOURCES if item.source_id in ids)
+
+
+def retry_message(name):
+    return tr(FAILED).format(name=name)
+
+
+def download_parameters(choices):
+    return {"operation": OPERATION, **{item.source_id: True for item in choices}}
+
+
+def requested_sources(parameters):
+    """Accept only explicit selections from the built-in guide, never URLs or package paths."""
+    choices = selected_sources(parameters)
+    if (not choices or parameters.keys() != download_parameters(choices).keys()
+            or parameters.get("operation") != OPERATION
+            or not all(parameters[item.source_id] is True for item in choices)):
+        raise ValueError("Select at least one reference database.")
+    return choices
+
+
+def download_collections(settings, choices, progress):
+    """One cancellable job. A failed source must not prevent other requested updates."""
+    if not downloads_enabled():
+        raise ValueError(tr(NO_NETWORK))
+    results = []
+    succeeded = False
+    for index, item in enumerate(choices, 1):
+        checkpoint()
+        progress(f"{item.name} ({index}/{len(choices)})")
+        try:
+            settings.operate(item.name, "update", item.package)
+        except JobCancelled:
+            raise
+        except Exception:
+            results.append(retry_message(item.name))
+        else:
+            succeeded = True
+            results.append(f"{item.name} · {tr(DONE)}")
+        checkpoint()
+    summary = "\n".join(results)
+    if not succeeded:
+        raise RuntimeError(summary)
+    return summary
+
+
+def _path():
+    return app_data_root() / "settings" / "database-guide.json"
+
+
+def hidden():
+    try:
+        data = json.loads(_path().read_text(encoding="utf-8"))
+        return isinstance(data, dict) and data.get("hidden") is True
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def remember(value):
+    if hidden() != value:
+        atomic(_path(), json.dumps({"hidden": bool(value)}).encode())
+
+
+def should_offer(sources=None):
+    if demo_mode() or hidden():
+        return False
+    if sources is None:
+        from vibrational_finder.services.local_reference_catalog import LocalReferenceCatalog
+        sources = LocalReferenceCatalog().sources()
+    builtins = {item.source_id for item in SOURCES}
+    return not any(source.id in builtins
+                   and source.status == "ready" and source.count != 0 for source in sources)
+
+
+def downloads_enabled():
+    return not demo_mode() and not offline()

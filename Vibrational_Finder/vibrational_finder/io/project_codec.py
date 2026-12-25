@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import asdict, fields
-from math import copysign
+from math import copysign, isfinite
 from typing import Protocol, TypeVar, cast
 
 from vibrational_finder.cancellation import checkpoint
@@ -313,6 +313,7 @@ def _encode_result(
         "unassigned_bands": [_encode_band(band) for band in result.unassigned_bands],
         "aligned_reference": _encode_reference(result.aligned_reference, assets, f"{key}-aligned"),
         **({"matched_peak_pairs": result.matched_peak_pairs} if result.matched_peak_pairs is not None else {}),
+        **({"score_terms": dict(result.score_terms)} if result.score_terms else {}),
         **({"match_rank": asdict(result.match_rank)} if result.match_rank is not None else {}),
     }
 
@@ -350,8 +351,13 @@ def _decode_result(
             raw_rank.get("score"),
             tuple(coefficients),
         )
+    terms = _object(data.get("score_terms", {}), f"{path}.score_terms")
+    if len(terms) > 24 or any(len(k) > 48 or type(v) not in (int, float) or not isfinite(v)
+                              for k, v in terms.items()):
+        raise ValueError(f"{path} contains invalid score terms.")
     return VibrationalMatchResult(
         candidate=_decode_candidate(data["candidate"], assets, f"{path}.candidate"),
+        score_terms=tuple(sorted(terms.items())),
         score=_decode_score(data.get("score", {}), f"{path}.score"),
         observed_bands=bands("observed_bands"),
         reference_bands=reference_bands,

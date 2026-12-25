@@ -7,6 +7,10 @@ from dataclasses import dataclass, field
 from math import isfinite
 from numbers import Integral, Real
 from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .ui import ChoiceParameter, FileParameter
 
 
 BASELINE_SLOT = "processing.baseline"
@@ -104,8 +108,8 @@ class ParameterSpec:
 
 
 def normalize_parameters(
-    specs: Iterable[ParameterSpec], values: Mapping[str, object],
-) -> dict[str, int | float]:
+    specs: Iterable[ParameterSpec | ChoiceParameter | FileParameter], values: Mapping[str, object],
+) -> dict[str, Scalar]:
     declared = tuple(specs)
     ids = {spec.id for spec in declared}
     if len(ids) != len(declared) or set(values) - ids:
