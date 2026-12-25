@@ -410,7 +410,7 @@ def packaged_wheels(app_root: Path, python_version: str, *, verify=False) -> Pat
         return None
     if sys.platform == "win32" and python_version.startswith("3.11."):
         folder = manifest.parent / "offline-cp311"
-    elif sys.platform == "darwin" and python_version.startswith(("3.11.", "3.12.")):
+    elif sys.platform == "darwin" and python_version.startswith("3.12."):
         import platform
         if platform.machine() != "arm64" or int(platform.mac_ver()[0].split(".")[0]) < 14:
             return None

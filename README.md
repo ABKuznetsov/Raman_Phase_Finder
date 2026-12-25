@@ -8,7 +8,7 @@
 
 ## Download
 
-- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Full.pkg) · 493 MiB · macOS 14+ · offline Qt and scientific packages
+- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Full.pkg) · 342 MiB · macOS 14+ · offline Qt and scientific packages
 - [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Light.pkg) · 28 MiB · offline Tk and optional online downloads
 - [Windows x64 · 1.1.0 Full · offline setup (297 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe)
 - [Windows x64 · 1.1.0 Light · offline Tk (29 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe)
@@ -101,7 +101,7 @@ On Windows 10 version 1809 or later or Windows 11, run the x64 installer and app
 
 Both unsigned packages include Python 3.12, Tk, Scientific Core 0.2.1b6, Russian translations, the Qt interface and DFT → Raman 0.1.4. Enable DFT → Raman in the Plugin Center and review its permissions.
 
-Close Raman, run the PKG and open Raman Phase Finder from Applications. Full includes offline libraries for the bundled Python 3.12 and compatible Sci 3.11 environments. For other Python versions, missing libraries may need a download. With Light, select Tk and clear optional downloads for offline use.
+Close Raman, run the PKG and open Raman Phase Finder from Applications. Full includes offline libraries for the bundled Python 3.12. For other Python versions, missing libraries may need a download. With Light, select Tk and clear optional downloads for offline use.
 
 In Raman 1.0.4 on macOS, save your work and check for shell and Scientific Core updates. Restart after each update. If the earlier 1.1.0 updater is already selected and Raman still shows 1.0.4, use the PKG above.
 

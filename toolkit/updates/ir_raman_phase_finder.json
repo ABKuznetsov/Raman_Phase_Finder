@@ -22,8 +22,8 @@
       "arch": "arm64",
       "version": "1.1.0",
       "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Full.pkg",
-      "sha256": "88ce678a298688d0dfd1578375840d4abdcce14a375578bc2e9f9bc2af191269",
-      "size_bytes": 517299513
+      "sha256": "fb0a65b120a5e5458c165123d30c4049a9cac14cf04089bc4aaddedcf42fb0dd",
+      "size_bytes": 358523293
     },
     {
       "name": "Raman_Phase_Finder_Setup_1.1.0_Light.exe",
