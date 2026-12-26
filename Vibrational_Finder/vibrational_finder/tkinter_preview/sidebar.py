@@ -228,6 +228,8 @@ class AnalysisSidebar(ttk.Frame):
         self.accepted_title.configure(text=tr(table.title) if table else self._table.label)
         for row in table.rows if table else ():
             color, name, score = row.cells
+            if row.selection_origin:
+                name = f"{name} · {tr(row.selection_origin)}"
             image = tk.PhotoImage(master=tree, width=16, height=12)
             try:
                 image.put(color, to=(0, 0, 16, 12))

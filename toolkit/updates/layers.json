@@ -2,16 +2,16 @@
   "app_id": "ir_raman_phase_finder",
   "manifest_version": 1,
   "shell": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "minimum_host": "1.0.6",
     "minimum_host_macos": "1.0.4",
     "minimum_core": "0.2.1b6",
     "host_api": 1,
     "sdk_api": 1,
-    "name": "raman_shell-1.1.0-py3-none-any.whl",
-    "summary": "Сохраните проект и перезапустите Raman после обновления оболочки. Для macOS с Raman 1.0.4 требуется Scientific Core 0.2.1b6 или новее. DFT → Raman доступен в Центре плагинов.\n\nSave your project and restart Raman after updating the shell. Raman 1.0.4 on macOS requires Scientific Core 0.2.1b6 or later. Find DFT → Raman in the Plugin Center.",
-    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/raman_shell-1.1.0-py3-none-any.whl",
-    "sha256": "94b1890fb63f53ccf92167d1fac7d0ffa9abe081e59414a415de622068924e5d",
-    "size_bytes": 1055563
+    "name": "raman_shell-1.1.1-py3-none-any.whl",
+    "summary": "Оболочка 1.1.1. Последовательный поиск фаз Match/Gain с G4 в Qt, Tk и CLI. Обновлены мастер создания плагинов и загрузка RRUFF. Сохраните проект и перезапустите Raman после установки.\n\nShell 1.1.1. Sequential Match/Gain phase search with G4 in Qt, Tk and CLI. Updated plugin wizard and RRUFF downloads. Save your project and restart Raman after installation.",
+    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/raman_shell-1.1.1-py3-none-any.whl",
+    "sha256": "c3bccbf6e7e59885d9296f5a8a3b16743135de44cc4d12ddea5f9fc5e52455b3",
+    "size_bytes": 1107984
   }
 }

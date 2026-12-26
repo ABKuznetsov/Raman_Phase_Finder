@@ -308,6 +308,7 @@ def _encode_result(
     return {
         "candidate": _encode_candidate(result.candidate, assets),
         "score": _encode_score(result.score),
+        **({"selection_origin": result.selection_origin} if result.selection_origin else {}),
         "observed_bands": [_encode_band(band) for band in result.observed_bands],
         "reference_bands": [_encode_band(band) for band in result.reference_bands],
         "unassigned_bands": [_encode_band(band) for band in result.unassigned_bands],
@@ -358,6 +359,7 @@ def _decode_result(
     return VibrationalMatchResult(
         candidate=_decode_candidate(data["candidate"], assets, f"{path}.candidate"),
         score_terms=tuple(sorted(terms.items())),
+        selection_origin=data.get("selection_origin") if data.get("selection_origin") in ("Match", "Gain", "Manual selection") else "",
         score=_decode_score(data.get("score", {}), f"{path}.score"),
         observed_bands=bands("observed_bands"),
         reference_bands=reference_bands,
@@ -599,6 +601,7 @@ def _encode_profile_state(
         ),
         "results": [_encode_result(result, assets) for result in state.results],
         "residual_results": [_encode_result(result, assets) for result in state.residual_results],
+        **({"gain_stopped": True} if state.gain_stopped else {}),
         **({"gain": _encode_saved_gain(state.saved_gain)} if state.saved_gain is not None else {}),
         **({"phase_fit": _encode_phase_fit(state.phase_fit, assets, profile_key)} if state.phase_fit is not None else {}),
         "browse_records": [_encode_record(record) for record in state.browse_records],
@@ -707,6 +710,7 @@ def _decode_profile_state(
             for index, item in enumerate(raw_cumulative)
         ],
         processing=processing,
+        gain_stopped=bool(selected) and data.get("gain_stopped") is True,
         saved_gain=_decode_saved_gain(data.get("gain"), results, f"{path}.gain"),
         phase_fit=_decode_phase_fit(data.get("phase_fit"), assets, f"{path}.phase_fit"),
     )
@@ -799,9 +803,14 @@ def _decode_saved_gain(value: object, results: list[VibrationalMatchResult], pat
                 if type(i) is not int or type(j) is not int or not (0 <= i < len(bands) and 0 <= j < references.get(key, 0)):
                     raise ValueError("Gain pair contains an invalid band index.")
                 pairs.append((i, j, float(delta)))
+            factor = float(item.get("profile_factor", 1.))
+            reduction = float(item.get("joint_reduction", 0.))
+            shift = float(item.get("joint_shift", 0.))
+            if not (0 < factor <= 5 and 0 <= reduction <= 1 and isfinite(shift)):
+                raise ValueError("Invalid Gain profile evidence.")
             matches[key] = GainMatch(
                 float(item["quality"]), float(item["shift"]), tuple(pairs),
-                int(item["eligible_reference_count"]), int(item.get("strong_target", 0)),
+                int(item["eligible_reference_count"]), int(item.get("strong_target", 0)), factor, reduction, shift,
             )
         return SavedGain(
             bands, GainWindow(measured, masked), RamanPeakPriority(data.get("priority", "off")), matches,

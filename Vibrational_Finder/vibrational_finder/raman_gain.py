@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from math import isfinite
+from dataclasses import replace
+from math import isfinite, sqrt
 from statistics import quantiles
 from typing import Sequence
 
@@ -10,7 +11,7 @@ from scipy.optimize import linear_sum_assignment
 # Keep the gain value types available from their original module.
 from vibrational_finder.core.gain_types import (
     GainBandEvidence, GainMatch, GainWindow, RamanPeakPriority, align_gain_result, gain_band_is_strong,
-    priority_score, raman_priority_weights,
+    priority_score, raman_priority_weights, shift_grid,
 )
 from vibrational_finder.models import SpectralBand
 
@@ -34,6 +35,58 @@ def describe_gain_bands(
     )
 
 
+def _height(band: SpectralBand) -> float:
+    # Prefer local prominence over absolute height on a sloping background.
+    value = band.prominence if band.prominence > 0 else band.intensity
+    return value if isfinite(value) and value > 0 else 0.
+
+
+def _width_agreement(observed, reference):
+    """Bound the influence of FWHM differences between instruments."""
+    a, b = observed.width, reference.width
+    if not (isfinite(a) and isfinite(b) and a > 0 and b > 0):
+        return 1.
+    ratio = min(a, b) / max(a, b)
+    return .5 + ratio / (1. + ratio * ratio)
+
+
+def compare_raman_bands(observed, reference, *, window, **options) -> GainMatch:
+    """Rescore the positional alignment using scale-independent band evidence."""
+    fit = compare_gain_bands(observed, reference, window=window, **options)
+    if not fit.pairs:
+        return fit
+    measured = {i: _height(b) for i, b in enumerate(observed) if window.includes(b.position)}
+    expected = {j: _height(b) for j, b in enumerate(reference) if window.includes(b.position + fit.shift)}
+    # Missing heights or placeholder sticks carry no relative intensity evidence.
+    if not all(measured.values()) or not all(expected.values()) or len(set(expected.values())) < 2:
+        agreement = sum(_width_agreement(observed[i], reference[j]) for i, j, _ in fit.pairs) / len(fit.pairs)
+        return replace(fit, quality=fit.quality * agreement, profile_factor=agreement)
+    total_obs, total_ref = sum(measured.values()), sum(expected.values())
+    # Fit the relative pattern on the assigned subset. Unrelated peaks may
+    # belong to other phases, but missing reference peaks still count.
+    assigned = sum(measured[i] for i, _, _ in fit.pairs)
+    overlap = sum(sqrt((measured[i] / assigned) * (expected[j] / total_ref))
+                  * _width_agreement(observed[i], reference[j]) for i, j, _ in fit.pairs)
+    # Keep some preference for explaining prominent experimental peaks.
+    agreement = min(1., overlap) ** 2 * (assigned / total_obs) ** .25
+    factor = .15 + .85 * agreement
+    if not options.get("use_evidence_confidence") and len(fit.pairs) >= 2:
+        # Prefer consistent relative heights for a dominant phase, without
+        # requiring every weak admixture to reproduce the same peak ratios.
+        pairs = [(measured[i] / assigned, expected[j] / total_ref) for i, j, _ in fit.pairs]
+        norm = sqrt(sum(a*a for a, _ in pairs) * sum(b*b for _, b in pairs))
+        if norm:
+            factor *= .4 + .6 * min(1., sum(a*b for a, b in pairs) / norm)
+    # Tversky reverse search: missing reference lines matter more than
+    # additional sample lines. Keep the positional penalty on sparse hits.
+    count = len(fit.pairs)
+    if count >= 2:
+        reverse = count / (len(expected) + .1 * (len(measured) - count))
+        symmetric = 2. * count / (len(expected) + len(measured))
+        factor *= .5 + .5 * reverse / symmetric
+    return replace(fit, quality=fit.quality * factor, profile_factor=factor)
+
+
 def compare_gain_bands(
     observed: Sequence[SpectralBand], reference: Sequence[SpectralBand], *,
     window: GainWindow = GainWindow(), max_shift: float = 8.0, shift_step: float = 1.0,
@@ -42,11 +95,9 @@ def compare_gain_bands(
     """Soft two-sided positional coverage with a bounded tolerance per observed band."""
     # A Raman Gain mask lives in measured coordinates. A reference band can
     # enter or leave it as the whole reference is translated.
-    shifted_window = use_evidence_confidence or bool(window.masked)
-    refs = [(i, band.position) for i, band in enumerate(reference)
-            if (isfinite(band.position) if shifted_window else window.includes(band.position))]
-    query = [(i, band) for i, band in enumerate(observed) if isfinite(band.position)]
-    nominal_ref_count = sum(window.includes(p) for _, p in refs) if shifted_window else len(refs)
+    refs = [(i, band.position) for i, band in enumerate(reference) if isfinite(band.position)]
+    query = [(i, band) for i, band in enumerate(observed) if window.includes(band.position)]
+    nominal_ref_count = sum(window.includes(p) for _, p in refs)
     best = GainMatch(0.0, 0.0, (), nominal_ref_count)
     if not refs or not query:
         return best
@@ -74,10 +125,13 @@ def compare_gain_bands(
             central_range = (span_limits[0], span_limits[-1])
     ref_positions = np.array([p for _, p in refs])
     differences = positions[:, None] - ref_positions[None, :]
-    steps = np.arange(max(.1, shift_step), max_shift + 1.e-9, max(.1, shift_step)) if min(len(query), len(refs)) >= 2 else []
-    shifts = (0.0, *(s for step in steps for s in (-float(step), float(step))))
+    shifts = shift_grid(max_shift, shift_step) if min(len(query), len(refs)) >= 2 else (0.0,)
     eligible_by_shift = None
-    if shifted_window and (window.measured is not None or window.masked):
+    crosses_edge = window.measured is not None and (
+        ref_positions.min() - max_shift < window.measured[0]
+        or ref_positions.max() + max_shift > window.measured[1]
+    )
+    if crosses_edge or window.masked:
         aligned = ref_positions[None, :] + np.asarray(shifts)[:, None]
         eligible_by_shift = np.ones(aligned.shape, dtype=bool)
         if window.measured is not None:

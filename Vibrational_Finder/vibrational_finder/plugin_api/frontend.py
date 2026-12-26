@@ -46,6 +46,7 @@ ONE_SPECTRUM = "One"
 ALL_SELECTED = "All selected"
 RUN_MATCH = "raman.search.identify"
 RUN_GAIN = "raman.search.next-component"
+STOP_GAIN = "raman.search.stop-gain"
 SET_PHASE_SEARCH_OPTIONS = "raman.search.configure"
 CANCEL_PHASE_SEARCH = "raman.search.cancel"
 ACCEPT_PHASE = "raman.candidate.accept"
@@ -186,6 +187,7 @@ class MatchEvidence:
     masked: tuple[tuple[float, float], ...] = ()
     measured: tuple[float, float] | None = None
     terms: tuple[tuple[str, float], ...] = ()
+    combination: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +200,7 @@ class FrontendTableRow:
     gain_score: float | None = None
     visible: bool | None = None
     evidence: MatchEvidence | None = None
+    selection_origin: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -475,6 +478,8 @@ class FrontendCommand:
     Fetch only accepts a candidate from the current search result. Export
     also accepts the last card created or imported by this session.
     Custom formats are selected by suffix from the current format listing.
+    MAINTAIN_SOURCE with operation="install_zip" takes the RRUFF source ID,
+    a package key and one local ZIP file in selected_paths.
     MAINTAIN_SOURCE with operation="download_collections" takes one or more
     listed built-in source IDs as true flags (rruff, rod), without a single
     reference_source_id. Cancellation applies to the whole selection.

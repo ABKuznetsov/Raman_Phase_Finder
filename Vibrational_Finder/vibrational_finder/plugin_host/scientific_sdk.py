@@ -172,6 +172,7 @@ def developer_manifest():
     from vibrational_finder.core.scientific_core_runtime import CORE_VERSION
     from vibrational_finder.services.core_intensity_summary import INTENSITY_SUMMARY, register_summary
 
+    from vibrational_finder.plugin_api.search import STAGES
     from vibrational_finder.plugin_api.artifacts import ARTIFACT_KINDS
     from vibrational_finder.plugin_api.project_storage import BLOCK_BYTES, PROJECT_SCOPES
 
@@ -187,6 +188,9 @@ def developer_manifest():
         }
         return dict(format=1, raman=APP_VERSION, core=CORE_VERSION, actions=actions,
                     contracts=catalog["contracts"], schemas=catalog["schemas"],
+                    search=dict(version=1, runtime="trusted_python", activation="restart",
+                                stages={slot: dict(interface=f"{cls.__module__}.{cls.__name__}", method=method)
+                                        for slot, (cls, method) in STAGES.items()}),
                     project_storage=dict(section="plugin_data", version=1, slot="ui.action",
                                          publish=sorted(ARTIFACT_KINDS), publish_map="NPY (Y, X, shift)",
                                          policy="Standard results first. Only plugin-specific data in plugin_data.",

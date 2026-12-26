@@ -11,7 +11,7 @@ from vibrational_finder.core.task_runtime import run_core_task
 
 from vibrational_finder.analysis_controller import AnalysisController, AnalysisSearchRequest
 from vibrational_finder.band_detection import detect_bands
-from vibrational_finder.gain_work import GainEvidenceCache, GainInput
+from vibrational_finder.gain_work import GainEvidenceCache, GainInput, configure_gain, run_gain
 from vibrational_finder.models import SpectralBand
 from vibrational_finder.preprocessing import preprocess_spectrum
 from vibrational_finder.profile_state import SavedGain
@@ -67,11 +67,12 @@ def build_residual_request(
     if (configured.auto_match and evidence_mode is ResidualEvidenceMode.BANDS
             and (evidence_bands is not None or gain_input is not None)
             and profile.spectrum is not None and profile.spectrum.kind == SignalKind.RAMAN):
-        configured.matching_options.position_only = True
-    previous_gate = configured.candidate_gate
-    configured.candidate_gate = lambda candidate: (
-        candidate.key not in accepted and (previous_gate(candidate) if previous_gate is not None else True)
-    )
+        configured = configure_gain(configured, profile.selected_results)
+    else:
+        previous_gate = configured.candidate_gate
+        configured.candidate_gate = lambda candidate: (
+            candidate.key not in accepted and (previous_gate is None or previous_gate(candidate))
+        )
     # This request uses residual evidence below, not the Band Search
     # snapshot of the sample's confirmed bands.
     request = controller.make_request(spectrum_id, sources, query, configured, use_sample_bands=False)
@@ -121,16 +122,15 @@ class ResidualSearchController:
             evidence = self.gain_cache.prepare(request.gain_input)
             if not evidence.available:
                 raise ResidualSearchUnavailable("Stable Raman bands could not be evaluated for the accepted references")
-            if not evidence.bands:
-                raise ResidualSearchUnavailable("No meaningful unexplained bands remain for next-component search.")
             search = request.search_request
-            options = replace(search.options, matching_options=replace(
-                search.options.matching_options, gain_window=evidence.window,
-            ))
-            request = replace(
-                request, evidence_bands=evidence.bands,
-                search_request=replace(search, observed_bands=evidence.bands, options=options),
-            )
+
+            def execute(options, bands):
+                return self.analysis_controller.run(replace(search, observed_bands=bands, options=options)).result
+
+            options, evidence, result = run_gain(request.gain_input, evidence, search.options, execute)
+            request = replace(request, evidence_bands=evidence.bands,
+                              search_request=replace(search, observed_bands=evidence.bands, options=options))
+            return ResidualSearchOutcome(request, result)
         outcome = self.analysis_controller.run(request.search_request)
         return ResidualSearchOutcome(request, outcome.result)
 

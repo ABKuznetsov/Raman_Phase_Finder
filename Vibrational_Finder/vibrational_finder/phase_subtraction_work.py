@@ -18,7 +18,7 @@ from vibrational_finder.services import phase_deconvolution
 class PhaseFitKey:
     spectrum_id: str
     revision: int
-    phases: tuple[tuple[str, tuple[tuple[float, str, str, str], ...], int | None], ...]
+    phases: tuple[tuple[str, float, tuple[tuple[float, str, str, str], ...], int | None], ...]
     peak_shape_id: str = GAUSSIAN_ID
     peak_shape_version: str = GAUSSIAN_VERSION
 
@@ -34,7 +34,7 @@ def phase_fit_key(
         # are immutable once accepted; replacing one changes its identity.
         labels = tuple((band.position, band.mode, band.symmetry, band.assignment)
                        for band in bands if isfinite(band.position))
-        phases.append((result.candidate.key, labels, id(reference) if reference is not None else None))
+        phases.append((result.candidate.key, result.score.x_shift, labels, id(reference) if reference is not None else None))
     return PhaseFitKey(spectrum.id, revision, tuple(phases), peak_shape_id, peak_shape_version)
 
 
@@ -56,7 +56,7 @@ class PhaseFitRequest:
                 reference = None
             inputs.append(VibrationalMatchResult(
                 candidate=replace(result.candidate, reference=reference, band_set=None),
-                score=MatchScore(), reference_bands=[replace(band) for band in bands],
+                score=MatchScore(x_shift=result.score.x_shift), reference_bands=[replace(band) for band in bands],
             ))
         return cls(key, replace(spectrum, x=list(spectrum.x), y=list(spectrum.y)), tuple(inputs))
 

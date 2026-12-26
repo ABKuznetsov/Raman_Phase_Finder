@@ -43,8 +43,10 @@ def remove_narrow_spikes(
         median_window += 1
     local_median = median_filter(values, size=median_window, mode="nearest")
     residual = values - local_median
-    noise = float(np.nanmedian(np.abs(np.diff(values)))) * 1.4826
-    noise = max(noise, float(np.nanstd(residual)) * 0.15, 1.0e-12)
+    differences = np.diff(values)
+    # A constant slope is not measurement noise.
+    scatter = float(np.nanmedian(np.abs(differences - np.nanmedian(differences)))) * 1.4826
+    noise = max(scatter, float(np.nanstd(residual)) * 0.15, 1.0e-12)
     candidates = residual > abs(float(threshold)) * noise
     corrected = values.copy()
     index = 0
@@ -55,8 +57,13 @@ def remove_narrow_spikes(
         end = index + 1
         while end < len(values) and candidates[end]:
             end += 1
-        if end - index <= max(1, int(max_width)):
-            corrected[index:end] = local_median[index:end]
+        if end - index <= max(1, int(max_width)) and index >= 2 and end + 1 < len(values):
+            # A median filter also clips the tips of resolved lines. Keep them
+            # when both flanks rise towards the candidate above the noise.
+            left = values[index - 1] - values[index - 2]
+            right = values[end] - values[end + 1]
+            if min(left, right) <= max(2 * scatter, 1.e-12):
+                corrected[index:end] = local_median[index:end]
         index = end
     return corrected
 

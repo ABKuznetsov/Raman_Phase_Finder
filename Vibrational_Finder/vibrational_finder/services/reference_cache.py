@@ -49,6 +49,10 @@ class ReferenceSpectrumCache:
             connection.execute("delete from reference_spectra where source = ?", (source,))
 
     def clear_archive(self, archive: str) -> None:
+        self.replace_archive(archive, [])
+
+    def replace_archive(self, archive: str, records: list[CandidateRecord]) -> None:
+        """Invalidate only this package's old bands and replace its cards together."""
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 "delete from reference_bands where reference_key in "
@@ -59,6 +63,9 @@ class ReferenceSpectrumCache:
                 "delete from reference_spectra where json_extract(metadata_json, '$.archive') = ?",
                 (archive,),
             )
+
+            for record in records:
+                self._upsert(connection, record)
 
     def delete_keys(self, keys: set[str] | list[str]) -> None:
         selected = [key for key in keys if key]

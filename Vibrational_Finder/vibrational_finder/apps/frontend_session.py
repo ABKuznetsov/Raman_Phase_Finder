@@ -624,8 +624,15 @@ class FrontendSession:
                 return FrontendCommandReceipt("rejected", message=str(exc))
             AcceptedComponentsController(doc).remove(None, item.candidate.key)
             return self._processed()
+        fetch = command.reference_fetch
+        if fetch is not None:
+            page = self._reference_search
+            if (action != ACCEPT_PHASE or command.targets or not isinstance(fetch, ReferenceFetchRequest)
+                    or not page or not any(c.key == fetch.key and c.revision == fetch.expected_revision
+                                           for c in page.candidates)):
+                return FrontendCommandReceipt("rejected", message="Choose a reference revision from the current results.")
         if (spectrum is None or action not in {a.id for a in self._snapshot().actions}
-                or command.selected_paths or command.reference_fetch or command.reference_source_id is not None
+                or command.selected_paths or command.reference_source_id is not None
                 or (query is not None and (action not in (RUN_MATCH, RUN_GAIN) or query.cursor or query.formula))):
             return FrontendCommandReceipt("rejected", message="Select an active spectrum and a valid phase command.")
         if action not in (ACCEPT_PHASE, REMOVE_PHASE) and command.targets:
@@ -1815,7 +1822,8 @@ class FrontendSession:
 
         action = command.action_id
         identifier, values = command.reference_source_id, command.parameters
-        if command.targets or command.selected_paths or command.reference_query is not None or command.reference_fetch is not None:
+        installing = action == MAINTAIN_SOURCE and values.get("operation") == "install_zip"
+        if command.targets or (command.selected_paths and not installing) or command.reference_query is not None or command.reference_fetch is not None:
             return FrontendCommandReceipt("rejected", message="Choose a database management operation.")
         if action == LIST_SOURCE_SETTINGS:
             valid = identifier is None
@@ -1823,6 +1831,12 @@ class FrontendSession:
             valid = isinstance(command.source_connection, SourceConnection)
         elif action == SET_SOURCE_ENABLED:
             valid = values.keys() == {"enabled"} and type(values["enabled"]) is bool
+        elif installing:
+            valid = (identifier == "rruff" and values.keys() == {"operation", "package"}
+                     and len(command.selected_paths) == 1 and isinstance(command.selected_paths[0], str)
+                     and Path(command.selected_paths[0]).suffix.lower() == ".zip"
+                     and any(row.id == identifier and any(p.key == values["package"] for p in row.packages)
+                             for row in self._source_rows))
         elif action == MAINTAIN_SOURCE and values.get("operation") == db.OPERATION:
             try:
                 choices = db.requested_sources(values)
@@ -1880,7 +1894,10 @@ class FrontendSession:
         elif action == MAINTAIN_SOURCE:
             operation = values["operation"]
             try:
-                result = settings.operate(name, operation, values.get("package") or None)
+                package = values.get("package") or None
+                if operation == "install_zip":
+                    package = (package, command.selected_paths[0])
+                result = settings.operate(name, operation, package)
             except JobCancelled:
                 raise
             except Exception as exc:

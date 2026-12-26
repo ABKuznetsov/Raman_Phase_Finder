@@ -106,6 +106,22 @@ class RodSource:
             return
         cached_records = self.reference_cache.search(SourceQuery(), sources=[self.name], limit=100000)
         if not force and cached_records:
+            # Older indexes stored the CIF multiline delimiter as a name or title.
+            stale = [r for r in cached_records if ";" in (r.name, r.formula, r.metadata.get("description"))]
+            if stale:
+                repaired = []
+                with zipfile.ZipFile(self.archive.path) as archive:
+                    for record in stale:
+                        checkpoint()
+                        member = record.metadata.get("member")
+                        if member not in archive.NameToInfo:
+                            continue
+                        text = archive.read(member).decode("utf-8", errors="replace")
+                        updated = self._record_from_text(text, member)
+                        if updated.key == record.key:
+                            record.name, record.formula, record.metadata = updated.name, updated.formula, updated.metadata
+                            repaired.append(record)
+                self.reference_cache.upsert_records(repaired)
             self._records = cached_records
             self._member_by_record_key = {
                 record.key: str(record.metadata.get("member", ""))
@@ -170,6 +186,35 @@ class RodSource:
             record=candidate,
             band_set=self.reference_cache.load_band_set(candidate.key, ROD_BAND_RECIPE_VERSION),
         )
+
+    def profile_archive(self, record):
+        if not self.archive.is_cached or (self._read_only and (
+                record.source != self.name or self.archive.path.is_symlink())):
+            return None
+        return self.archive.path
+
+    def load_shortlist_profiles(self, records):
+        from vibrational_finder.cancellation import checkpoint
+        loaded = {}
+        if not records or self.profile_archive(records[0]) is None:
+            return loaded
+        bands = self.reference_cache.load_band_sets([r.key for r in records], ROD_BAND_RECIPE_VERSION)
+        with zipfile.ZipFile(self.archive.path) as archive:
+            for record in records:
+                checkpoint()
+                if record.source != self.name:
+                    continue
+                member = self._member_by_record_key.get(record.key) or record.metadata.get("member")
+                if not member:
+                    continue
+                try:
+                    x, y = self._spectrum_xy(archive.read(member).decode("utf-8", errors="replace"))
+                except (KeyError, ValueError, zipfile.BadZipFile):
+                    continue
+                loaded[record.key] = ReferenceSpectrum(
+                    x=x, y=y, kind=SignalKind.RAMAN, name=record.name,
+                    source_path=f"{self.archive.path}:{member}", record=record, band_set=bands.get(record.key))
+        return loaded
 
     def build_band_index(self) -> tuple[int, int]:
         self._require_writable_cache()
@@ -396,6 +441,11 @@ class RodSource:
         if match is None:
             return ""
         value = match.group(1).strip()
+        if value.startswith(";") and text[match.start(1) - 1] == "\n":
+            end = text.find("\n;", match.start(1) + 1)
+            if end < 0:
+                return ""
+            value = " ".join(text[match.start(1) + 1:end].split())
         if value in {"?", "."}:
             return ""
         if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:

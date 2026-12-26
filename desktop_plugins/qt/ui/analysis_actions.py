@@ -20,7 +20,7 @@ from vibrational_finder.apps.accepted_phases import accepted_reference, accepted
 from vibrational_finder.models import VibrationalMatchResult
 from vibrational_finder.reference_browse_work import ReferenceBrowseController, ReferenceBrowseOutcome, ReferenceBrowseRequest
 from vibrational_finder.raman_gain import RamanPeakPriority
-from vibrational_finder.plugin_api.frontend import ACCEPT_PHASE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH, FrontendCommand
+from vibrational_finder.plugin_api.frontend import ACCEPT_PHASE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH, STOP_GAIN, FrontendCommand
 from vibrational_finder.interface_model.phase_search import (
     MATCH_BAND_SOURCE_LABELS, PEAK_PRIORITY_LABELS, read_options, store_options,
 )
@@ -78,6 +78,9 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
         self.composition_panel.query_edit.textChanged.connect(self._cancel_reference_browse)
         self.composition_panel.reference_source.currentIndexChanged.connect(self._invalidate_reference_browse)
         self.source_settings_panel.sourcesChanged.connect(self._analysis_sources_changed)
+        self.source_settings_panel.installZipRequested.connect(
+            lambda name, key, path: self._start_source_operation(name, "install_zip", (key, path))
+        )
         self.source_settings_panel.updateRequested.connect(
             lambda name, package: self._start_source_operation(name, "update", package or None)
         )
@@ -118,6 +121,7 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
         self.phase_jobs.pending.connect(lambda request: self.candidate_workspace.set_pending(
             gain=request.command.action_id == RUN_GAIN,
         ))
+        self.candidate_workspace.stop_gain_button.clicked.connect(self._stop_gain)
         self.phase_jobs.succeeded.connect(self._phase_completed)
         self.phase_jobs.failed.connect(lambda message, _details: self._phase_failed(message))
         self.phase_jobs.cancelled.connect(self.candidate_workspace.set_cancelled)
@@ -277,7 +281,16 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
         query = reference_query(self._phase_query_text(query_text), self.element_states)
         self._start_phase(spectrum, RUN_GAIN, query=query)
 
+    def _stop_gain(self):
+        spectrum = self.active_spectrum()
+        if spectrum is not None:
+            self._cancel_analysis_jobs()
+            self._clear_candidate_preview()
+            self._start_phase(spectrum, STOP_GAIN)
+
     def _phase_completed(self, outcome):
+        if outcome.request.command.action_id == STOP_GAIN:
+            self._set_search_mode("search")
         self._refresh_candidate_workspace()
         self._refresh_accepted_components_workspace()
         if outcome.request.command.action_id in (ACCEPT_PHASE, REMOVE_PHASE):
@@ -456,7 +469,7 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
         self._invalidate_reference_browse()
         self._refresh_reference_sources()
 
-    def _start_source_operation(self, name: str, operation: str, package_key: str | None = None) -> None:
+    def _start_source_operation(self, name: str, operation: str, package_key: str | tuple[str, str] | None = None) -> None:
         self._analysis_sources_changed()
         self.source_management_job_controller.start(name, operation, package_key)
 

@@ -248,6 +248,10 @@ class SourceSettings:
                 cached = any(p.cached for p in packages)
                 if capabilities.can_update:
                     actions.append(SourceOperationView("update", "Update…" if cached else "Download…"))
+                if name == "RRUFF" and packages:
+                    from vibrational_finder.interface_model.database_guide import downloads_enabled
+                    actions.append(SourceOperationView("browser_zip", "Download in browser", downloads_enabled()))
+                    actions.append(SourceOperationView("install_zip", "Install from ZIP…"))
                 if capabilities.can_build_index:
                     installed = all(PathFinder.find_spec(lib) is not None for lib in ("numpy", "scipy", "pybaselines"))
                     actions.append(SourceOperationView("build_index", "Build index",

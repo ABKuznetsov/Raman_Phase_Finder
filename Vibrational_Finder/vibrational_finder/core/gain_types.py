@@ -4,10 +4,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
-from math import isfinite, sqrt
+from functools import lru_cache
+from math import ceil, isfinite, sqrt
 from typing import Sequence
 
 from vibrational_finder.core.models import MatchScore, SpectralBand
+
+
+@lru_cache(maxsize=32)
+def shift_grid(limit: float, step: float) -> tuple[float, ...]:
+    """Visit zero first, then symmetric offsets including both exact limits."""
+    if not isfinite(limit) or not isfinite(step):
+        raise ValueError("Shift range and step must be finite.")
+    if limit <= 0:
+        return (0.0,)
+    step = max(0.1, step)
+    count = ceil(limit / step)
+    offsets = (i * step for i in range(1, count))
+    return (0.0, *(s for x in offsets if x < limit for s in (-x, x)), -limit, limit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +48,23 @@ class GainMatch:
     pairs: tuple[tuple[int, int, float], ...]
     eligible_reference_count: int
     strong_target: int = 0
+    profile_factor: float = 1.
+    joint_reduction: float = 0.
+    joint_shift: float = 0.
+
+    def score(self, weights):
+        return incremental_score(priority_score(self.quality, self, weights), self.joint_reduction)
+
+    def terms(self, weights):
+        terms = (("base", self.quality), ("profile", self.profile_factor), ("eligible", self.eligible_reference_count))
+        if self.joint_reduction:
+            terms += (("before_joint", priority_score(self.quality, self, weights)),
+                      ("joint_reduction", self.joint_reduction), ("joint_shift", self.joint_shift))
+        return terms
+
+    @property
+    def position_score(self):
+        return self.quality / self.profile_factor if self.profile_factor > 0 else self.quality
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +80,11 @@ class RamanPeakPriority(str, Enum):
     INTENSITY = "intensity"
 
 
+def incremental_score(prior, reduction):
+    """Reward an independently supported reduction of the filtered residual."""
+    return float(prior + (100. - prior) * .65 * reduction)
+
+
 def align_gain_result(result, bands, gain, weights):
     """Align a shortlisted reference to residual evidence before manual acceptance."""
     matched = {i for i, _, _ in gain.pairs}
@@ -61,15 +97,15 @@ def align_gain_result(result, bands, gain, weights):
     return replace(
         result,
         score=MatchScore(
-            combined=priority_score(gain.quality, gain, weights),
-            position=gain.quality, coverage=100. * len(matched) / len(bands),
+            combined=gain.score(weights),
+            position=gain.position_score, coverage=100. * len(matched) / len(bands),
             matched_features=len(matched), total_features=len(bands), x_shift=gain.shift,
         ),
         observed_bands=bands,
         unassigned_bands=[band for i, band in enumerate(bands) if i not in matched],
         aligned_reference=aligned,
         matched_peak_pairs=[(j, bands[i].position) for i, j, _ in gain.pairs],
-        score_terms=(("base", gain.quality), ("eligible", gain.eligible_reference_count)),
+        score_terms=gain.terms(weights),
     )
 
 def gain_band_is_strong(band: SpectralBand) -> bool:

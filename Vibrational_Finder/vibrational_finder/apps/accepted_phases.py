@@ -32,7 +32,7 @@ def accepted_table(results, visible, colors, *, scored=True) -> FrontendTable:
         (colors.get(item.candidate.key, REFERENCE_COLORS[0]), item.candidate.name or item.candidate.entry_id,
          item.score.combined if scored else None),
         target=accepted_reference(item.candidate.key), markers=tuple(band.position for band in item.reference_bands),
-        visible=item.candidate.key in visible,
+        visible=item.candidate.key in visible, selection_origin=item.selection_origin,
     ) for item in results)
     return FrontendTable(ACCEPTED.id, ACCEPTED.label if scored else SELECTED_REFERENCES_LABEL,
                          tuple(column.label for column in ACCEPTED.columns), rows)

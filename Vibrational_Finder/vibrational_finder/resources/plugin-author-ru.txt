@@ -1,0 +1,224 @@
+@@ common
+КАК СОЗДАТЬ ПЛАГИН
+В этом файле собраны открытые контракты выбранных областей. Здесь нет измерений пользователя, путей к проектам или сведений об установленных расширениях. Выбор нескольких областей объединяет документацию. Он не разрешает смешивать несовместимые способы запуска в одном архиве.
+
+1. Опишите входные данные, единицы, параметры, ожидаемый результат и контрольный пример. Выберите подходящий контракт и способ запуска. Если нужного контракта нет, укажите ограничение. Не придумывайте методы API.
+2. Для расширения в формате ZIP подготовьте plugin.json и каталог payload. Для отдельной оболочки или перевода см. соответствующий раздел. В архиве plugin.json лежит на верхнем уровне. Сохраняйте текст в UTF-8.
+3. В исходном описании укажите id, name, author, version, api_version (целое число 1), runtime, activation, permissions, contributions и sources. Идентификатор пакета состоит из строчных латинских букв, цифр и дефисов, до 63 символов. Идентификаторы новых компонентов начинаются с идентификатора пакета и точки, например my-tool.run. Префикс raman. зарезервирован. Имена функций, полей, слотов и разрешений не переводите.
+4. В sources перечислите файлы внутри payload с прямыми косыми чертами. Для кода обычно нужен payload/__init__.py. При упаковке замените sources на files, где каждому пути соответствует SHA-256 исходных байтов. Сам plugin.json в files не включайте. Исключите ссылки, повторы и незаявленные файлы.
+5. Если нужны библиотеки, доверенный плагин или вычислительный модуль может объявить, например, "runtime_requires": {"python": ">=3.11,<3.15", "numpy": ">=2,<3"}. Указывайте имена дистрибутивов Python и ограничения >=, <=, >, <, ==, != через запятую. Поддерживаются предварительные версии. PySide6 означает PySide6-Essentials. Адреса загрузки и параметры pip запрещены. После одобрения новой версии перезапустите Raman. Приложение проверит окружения Sci и предложит установить недостающее после подтверждения. Не устанавливайте зависимости из кода плагина.
+
+УПАКОВКА
+Сохраните этот код как pack_plugin.py рядом с plugin.json и запустите в каталоге проекта командой python3 pack_plugin.py. При повторной сборке выберите новое имя архива.
+```python
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+from zipfile import ZIP_DEFLATED, ZipFile
+
+manifest = json.loads(Path("plugin.json").read_text(encoding="utf-8"))
+payload = {}
+for name in manifest.pop("sources"):
+    member = PurePosixPath(name)
+    if not name.startswith("payload/") or str(member) != name or ".." in member.parts or "\\" in name:
+        raise ValueError(f"Недопустимый путь {name}")
+    parts = [Path(*member.parts[:i]) for i in range(1, len(member.parts) + 1)]
+    if any(part.is_symlink() for part in parts) or name in payload:
+        raise ValueError(f"Ссылка или повтор {name}")
+    payload[name] = Path(name).read_bytes()
+manifest["files"] = {name: hashlib.sha256(body).hexdigest() for name, body in payload.items()}
+with ZipFile("my-plugin.zip", "x", ZIP_DEFLATED) as archive:
+    archive.writestr("plugin.json", json.dumps(manifest, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    for name, body in payload.items():
+        archive.writestr(name, body)
+```
+
+ПРОВЕРКА И УСТАНОВКА
+Проверьте схему, контрольные суммы, состав архива, ограничения размеров, единицы и каждую функцию на синтетических данных с известным ответом. Установите архив через Центр плагинов и проверьте доступность команды. Запрашивайте только необходимые права. Одобренный код Python работает с правами пользователя ОС, в том числе в отдельном процессе. Проверка разрешений API не изолирует код от системы. Не отключайте проверку доверия и подписей.
+Если плагин готовит ИИ, запросите ZIP или исходные файлы с путями и инструкцией по сборке. Попросите перечислить выполненные проверки. Успешная загрузка сама по себе не подтверждает научную точность.
+
+КАК ПЕРЕДАТЬ РЕЗУЛЬТАТ В RAMAN
+В окне «Создать свой плагин» откройте готовый ZIP или нажмите «Вставить код». Для расширения из нескольких файлов передайте один блок без пояснений. Начните каждый файл с отдельной строки вида # file: plugin.json или # file: payload/__init__.py. В plugin.json используйте sources. Контрольные суммы вычислит Raman. Сценарий упаковки в этот блок не включайте. Для одного метода без настроек можно вставить функцию smooth, estimate или detect с аргументами (spectrum, parameters). Raman создаст описание автоматически. Перед установкой проверьте содержимое и разрешения.
+
+@@ architecture
+RAMAN И SCIENTIFIC CORE
+Оболочка управляет проектом, представлениями, разрешениями и историей. Ядро Scientific Core отвечает за научные объекты, планирование вычислений и хранение. Для доступа к ним используйте предусмотренные контрактом запросы и контекст. Учитывайте отмену и ограничения вычислительных ресурсов. Не изменяйте базу проекта напрямую.
+
+ОБНОВЛЕНИЯ
+Сохраняйте идентификатор плагина. При изменении файлов увеличивайте версию и заново собирайте ZIP. В каталоге репозитория укажите версию, ссылку на архив, размер в байтах и SHA-256. Проверяйте обновление и возможность возврата к предыдущей версии. Плагин не может самостоятельно выдать себе разрешения.
+
+@@ language
+ЯЗЫК ИНТЕРФЕЙСА
+В Qt и Tk используется общий словарь messages.json в UTF-8. Слева оставляйте точный ключ исходного сообщения, справа указывайте перевод. Сохраняйте имена подстановок, разметку, переносы строк и обозначения клавиш. Проверьте длинные строки в обеих оболочках.
+{"Save":"Сохранить","Selected: {n}":"Выбрано: {n}"}
+Встроенный русский компонент использует id raman.ru, slot ui.language, api 1 и поле host с точной версией приложения. В его ZIP входят plugin.json, update.json и messages.json. В update.json указаны id, version и catalog. Подключение произвольного нового языка через обычный вычислительный ZIP в этой версии не предусмотрено. Для своего расширения можно предоставить двуязычную справку.
+
+@@ trusted
+ДОВЕРЕННЫЙ ПЛАГИН PYTHON
+Укажите runtime "trusted_python", permissions ["runtime.python.trusted"] и для каждого компонента slot, id и необходимые права в access. По умолчанию используйте activation "restart". Для некоторых контрактов ниже предусмотрено обновление без перезапуска. Поле entrypoint вычислительного процесса сюда не добавляйте. Импортируйте открытые типы из vibrational_finder.plugin_api. В payload/__init__.py объявите PLUGIN на уровне модуля. Пример структуры регистрации с переменными для слота, идентификатора, подписи и реализации:
+
+from vibrational_finder.plugins import Contribution, Plugin
+PLUGIN = Plugin("my-tool", "1.0.0", (
+    Contribution(slot, contribution_id, label, implementation, options={}),
+))
+
+Замените переменные конкретными значениями. Версия, API, идентификатор пакета и все пары (slot, id) должны совпадать с описанием. Регистрацию выполняет Raman.
+
+@@ data
+ДАННЫЕ И ЭТАЛОНЫ
+Обработчики импорта и экспорта принимают (request, context) и параметр {"suffix": ".ext"}. Читайте байты запроса или отдельную копию данных. Возвращайте типизированные спектры либо байты. Файлы записывает приложение. Не используйте путь к проекту или зарезервированное расширение.
+Источники эталонов реализуют search и fetch. Для преобразования форматов создайте ReferenceCodec(suffix, decode=..., encode=...). На границе передавайте карточку эталона Raman как байты JSON в UTF-8. Пакеты только с преобразователями могут использовать refresh_reference_codecs. Встроенные имена и расширения зарезервированы.
+
+@@ science
+МЕТОДЫ ОБРАБОТКИ И АНАЛИЗА
+Реализации Transform, Gain, Deconvolution и Quantification принимают (request, context) и возвращают результат соответствующего типа. Для каждого метода укажите в access только его право, соответственно science.transform, science.gain, science.deconvolution или science.quantification. Для пакета только из таких методов предусмотрено refresh_analysis_methods.
+Transform возвращает конечные парные значения на объявленной сетке. Компоненты подгонки и остаток должны сохранять сетку и единицы измерения. Не добавляйте неизвестные эталоны, идентификаторы свидетельств или фазы. Для количественного анализа укажите основу расчёта, единицы и неопределённость либо null. Оценку сходства и коэффициент пика нельзя считать физической долей вещества.
+
+@@ legacy
+СОВМЕСТИМОСТЬ С РАННИМИ РАСШИРЕНИЯМИ
+Для reference_source используется фабрика SourceDescriptor и обновление refresh_reference_sources. Новые источники описывает data.reference_source.
+Для peak_shape создайте PeakShape(function, parameters, radius) из vibrational_finder.plugins.peak_shapes. Функция function(distance, extra) работает с массивами NumPy и возвращает (profile, d_profile_d_distance, tuple(d_profile_d_extra)). Высота профиля равна единице. extra содержит кортеж массивов параметров ShapeParameter(name, initial, lower, upper). Для обновления используйте refresh_peak_shapes.
+
+@@ ui
+КОМАНДЫ, ПАНЕЛИ И ГРАФИКИ
+Для ui.action используйте ActionBinding(ActionDescriptor, ActionHandler). Обработчик реализует invoke(request, context) и возвращает ActionResult. Меню, панели, слои графика и рабочие области задавайте описаниями. Идентификаторы команд в меню и панелях должны совпадать с зарегистрированными.
+Права по типам компонентов — ui.action.invoke для команды, ui.menu.add или ui.toolbar.add для меню и инструментов, ui.panel.add для панели, ui.plot_layer.add для слоя и ui.workspace.add для рабочей области. Для интерфейсного пакета доступно refresh_presentation.
+Открывайте PanelDescriptor через OpenPanel или рабочую область. Для быстрого доступа из обработки задайте target_id="sidebar.processing". Постоянная правая вкладка в Qt и Tk использует target_id="sidebar.tab" и ui.panel.add. Поддерживаются ChoiceParameter со списком вариантов и значением по умолчанию и FileParameter с расширениями без точек. Путь передаётся только после выбора файла пользователем.
+Для таблицы верните ShowPanelTable(panel_id, caption, columns, rows). Используйте кортежи, до 8 столбцов и 2000 строк текста. Для связи с графиком задайте plot_layer_id из того же результата и PlotRowPoint(x, y, label_index) для каждой строки. Сохраняйте полную точность. Если задана только позиция, используйте y=None. label_index указывает на PlotLayerData.labels. Для PlotLabel(mode=True, ...) видимость текста и назначения assignment или assignment_ru регулируется отдельно. В low_area_rows включайте индексы с нуля для известных площадей меньше 1 % максимума до округления. Фильтр не удаляет строки.
+Для просмотра и экспорта .rref передайте в reference_json полную переносимую карточку Raman v2 без локальных путей и лишних данных проекта. Сохранение подтверждает пользователь.
+
+@@ access
+ДОСТУП К ДАННЫМ И ЗАПУСК РАСЧЁТОВ
+Для выбранного спектра, его идентификатора и имени нужно data.spectrum.selected.read. Для полос — data.bands.selected.read. Право data.artifacts.references.read открывает ссылки на доступные результаты. Для request.data дополнительно нужен доступ data.spectrum.block.read или data.reference_set.read.
+Для request.runtime добавьте runtime.invoke к праву чтения ссылок и реализуйте resume(request, result, context), даже если подписаны на успешное завершение. Получите каталог через runtime.catalog(). Создайте InvocationRequest с точным слотом, MethodRef и именованными связями ArtifactRef. За один вызов ставьте в очередь не более одного метода и возвращайте управление без ожидания. Прямое изменение проекта и добавление команд в контекстное меню не входят в этот API.
+
+@@ storage
+ПЕРЕНОСИМОСТЬ ПРОЕКТОВ RPFF v3 И SCP
+Публикуйте все стандартные результаты как объекты ядра, чтобы они открывались без плагина. В plugin_data храните только специфические дополнения. Не дублируйте там стандартные объекты. Предпросмотр и временный слой графика сами по себе не сохраняют результат.
+Для ui.action требуется ui.action.invoke. Права data.project.results.publish, data.project.plugin.read и data.project.plugin.write независимо разрешают публикацию результатов, чтение и запись собственных дополнительных данных. Проверяйте, что request.storage доступен. Используйте его только внутри invoke или resume. Идентификаторы, версию и происхождение фиксирует приложение.
+
+from vibrational_finder.plugin_api.artifacts import SpectrumResult, ScalarResult
+storage = request.storage
+ref = storage.publish("Расчётный спектр", SpectrumResult(view))
+storage.publish("Энергия", ScalarResult(12.4, "eV"), inputs=(ref,))
+storage.put("checkpoint", (checkpoint_bytes,), format_id="lab.scf",
+            schema_version=1, metadata={"spectrum_id": ref.id})
+
+Метод publish принимает SpectrumResult, BandsResult, ScalarResult, TableResult, ReferenceSetResult и AcceptedPhasesResult. В inputs передайте связи с результатами, в parameters — настройки расчёта. Для связи с выбранным спектром используйте link_selected=True с правом чтения спектра. Опубликованный спектр создаёт редактируемую кривую, связанную с неизменяемым результатом.
+Для откалиброванной карты используйте storage.publish_map("Карта", npy_blocks, axis=shifts, pitch=(1., 1.)). Поток NPY содержит float32 или float64 в порядке C с размерами (Y, X, спектральный канал). Каждому каналу соответствует одно смещение. Шаги X и Y задаются в микрометрах. Дополнительные измерения без стандартного представления храните отдельно.
+Потоки передавайте как последовательности блоков байтов. storage.list() возвращает описания ProjectAsset с полями name, format_id, schema_version, metadata, size, sha256 и plugin_version. Проверяйте схему перед чтением. storage.read(name, offset, size) возвращает ровно size байтов, до 1 МиБ за вызов. put заменяет запись, storage.remove(name) убирает её из текущей версии. Изменения фиксируются вместе после успешного завершения. Не исполняйте вложенные данные и не доверяйте путям.
+Имя уникально для плагина, до 200 символов без разделителей пути. В format_id допустимы строчные латинские буквы, цифры, точка, дефис и подчёркивание. Версия схемы — целое положительное число. Метаданные JSON до 64 КиБ. В проекте до 4096 записей общим объёмом до 256 ГиБ и индекс до 32 МиБ.
+
+@@ remote
+УДАЛЁННЫЙ АНАЛИЗ
+Возможная схема интеграции, без встроенной службы отправки. Используйте явную команду ui.action с requires_spectrum=True и доступом к выбранному спектру. Проверьте request.context.spectrum. Разрешение на чтение не даёт согласия на отправку. Перед каждой передачей покажите адрес HTTPS и точные поля, запросите подтверждение. Соблюдайте автономный режим, предусмотрите отмену и ограничение времени. Передавайте данные вне потока интерфейса. Не отправляйте их при запуске, смене выбора или проверке каталога.
+Согласуйте единицы, калибровку, обработку, размер и срок хранения. Исключите пути, имена проектов и идентификаторы образцов. Укажите шкалу оценки, допускайте пустой список и несколько кандидатов. Храните удалённый результат отдельно от локального поиска и сохраняйте исходный спектр.
+
+@@ workflow
+АВТОМАТИЗАЦИЯ
+Создайте PipelineDefinition и свяжите типизированные порты. StepOutput может ссылаться только на предыдущий шаг. Указывайте точные версии MethodRef. Имена входов и выходов приведены в каталоге в конце файла. Доступные внешние методы определяйте по текущему каталогу. Запускайте сценарий явно, не публикуйте частичные результаты. Для пакета только со сценариями используйте restart.
+
+@@ frontend
+СОБСТВЕННАЯ ОБОЛОЧКА
+Установите отдельный пакет Python с точкой входа в группе raman_phase_finder.frontend.v1. Она указывает на объект FrontendProvider. Метод run(host) управляет циклом событий и возвращает код завершения. Состояние запрашивайте через host.read_view(), команды передавайте через host.submit(). Для обновлений вызывайте host.read_patch(view.revision). Если вернулась поправка, примените view = patch.apply(view). None означает отсутствие изменений. При утрате базовой версии запрашивается полное представление.
+
+@@ maps
+ГРАФИКИ И КАРТЫ
+Для дополнительного слоя используйте ui.plot_layer. Доступ к рабочей области двумерной карты из отдельной оболочки предоставляет host.describe_interface().maps. Откройте её через editor = host.begin_map_workspace(view.revision). Передайте MapRenderer в ui = editor.bind(renderer). Один раз вызовите ui.mount(), затем вызывайте ui.tick() каждые ui.spec.poll_ms миллисекунд в потоке интерфейса. При выходе обязательно выполните editor.close().
+Выводите строки в заданном порядке. При выборе или нажатии Enter передавайте в invoke идентификатор элемента. display получает текст, пару (names, index) для выбора или None для неизменённого текста. Для рисования используйте ui.draw. Координаты нажатия, движения и отпускания передаются в пикселях холста. Изображения имеют формат RGB. Прямоугольник с нулевой толщиной линии закрашивается.
+Подписи и начальные значения калибровки берите из ui.spec.calibration. При отмене запроса верните None. Метод finish получает None при отмене, False при сохранении текущего состояния или True при добавлении спектра. Передавайте одинаковые FrontendCapabilities в host.describe_interface и editor.bind. При canvas=False приложение выводит числовую сводку. Параметры file_picker и text_prompt отключают запросы файлов и координат при значении False. После подключения обновляются только изменённые данные. Вычисления и доступ к массиву остаются в приложении.
+
+@@ controls
+КОМАНДЫ ОБОЛОЧКИ
+Начальный список панелей находится в host.describe_interface().processing_sections. После выбора спектра используйте view.processing_panels с актуальными значениями полей. Сохраняйте порядок, у пар выбора записывайте первое значение и переводите второе. Для логического значения показывайте флажок. Соблюдайте диапазон, шаг, число знаков, нечётность и ограничения по методу. Включайте только доступные view.actions.
+Запросите предпросмотр через FrontendCommand("raman.processing.preview", view.revision, parameters={"section": panel.key, **values}). Для внешнего метода из panel.methods передайте processing_method=choice.method и parameters=values. Сохраните версию и контрольную сумму. Соблюдайте ParameterSpec. После завершения выведите view.layers. При replaces_trace=True временно покажите результат вместо исходной кривой. Оригинал остаётся в view.context.spectrum.
+Передайте targets=(view.processing_preview.target,) в raman.processing.apply или raman.processing.cancel. При изменении параметров повторите предпросмотр. Приложение ещё раз проверяет разрешения. Команда raman.processing.methods обновляет список методов и форм пиков, сбрасывая предложение.
+Для подгонки подтверждённых фаз используйте view.phase_editor и raman.processing.phase-deconvolution. Команда raman.processing.peak-shape принимает id и version модели и повторяет расчёт. Сохранённые кривые должны оставаться видимыми при отсутствии плагина. Для raman.processing.phase-display задайте field, visible и для отдельных строк phase=row.key. Слои меняются без подгонки. Команда raman.processing.save-phase-output сохраняет остаток как новый спектр.
+Таблица raman.bands.measured содержит подтверждённые полосы. Команда raman.bands.add не требует аргументов. Для raman.bands.edit передайте row с нуля, field и text, для raman.bands.delete — row. После правок обновите ревизию. Карточку измерения выводите по view.measurement с учётом multiline. Передавайте изменённые поля в raman.measurement.edit с targets=(view.measurement.target,).
+Показывайте view.scientific_results и view.result_selection. В группе raman.results доступны capture-spectrum, capture-bands, capture-references и capture-phases. Команда raman.results.methods перечисляет одобренные методы. Для raman.results.run-method задайте analysis_method, входы targets в порядке портов и параметры. Доступные сценарии загружайте через raman.workflow.list или raman.workflow.open. В raman.workflow.run передайте цель сценария и входные результаты. Выходы доступны в view.workflow_outputs. Для отмены передайте цель задания в raman.workflow.cancel или raman.results.cancel-method.
+Поиск raman.search.identify использует Match, а после подтверждения фазы оценивает остаток, как raman.search.next-component. Для фильтров задайте reference_query. Команда raman.search.configure сохраняет band_source, peak_priority и match_ranker. Сортируйте Gain по row.gain_score. Передавайте актуальную цель в raman.candidate.accept или raman.result.remove. Для отмены используйте raman.search.cancel. Внешние методы доступны через raman.search.match-methods и raman.search.plugin-match с analysis_method.
+Подключения отображаются в view.source_settings. Команда raman.sources.connect принимает SourceConnection вида csv, folder, json или rest. Нужен абсолютный путь или адрес HTTPS. Команда raman.sources.set-enabled принимает reference_source_id и enabled. В raman.sources.maintain задайте operation из update, build_index, clear, clear_index. Для raman.references.search укажите один источник либо reference_source_id="enabled". Для следующей страницы сохраняйте запрос и next_cursor. Загружайте карточки через raman.references.fetch с ключом и ревизией. Редактируйте полный документ view.reference_edit.document_json через raman.references.edit.open и raman.references.edit.save с исходным ReferenceEditTarget. Для новой карточки используйте raman.references.create.
+Команда raman.spectrum.import-folder принимает одну папку. Для переименования и удаления используйте цели из view.project_tree в raman.project.rename и raman.project.delete. Запрашивайте подтверждение перед удалением. При удалении серии её спектры сохраняются.
+Доступные элементы описаны в view.menus, view.panels, view.workspaces и view.plugin_actions. Проверяйте доступность команды и права. Отправляйте raman.plugins.invoke с plugin_action=action.route, параметрами и при необходимости workspace_id. Обрабатывайте view.plugin_display один раз на задание. Команды raman.plugins.cancel-action и raman.plugins.clear-overlays отменяют действие и убирают слои. Области размещения — main, sidebar, bottom. Встроенные представления — processing и scientific-results.
+
+@@ help
+КОНТЕКСТНАЯ СПРАВКА В QT И TK
+Для ActionDescriptor, PanelDescriptor и WorkspaceDescriptor задайте help_ru и help_en. Ниже показан пример с двумя языками. Для каждого раздела допустимо от 1 до 1600 символов простого текста. Заголовок до 120 символов заменяет подпись. При отсутствии перевода используется доступный язык. Открытие справки не вызывает команду и не требует нового разрешения. В старых версиях проверяйте наличие HelpTopic.
+
+from vibrational_finder.plugin_api.ui import HelpTopic, ActionDescriptor
+command = ActionDescriptor("example.inspect", "Проверка",
+    help_ru=HelpTopic("Показывает положения полос.", "Для проверки назначений.", "Выберите спектр и запустите проверку.", "Проверка"),
+    help_en=HelpTopic("Shows band positions.", "Check assignments.", "Select a spectrum and run Inspect.", "Inspect"))
+
+@@ workers
+ВЫЧИСЛЕНИЯ В ОТДЕЛЬНОМ ПРОЦЕССЕ
+Для всех семи вычислительных сред Python укажите api_version и sdk_version равными 1, permissions равным ["runtime.python.trusted"]. Единственный файл реализации — payload/__init__.py. Используйте обычные синхронные функции и совместимые с JSON значения. Не экспортируйте PLUGIN, не импортируйте vibrational_finder и scientific_core. Предпочтительна стандартная библиотека. Возвращайте словарь без сериализации и служебной оболочки. Генераторы и сопрограммы не поддерживаются. Числа должны быть конечными. Неизвестные необязательные измерения обозначайте null. Размер запроса и ответа ограничен 2 МиБ.
+Укажите slot, id, label и parameters (пустой список при отсутствии настроек). У числового параметра есть id, label, kind со значением integer или number, default, minimum, maximum, step. Для целых чисел дополнительно доступен odd_only. Шаг служит подсказкой интерфейса. Приложение заполняет значения по умолчанию. Если нужен entrypoint, используйте открытое имя функции Python длиной до 64 символов с первой латинской буквой, затем буквами, цифрами или подчёркиваниями. Ключевые слова запрещены.
+Только для коррекции фона, сглаживания и поиска полос доступно поле placements со значениями toolbar.search, menu.plugins и sidebar.processing без повторов. Даже пустой список требует соответствующего разрешения science.baseline, science.smoothing или science.band_detection. Каждое размещение также требует своего права. При отсутствии поля действует прежняя схема доверия.
+
+@@ signal
+ФОН, СГЛАЖИВАНИЕ И ОПРЕДЕЛЕНИЕ ПОЛОС
+Для background_worker_v1 с refresh_background_methods объявите один processing.baseline и функцию estimate(spectrum, parameters). Для processing_worker_v1 с refresh_processing_methods объявите один processing.smoothing или processing.band_detection и функцию smooth(spectrum, parameters) или detect(spectrum, parameters) соответственно. В обоих случаях не указывайте entrypoint.
+Для processing_bundle_v1 с refresh_processing_methods укажите от 1 до 16 методов этих трёх видов с разными entrypoint. Каждая функция принимает (spectrum, parameters). При активации все методы проверяются на синтетическом спектре из 257 точек с начальными параметрами. Ошибка одного метода блокирует весь пакет.
+В spectrum передаются только x, y (парные непустые массивы до 32 768 точек), x_unit и y_unit (строки). Сохраняйте порядок, в том числе при убывающей оси. parameters содержит именованные числа. Во всех ответах допускается warnings со списком строк.
+Фон — {"baseline":[...],"backend":"my-method"}. Дополнительно допустимы backend_version (строка или null), effective_parameters (именованные скаляры). Верните по значению на точку. Вычитание выполняет Raman.
+Сглаживание — {"y":[...]}. Верните одну интенсивность на каждый отсчёт в исходных единицах.
+Полосы — {"bands":[{"position":165.0}]}. Поле effective_parameters здесь недопустимо. До 1000 различных позиций в измеренном диапазоне. Дополнительные поля intensity, width, mode, vibration, uncertainty, prominence, confidence допускают null. Положение и ширина измеряются в единицах x, интенсивность и выступание — в единицах y. Ширина, неопределённость и выступание неотрицательны. Достоверность лежит в пределах от 0 до 1.
+
+@@ wire
+Спектр передаётся как {x, y, x_unit, y_unit}. Массивы x и y парные, непустые, до 32 768 точек. Сохраняйте порядок и единицы. В полной записи полосы требуются position, intensity, width, mode, vibration, uncertainty, prominence и confidence. Кроме position, допускается null. Ширина, неопределённость и выступание неотрицательны. Достоверность лежит в пределах от 0 до 1.
+
+@@ score
+ОЦЕНКА СХОДСТВА MATCH
+Укажите match_worker_v1, refresh_match_methods и один analysis.match с entrypoint и обязательным recipe. Без предобработки задайте {}. Шаги baseline, smoothing и band_detection выполняются в указанном порядке. Шаг содержит method и parameters. Из каталога копируйте MethodRef целиком, включая plugin_id, contribution_id, version, digest и contract_version. Для встроенного метода digest равен null. Для внешнего берите контрольную сумму версии метода, которая отличается от суммы ZIP. Сценарий передаёт собственные спектр и полосы.
+Функция получает один запрос с observed, observed_bands (null или список записей id, position, intensity, width), references (карточки с source_id, entry_id, name, formula, bands) и parameters. Линия эталона содержит position, intensity и width. Неизвестные интенсивность, ширина, имя и формула допускают null. Допускаются до 32 эталонов по 256 линий и до 1000 измеренных полос.
+{"score_scale":{"metric":"Совпадение линий","unit":"баллы"},"evaluations":[{"source_id":"source","entry_id":"card","score":2.0}]}
+Верните по одной оценке для каждой пары source_id и entry_id. Большее значение лучше. Для пропуска задайте score равным null. Необязательное поле reason поясняет решение. Результаты сортирует и ограничивает приложение. Этот расчёт запускается отдельно от обычного поиска фаз.
+
+@@ linear
+ПОВТОРНОЕ РАНЖИРОВАНИЕ MATCH БЕЗ КОДА
+Для linear_match_v1 с refresh_match_rankers используйте один match_ranker с идентификатором и permissions ["search.match.rank"]. Не добавляйте sdk_version, функции Python и entrypoint. Единственный файл данных payload/model.json имеет вид
+{"bias":0.0,"weights":{"position":0.25,"coverage":0.75,"matched_fraction":0.0}}
+Четыре конечных коэффициента от −10 до 10 задают смещение и веса трёх признаков, нормированных от 0 до 1. Модель меняет порядок предварительно выбранных кандидатов Match. Она не пересчитывает Gain, вероятность или долю фазы.
+
+@@ custom
+СОБСТВЕННЫЕ НАУЧНЫЕ РЕЗУЛЬТАТЫ
+Укажите refresh_custom_methods и один analysis.custom с entrypoint. Функция принимает один запрос.
+• custom_worker_v1 задаёт input_kind и output_kind. Запрос {input: {kind, payload}, parameters}. Ответ {kind, payload} соответствует output_kind.
+• custom_worker_v2 заменяет input_kind списком inputs из 1–8 обязательных описаний {name, label, kind}. Запрос {inputs: {name: {kind, payload}}, parameters}. Ответ как в первой версии.
+• custom_worker_v3 сохраняет inputs и заменяет output_kind списком outputs из 1–8 описаний. Верните {outputs: {name: {kind, payload}}} со всеми именами и типами в одном ответе.
+Имена портов уникальны в своём направлении и соответствуют [a-z][a-z0-9_]{0,47}. В ответ можно добавить effective_parameters и diagnostics с полями backend, backend_version (строки или null) и warnings (список строк). Объекты проекта, пути и ссылки на результаты процессу не передаются.
+Поддерживаются только spectrum, bands, scalar и table. Для bands верните {bands, x_unit, y_unit} со всеми полями каждой полосы, включая неизвестные со значением null. Для scalar — {value, unit, uncertainty}, где uncertainty неотрицательна либо равна null. Для table — {columns, rows}. У каждого столбца есть key, label, kind (number, text или boolean) и unit. В строке по одной ячейке указанного типа либо null на столбец. От 1 до 32 столбцов, до 2048 строк и 16 384 ячеек. Результаты сохраняются отдельно от входных данных.
+
+@@ example
+ПРИМЕР ОПИСАНИЯ МЕТОДА КОРРЕКЦИИ ФОНА
+```json
+{
+  "id":"example-minimum-baseline", "name":"Постоянный фон",
+  "version":"1.0.0", "author":"Автор примера", "api_version":1, "sdk_version":1,
+  "runtime":"background_worker_v1", "activation":"refresh_background_methods",
+  "permissions":["runtime.python.trusted"],
+  "contributions":[{"slot":"processing.baseline","id":"example-minimum-baseline.estimate",
+                    "label":"Минимум сигнала","parameters":[]}],
+  "sources":["payload/__init__.py"]
+}
+```
+Содержимое payload/__init__.py
+```python
+def estimate(spectrum, parameters):
+    y = spectrum["y"]
+    return {"baseline": [min(y)] * len(y), "backend": "example.constant-minimum"}
+```
+Для x=[100,120,140], y=[4,9,3], x_unit="cm-1", y_unit="counts", parameters={} ожидается фон [3,3,3] и результат [1,6,0]. Это проверка подключения.
+
+@@ aliases
+ОБОЗНАЧЕНИЯ В СИГНАТУРАХ
+<factory> обозначает значение, создаваемое конструктором. Аннотации в кавычках указывают на типы, определённые отдельно.
+Scalar = int | float | str | bool
+Parameters = Mapping[str, Scalar]
+MethodDescriptor = PipelineMethodInfo
+ActionIntent = OpenPanel | ShowArtifact | ShowPlotLayer
+ArtifactPayload = SpectrumResult | BandsResult | ScalarResult | TableResult | ReferenceSetResult | AcceptedPhasesResult
+
+@@ catalog
+Каталог содержит точные порты и схемы встроенных методов. Права доступа проверяются отдельно. Для обмена с вычислительным процессом используйте формат запроса соответствующего метода.

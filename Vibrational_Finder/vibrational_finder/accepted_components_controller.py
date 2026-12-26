@@ -118,6 +118,8 @@ class AcceptedComponentsController:
             profile.residual_results.clear()
             profile.saved_gain = None
             profile.phase_fit = None
+            if not retained:
+                profile.gain_stopped = False
             profile.cumulative_unassigned_bands = cumulative_unassigned_bands(retained)
         self._drop_unused_color(key)
         self.document.mark_changed()
@@ -135,6 +137,7 @@ class AcceptedComponentsController:
             profile.residual_results.clear()
             profile.saved_gain = None
             profile.phase_fit = None
+            profile.gain_stopped = False
             profile.cumulative_unassigned_bands.clear()
         for key in keys:
             self._drop_unused_color(key)

@@ -35,7 +35,12 @@ def normalize_y(y: np.ndarray, mode: str, x: np.ndarray | None = None) -> np.nda
         return y / norm if norm else y
     if mode == "area":
         coordinates = np.asarray(x, dtype=float) if x is not None else np.arange(len(y), dtype=float)
-        area = float(np.trapezoid(np.abs(y), coordinates)) if len(y) > 1 else float(np.abs(y[0]))
+        if not len(y):
+            return y.copy()
+        magnitude = np.abs(np.asarray(y, dtype=float))
+        # Integrate over positive interval lengths on either axis orientation.
+        area = (float(np.dot(np.abs(np.diff(coordinates)), (magnitude[:-1] + magnitude[1:]) / 2))
+                if len(y) > 1 else float(magnitude[0]))
         return y / area if area else y
     if mode == "snv":
         centered = y - float(np.nanmean(y))

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from vibrational_finder.models import ObservedSpectrum, VibrationalMatchResult
 
 from .gain_types import RamanPeakPriority
-from .models import CandidateRecord, SignalKind, SpectralBand
+from .models import CandidateRecord, SignalKind, SignalTrace, SpectralBand
 from .release_identity import ReleaseIdentity
 from .scientific_options import MatchingOptions
 
@@ -24,6 +24,8 @@ class CandidateSearchOptions:
     refine_raman_profiles: bool = True
     peak_priority: RamanPeakPriority = RamanPeakPriority.OFF
     match_ranker: ReleaseIdentity | None = None
+    accepted_profiles: tuple[SignalTrace, ...] = ()
+    gain_median: bool | None = None
 
     def selected_match_ranker(self, kind: SignalKind) -> ReleaseIdentity | None:
         if kind == SignalKind.RAMAN and self.primary_raman and self.auto_match and not self.matching_options.position_only:
@@ -39,6 +41,7 @@ class CandidateSearchResult:
     source_failures: dict[str, str] = field(default_factory=dict)
     scanned_records: int | None = None
     unreadable_records: int = 0
+    retry_without_median: bool = False
 
 
 @dataclass(frozen=True, slots=True)

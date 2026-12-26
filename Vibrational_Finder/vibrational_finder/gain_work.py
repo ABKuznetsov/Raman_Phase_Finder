@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from math import isfinite
 from threading import Lock
@@ -11,11 +11,12 @@ from threading import Lock
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.axis_units import axis_unit, require_shift
 from vibrational_finder.core.models import MatchScore, SignalKind
+from vibrational_finder.core.search_types import CandidateSearchOptions, CandidateSearchResult
 from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.models import ObservedSpectrum, SpectralBand, VibrationalMatchResult
 from vibrational_finder.processing_state import MATERIALIZED_BACKGROUND_OPERATION
 from vibrational_finder.profile_state import SpectrumProfileState
-from vibrational_finder.raman_gain import GainMatch, GainWindow, compare_gain_bands
+from vibrational_finder.raman_gain import GainMatch, GainWindow, compare_raman_bands
 from vibrational_finder.unassigned_bands import copy_spectral_bands, raman_gain_evidence
 
 
@@ -79,6 +80,61 @@ class GainEvidence:
     bands: tuple[SpectralBand, ...]
     window: GainWindow
     available: bool = True
+    use_median: bool | None = None
+
+
+def _detect(work: GainInput, median: bool | None) -> GainEvidence:
+    result = raman_gain_evidence(
+        work.spectrum, list(work.accepted), background_corrected=work.key.background_corrected,
+        use_median=median is not False,
+    )
+    if result is None:
+        return GainEvidence((), GainWindow(), False)
+    return GainEvidence(tuple(result[0]), result[1], use_median=median)
+
+
+def automatic_gain(row: VibrationalMatchResult) -> bool:
+    """Reserve rows remain selectable, but are never automatic identifications."""
+    return not dict(row.score_terms).get("extended", False)
+
+
+def configure_gain(options: CandidateSearchOptions,
+                   selected: Sequence[VibrationalMatchResult]) -> CandidateSearchOptions:
+    """Apply the same exclusions and reference profiles to desktop and CLI."""
+    keys = {row.candidate.key for row in selected}
+    names = {row.candidate.name.strip().casefold() for row in selected if row.candidate.name}
+    gate = options.candidate_gate
+
+    def allowed(card):
+        return (card.key not in keys and (not card.name or card.name.strip().casefold() not in names)
+                and (gate is None or gate(card)))
+
+    profiles = []
+    for row in selected:
+        ref = row.candidate.reference
+        if ref is None or len(ref.x) < 15:
+            profiles.clear()
+            break
+        profiles.append(replace(ref, name=row.candidate.name or ref.name,
+                                band_set=row.candidate.band_set or ref.band_set))
+    return replace(options, candidate_gate=allowed, accepted_profiles=tuple(profiles),
+                   matching_options=replace(options.matching_options, position_only=True))
+
+
+def run_gain(work: GainInput, evidence: GainEvidence, options: CandidateSearchOptions,
+             execute: Callable[[CandidateSearchOptions, tuple[SpectralBand, ...]], CandidateSearchResult],
+             ) -> tuple[CandidateSearchOptions, GainEvidence, CandidateSearchResult]:
+    """At most one retry, before A6, with the original trace and the same locked phase."""
+    while True:
+        checkpoint()
+        if not evidence.available:
+            raise ValueError("Stable Raman bands could not be evaluated for the accepted references")
+        configured = replace(options, gain_median=evidence.use_median,
+                             matching_options=replace(options.matching_options, gain_window=evidence.window))
+        result = execute(configured, evidence.bands) if evidence.bands else CandidateSearchResult()
+        if not (evidence.use_median and result.retry_without_median and not result.source_failures):
+            return configured, evidence, result
+        evidence = _detect(work, False)
 
 
 class GainEvidenceCache:
@@ -102,10 +158,13 @@ class GainEvidenceCache:
         cached = self.lookup(work)
         if cached is not None:
             return cached
-        result = raman_gain_evidence(
-            work.spectrum, list(work.accepted), background_corrected=work.key.background_corrected,
-        )
-        value = GainEvidence(tuple(result[0]), result[1]) if result is not None else GainEvidence((), GainWindow(), False)
+        median = None
+        if len(work.accepted) == 1:
+            from vibrational_finder.services.phase_deconvolution import use_gain_median
+            median = use_gain_median(work.spectrum, background_corrected=work.key.background_corrected)
+        value = _detect(work, median)
+        if median and value.available and not value.bands:
+            value = _detect(work, False)
         with self._lock:
             self._entries[work.key] = value
             self._entries.move_to_end(work.key)
@@ -118,7 +177,7 @@ class GainEvidenceCache:
 @dataclass(frozen=True, slots=True)
 class GainTableRequest:
     input: GainInput
-    references: tuple[tuple[str, tuple[float, ...]], ...] = ()
+    references: tuple[tuple[str, tuple[SpectralBand, ...]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,10 +199,10 @@ class GainTableController:
         evidence = self._cache.prepare(request.input)
         matches: dict[str, GainMatch] = {}
         if evidence.bands:
-            for key, positions in request.references:
+            for key, bands in request.references:
                 checkpoint()
-                matches[key] = compare_gain_bands(
-                    evidence.bands, [SpectralBand(position, 0.0) for position in positions],
+                matches[key] = compare_raman_bands(
+                    evidence.bands, bands,
                     window=evidence.window, use_evidence_confidence=True,
                 )
         return GainTableOutcome(request, evidence, matches)

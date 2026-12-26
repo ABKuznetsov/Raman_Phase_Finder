@@ -30,10 +30,10 @@ def auto_smoothing_window(x, y) -> int:
         from math import isfinite
         from statistics import median
 
-        diffs = [s for a, b in pairwise(x) if (s := float(b) - float(a)) > 0 and isfinite(s)]
+        diffs = [s for a, b in pairwise(x) if (s := abs(float(b) - float(a))) > 0 and isfinite(s)]
         step = median(diffs) if diffs else None
     else:
-        diffs = np.diff(np.asarray(x, dtype=float))
+        diffs = np.abs(np.diff(np.asarray(x, dtype=float)))
         diffs = diffs[np.isfinite(diffs) & (diffs > 0)]
         step = float(np.median(diffs)) if len(diffs) else None
     by_step = int(round(7.0 / max(step, 1.e-6))) if step else len(y) // 500 * 2 + 5

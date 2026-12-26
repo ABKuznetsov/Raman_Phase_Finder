@@ -32,7 +32,7 @@ from vibrational_finder.plugin_api.plot_bands import BAND_PREVIEW_LAYER
 from vibrational_finder.plugin_api.frontend import (
     SAVE_PROJECT, FETCH_REFERENCE, EDIT_MEASUREMENT, MOVE_PLOT_LEGEND, SELECT_BAND, DELETE_PLOT_BAND,
     ACCEPT_PHASE, BAND_SEARCH_RESULTS, CANCEL_ANALYSIS, CANCEL_PLUGIN_ACTION, LIST_MATCH_METHODS,
-    RUN_BAND_SEARCH, LIST_REFERENCE_SOURCES, CANCEL_PHASE_SEARCH, SET_PHASE_SEARCH_OPTIONS,
+    RUN_BAND_SEARCH, LIST_REFERENCE_SOURCES, CANCEL_PHASE_SEARCH, STOP_GAIN, RUN_GAIN, SET_PHASE_SEARCH_OPTIONS,
     FrontendCommand, FrontendHost, FrontendView,
 )
 
@@ -363,6 +363,7 @@ class RamanDesktop:
         self.result_help = ttk.Button(heading, text="?", width=3, command=lambda: self.show_help("result"))
         self.result_help.pack(side="right", padx=3)
         self.more_references = caption(ttk.Button(heading, command=self._next_reference_page), "More references")
+        self.stop_gain_button = caption(ttk.Button(heading, command=self._stop_gain), "Stop Gain")
         self.cancel_phase_button = caption(ttk.Button(heading, command=self.cancel_phase_search), "Cancel search")
         self.accept_button = caption(ttk.Button(heading, command=self._accept_candidate, state="disabled"),
                                      PHASE_ACTIONS[ACCEPT_PHASE].label)
@@ -1161,6 +1162,11 @@ class RamanDesktop:
         if self._submit(action, reference_query=self._phase_query(self.sidebar.query.get())):
             self._catalog = None
 
+    def _stop_gain(self):
+        if self._submit(STOP_GAIN):
+            self._catalog = None
+            self.refresh()
+
     def cancel_phase_search(self):
         if self.view.jobs:
             self._submit(CANCEL_PHASE_SEARCH, targets=(self.view.jobs[-1].target,))
@@ -1199,7 +1205,8 @@ class RamanDesktop:
     def _accept_state(self):
         selected = self.candidates.selection()
         row = self._rows.get(selected[0]) if selected else None
-        enabled = row and row.target and ACCEPT_PHASE in self._active_actions
+        enabled = ACCEPT_PHASE in self._active_actions and selected and (
+            selected[0] in self._cards or (row and row.target))
         self.accept_button.state(["!disabled" if enabled else "disabled"])
 
     def _accept_candidate(self, event=None):
@@ -1207,7 +1214,10 @@ class RamanDesktop:
         if event is not None and (not selected or self.candidates.identify_row(event.y) != selected[0]):
             return
         row = self._rows.get(selected[0]) if selected else None
-        if row and row.target and self._submit(ACCEPT_PHASE, targets=(row.target,)):
+        if selected and (card := self._cards.get(selected[0])):
+            if self._submit(ACCEPT_PHASE, reference_fetch=ReferenceFetchRequest(card.key, card.revision)):
+                self.refresh()
+        elif row and row.target and self._submit(ACCEPT_PHASE, targets=(row.target,)):
             self.refresh()
 
     def _choose_candidate(self, _event):
@@ -1275,7 +1285,13 @@ class RamanDesktop:
         else:
             accepted = any(item.id == ACCEPTED.id and item.rows for item in view.tables)
             label = "Gain" if accepted else table.columns[4] if table and len(table.columns) > 4 else "Match"
+            if accepted and RUN_GAIN in self._active_actions and STOP_GAIN not in self._active_actions:
+                label = "Manual selection"
             self.result_count.configure(text=f"{count}  {tr(label)}")
+        if STOP_GAIN in self._active_actions:
+            self.stop_gain_button.pack(side="right", padx=2, before=self.result_count)
+        else:
+            self.stop_gain_button.pack_forget()
         if CANCEL_PHASE_SEARCH in self._active_actions:
             self.cancel_phase_button.pack(side="right", padx=2, before=self.result_count)
         else:
@@ -1286,7 +1302,9 @@ class RamanDesktop:
         else:
             self.more_references.pack_forget()
         for button in (self.accept_button, self.next_button):
-            if n and self._catalog is None and table and table.id == CANDIDATES.id:
+            if n and ((self._catalog is None and table and table.id == CANDIDATES.id)
+                      or (self._catalog is not None and button is self.accept_button
+                          and ACCEPT_PHASE in self._active_actions)):
                 button.pack(side="right", padx=2)
             else:
                 button.pack_forget()
@@ -1316,6 +1334,8 @@ class RamanDesktop:
                 heading_text(self.candidates, self.candidates["columns"][4], table.columns[4])
             for row in table.rows:
                 source, formula, compound, laser, score, gain = row.cells
+                if row.evidence and row.evidence.combination:
+                    compound = " + ".join(row.evidence.combination)
                 iid = self.candidates.insert("", "end", values=(
                     source, formula, compound, f"{laser:g}" if laser is not None else "—",
                     f"{score:.1f}" if score is not None else tr("Inactive"), gain or "—",

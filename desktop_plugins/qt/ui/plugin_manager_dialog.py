@@ -11,13 +11,14 @@ from threading import Thread
 
 from PySide6.QtCore import QIODevice, QSaveFile, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication, QPlainTextEdit, QGridLayout, QGroupBox, QRadioButton,
     QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from vibrational_finder.ui.language import caption, headers, watch
 from vibrational_finder.interface_model.language import language_plugin, toggle_language, tr
-from vibrational_finder.interface_model import plugin_center as center
+from vibrational_finder.interface_model import plugin_center as center, plugin_author as author
 from vibrational_finder.cancellation import current_cancel_event
 from vibrational_finder.plugin_api.analysis import MATCH_SLOT
 from vibrational_finder.plugin_api.background import BASELINE_SLOT
@@ -80,6 +81,162 @@ def _run_catalog_request(results, task):
         results.put((task(), None))
     except Exception as exc:
         results.put((None, str(exc) or type(exc).__name__))
+
+
+def _save_bytes(path, payload):
+    output = QSaveFile(path)
+    if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(output.errorString())
+    if output.write(payload) != len(payload):
+        message = output.errorString()
+        output.cancelWriting()
+        raise OSError(message)
+    if not output.commit():
+        raise OSError(output.errorString())
+
+
+class PluginAuthorDialog(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.selection = author.SDKSelection()
+        self.setWindowTitle(tr(author.TITLE))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        mode = QHBoxLayout()
+        self.instructions = QLabel()
+        self.instructions.setTextFormat(Qt.TextFormat.PlainText)
+        self.instructions.setWordWrap(True)
+        self.copy_button = QPushButton(tr("Copy prompt and SDK"))
+        self.copy_button.clicked.connect(self.copy_sdk)
+        for i, label in enumerate(author.MODES):
+            button = QRadioButton(tr(label))
+            button.toggled.connect(lambda checked, i=i: checked and self.set_mode(i))
+            mode.addWidget(button)
+            if not i:
+                button.setChecked(True)
+        mode.addStretch()
+        layout.addLayout(mode)
+        layout.addWidget(self.instructions)
+        group = QGroupBox(tr("SDK sections"))
+        grid = QGridLayout(group)
+        self.boxes = {}
+        for i, (key, label) in enumerate(zip(self.selection.keys, self.selection.labels)):
+            box = self.boxes[key] = QCheckBox(label)
+            box.clicked.connect(lambda checked, key=key: self.toggle(key, checked))
+            grid.addWidget(box, i % 5, i // 5)
+        self.all_box = QCheckBox(tr("10. All sections"))
+        self.all_box.clicked.connect(lambda checked: self.toggle("full", checked))
+        grid.addWidget(self.all_box, 4, 1)
+        layout.addWidget(group)
+        options = QHBoxLayout()
+        self.count = QLabel()
+        options.addWidget(self.count)
+        options.addStretch()
+        options.addWidget(QLabel(tr("Documentation language")))
+        self.language = QComboBox()
+        self.language.addItems(self.selection.language_names)
+        self.language.setCurrentIndex(author.LANGUAGES.index(self.selection.language))
+        self.language.currentIndexChanged.connect(self.change_language)
+        options.addWidget(self.language)
+        layout.addLayout(options)
+        actions = QHBoxLayout()
+        actions.addWidget(self.copy_button)
+        actions.addStretch()
+        close = QPushButton(tr("Close"))
+        close.clicked.connect(self.reject)
+        actions.addWidget(close)
+        self.save_button = QPushButton(tr("Save SDK…"))
+        self.save_button.setDefault(True)
+        self.save_button.clicked.connect(self.accept)
+        actions.addWidget(self.save_button)
+        layout.addLayout(actions)
+        ready = QGroupBox(tr("Plugin ready"))
+        row = QHBoxLayout(ready)
+        for label, callback in ((author.ZIP_BUTTON, self.open_zip), (author.CODE_BUTTON, self.paste_code)):
+            button = QPushButton(tr(label))
+            button.clicked.connect(callback)
+            row.addWidget(button)
+        layout.addWidget(ready)
+        self.toggle("full", False)
+        self.resize(max(600, self.minimumSizeHint().width()), self.sizeHint().height())
+
+    def open_zip(self):
+        path, _ = QFileDialog.getOpenFileName(self, tr(author.ZIP_BUTTON), "", tr("Plugin ZIP") + " (*.zip *.ZIP)")
+        if path and self.parent().install_file(Path(path)):
+            self.reject()
+
+    def paste_code(self):
+        from vibrational_finder.plugin_host.plugin_source import source_package
+
+        editor = QDialog(self)
+        editor.setWindowTitle(tr("Plugin source"))
+        box = QVBoxLayout(editor)
+        hint = QLabel(tr(author.CODE_HINT))
+        hint.setWordWrap(True)
+        box.addWidget(hint)
+        source = QPlainTextEdit()
+        source.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        box.addWidget(source)
+        buttons = QHBoxLayout()
+        paste = QPushButton(tr("Paste from clipboard"))
+        paste.clicked.connect(source.paste)
+        buttons.addWidget(paste)
+        buttons.addStretch()
+        close = QPushButton(tr("Cancel"))
+        close.clicked.connect(editor.reject)
+        buttons.addWidget(close)
+
+        def build(install):
+            try:
+                with source_package(source.toPlainText()) as (path, info):
+                    if install:
+                        if self.parent().install_file(path):
+                            editor.accept()
+                        return
+                    target, _ = QFileDialog.getSaveFileName(
+                        editor, tr(author.SAVE_ZIP), f"{info.id}-{info.version}.zip", tr("Plugin ZIP") + " (*.zip)")
+                    if target:
+                        _save_bytes(target, path.read_bytes())
+                        hint.setText(tr("Saved ZIP: {path}").format(path=target))
+            except (OSError, ValueError) as exc:
+                hint.setText(str(exc))
+
+        hint.setTextFormat(Qt.TextFormat.PlainText)
+        for label, install in ((author.SAVE_ZIP, False), (author.REVIEW, True)):
+            button = QPushButton(tr(label))
+            button.clicked.connect(lambda _, install=install: build(install))
+            buttons.addWidget(button)
+        box.addLayout(buttons)
+        editor.resize(720, 440)
+        source.setFocus()
+        if editor.exec():
+            self.reject()
+
+    def set_mode(self, index):
+        self.instructions.setText(tr(author.INSTRUCTIONS[index]))
+        self.copy_button.setVisible(index == 0)
+
+    def toggle(self, key, checked):
+        self.selection.toggle(key, checked)
+        for name, box in self.boxes.items():
+            box.setChecked(name in self.selection.selected)
+        self.all_box.setChecked(self.selection.all_selected)
+        self.count.setText(self.selection.count)
+        self.save_button.setEnabled(bool(self.selection.selected))
+        self.copy_button.setEnabled(bool(self.selection.selected))
+        self.copy_button.setText(tr("Copy prompt and SDK"))
+
+    def change_language(self, index):
+        self.selection.language = author.LANGUAGES[index]
+        self.copy_button.setText(tr("Copy prompt and SDK"))
+
+    def copy_sdk(self):
+        try:
+            QApplication.clipboard().setText(self.selection.prompt())
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, self.windowTitle(), tr("Could not copy SDK: {error}").format(error=exc))
+        else:
+            self.copy_button.setText(tr("Prompt and SDK copied"))
 
 
 class PluginManagerDialog(QDialog):
@@ -151,7 +308,7 @@ class PluginManagerDialog(QDialog):
         layout.addWidget(self.details)
         self.online_button = caption(QPushButton(), "Check for updates…")
         self.online_button.clicked.connect(self._check_online)
-        sdk_export_button = caption(QPushButton(), "Save plugin SDK (.txt)…")
+        sdk_export_button = caption(QPushButton(), "Create your own plugin")
         sdk_export_button.setObjectName("pluginSdkExportButton")
         sdk_export_button.clicked.connect(self._save_plugin_sdk)
         actions = QHBoxLayout()
@@ -436,17 +593,13 @@ class PluginManagerDialog(QDialog):
             self.install_file(Path(path), expected_id=expected_id)
 
     def _save_plugin_sdk(self) -> None:
-        from vibrational_finder.plugin_host.author_sdk import PLUGIN_AUTHOR_SDK_PROFILES, render_plugin_author_sdk
+        from vibrational_finder.plugin_host.author_sdk import render_plugin_author_sdk, sdk_filename
 
-        profiles = {label: key for key, label in PLUGIN_AUTHOR_SDK_PROFILES.items()}
-        selected, ok = QInputDialog.getItem(
-            self, tr("Choose plugin SDK profile"), tr("Choose a Mini profile for your plugin, or Full for all contracts:"),
-            list(profiles), 0, False,
-        )
-        if not ok or selected not in profiles:
+        dialog = PluginAuthorDialog(self)
+        if not dialog.exec():
             return
-        profile = profiles[selected]
-        filename = "Raman-Plugin-SDK.txt" if profile == "full" else f"Raman-Plugin-SDK-Mini-{profile}.txt"
+        selection = dialog.selection
+        filename = sdk_filename(selection.selected)
         path, _filter = QFileDialog.getSaveFileName(
             self, tr("Save Raman plugin SDK"), filename, tr("Text files") + " (*.txt)",
         )
@@ -454,16 +607,8 @@ class PluginManagerDialog(QDialog):
             return
 
         try:
-            payload = render_plugin_author_sdk(profile=profile).encode("utf-8")
-            output = QSaveFile(path)
-            if not output.open(QIODevice.OpenModeFlag.WriteOnly):
-                raise OSError(output.errorString())
-            if output.write(payload) != len(payload):
-                message = output.errorString()
-                output.cancelWriting()
-                raise OSError(message)
-            if not output.commit():
-                raise OSError(output.errorString())
+            payload = render_plugin_author_sdk(selection.selected, language=selection.language).encode("utf-8")
+            _save_bytes(path, payload)
         except (OSError, ValueError) as exc:
             self.status.setText(tr("Could not save plugin SDK: {error}").replace("{error}", str(exc)))
         else:

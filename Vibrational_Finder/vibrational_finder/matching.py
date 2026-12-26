@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from vibrational_finder.core.axis_units import require_shift
+from vibrational_finder.core.gain_types import shift_grid
 
 import numpy as np
 
@@ -24,7 +25,7 @@ def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def _interpolated_correlation(ox, oy, rx, ry) -> float:
-    mask = (ox >= float(np.nanmin(rx))) & (ox <= float(np.nanmax(rx)))
+    mask = (ox >= rx[0]) & (ox <= rx[-1])
     if int(np.sum(mask)) < 3:
         return 0.0
     interp = np.interp(ox[mask], rx, ry)
@@ -38,13 +39,17 @@ def _best_shift(observed: SignalTrace, reference: SignalTrace, options: Matching
     oy = np.asarray(observed.y, dtype=float)
     rx = np.asarray(reference.x, dtype=float)
     ry = np.asarray(reference.y, dtype=float)
-    if options.max_shift_cm1 <= 0:
-        return 0.0, _interpolated_correlation(ox, oy, rx, ry)
-    shifts = np.arange(
-        -abs(options.max_shift_cm1),
-        abs(options.max_shift_cm1) + options.shift_step_cm1,
-        max(options.shift_step_cm1, 0.1),
-    )
+    valid = np.isfinite(ox) & np.isfinite(oy)
+    ox, oy = ox[valid], oy[valid]
+    valid = np.isfinite(rx) & np.isfinite(ry)
+    rx, ry = rx[valid], ry[valid]
+    if not np.all(np.diff(rx) > 0):
+        # np.interp needs increasing coordinates. Average replicate measurements.
+        rx, groups = np.unique(rx, return_inverse=True)
+        ry = np.bincount(groups, weights=ry) / np.bincount(groups)
+    if len(rx) < 2 or len(ox) < 3:
+        return 0.0, 0.0
+    shifts = shift_grid(options.max_shift_cm1, options.shift_step_cm1)
     scored = [(float(shift), _interpolated_correlation(ox, oy, rx + shift, ry)) for shift in shifts]
     return max(scored, key=lambda item: item[1])
 
@@ -132,11 +137,7 @@ def _best_band_shift(
 ) -> float:
     if not observed_bands or not reference_bands or options.max_shift_cm1 <= 0:
         return 0.0
-    shifts = np.arange(
-        -abs(options.max_shift_cm1),
-        abs(options.max_shift_cm1) + options.shift_step_cm1,
-        max(options.shift_step_cm1, 0.1),
-    )
+    shifts = shift_grid(options.max_shift_cm1, options.shift_step_cm1)
     scored = []
     for shift in shifts:
         matcher = _match_bands_optimal if options.symmetric_reference_evidence else _match_bands

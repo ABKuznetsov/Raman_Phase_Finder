@@ -143,6 +143,7 @@ class SourceActionCard(QFrame):
 class SourceSettingsPanel(QWidget):
     sourcesChanged = Signal()
     updateRequested = Signal(str, str)
+    installZipRequested = Signal(str, str, str)
     clearCacheRequested = Signal(str)
     buildIndexRequested = Signal(str)
     clearIndexRequested = Signal(str)
@@ -459,7 +460,14 @@ class SourceSettingsPanel(QWidget):
         if row.packages:
             card.packages.setCurrentIndex(max(0, card.packages.findData(selected_package)))
             card.packages.show()
+        def install_zip():
+            path, _ = QFileDialog.getOpenFileName(self, i18n.tr("Install from ZIP…"), "", "ZIP (*.zip)")
+            if path:
+                self.installZipRequested.emit(name, card.packages.currentData(), path)
+
         callbacks = {
+            "browser_zip": lambda: QDesktopServices.openUrl(QUrl(db.rruff_url(card.packages.currentData()))),
+            "install_zip": install_zip,
             "update": lambda: self.updateRequested.emit(name, str(card.packages.currentData() or "")),
             "build_index": lambda: self.buildIndexRequested.emit(name),
             "clear": lambda: self._request_clear_cache(name),
@@ -509,6 +517,7 @@ class SourceSettingsPanel(QWidget):
     def set_operation_pending(self, name: str, operation: str) -> None:
         labels = {
             "update": "Updating",
+            "install_zip": "Checking and installing archive",
             "clear": "Clearing cache",
             "build_index": "Building line index",
             "clear_index": "Clearing line index",

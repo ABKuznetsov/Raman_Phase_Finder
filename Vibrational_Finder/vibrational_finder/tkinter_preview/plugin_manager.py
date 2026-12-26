@@ -7,13 +7,14 @@ from tempfile import TemporaryDirectory
 from vibrational_finder.plugins import github_catalog as github
 from vibrational_finder.plugins import retention
 import tkinter as tk
+import subprocess
 from tkinter import filedialog, messagebox, ttk
 from zipfile import BadZipFile
 
 from vibrational_finder.tkinter_preview.language import caption, heading, watch
 from vibrational_finder.core.app_paths import app_data_root
 from vibrational_finder.interface_model.language import language_plugin, toggle_language, tr
-from vibrational_finder.interface_model import plugin_center as center
+from vibrational_finder.interface_model import plugin_center as center, plugin_author as author
 from vibrational_finder.plugins.package_store import (
     BACKGROUND_WORKER_RUNTIME, NUMERICAL_WORKER_RUNTIMES, REFRESH_PRESENTATION, PluginStore,
     inspect_package, read_installed_manifest, read_installed_package,
@@ -114,6 +115,172 @@ def _permissions(parent, store, entry):
     window.wait_visibility()
     window.grab_set()
     parent.wait_window(window)
+
+
+def _paste_code(parent, review):
+    from tkinter.scrolledtext import ScrolledText
+    from vibrational_finder.plugin_host.plugin_source import source_package
+
+    editor = tk.Toplevel(parent)
+    editor.transient(parent)
+    editor.title(tr("Plugin source"))
+    hint = tk.StringVar(editor, tr(author.CODE_HINT))
+    ttk.Label(editor, textvariable=hint, wraplength=650).pack(fill="x", padx=12, pady=10)
+    source = ScrolledText(editor, width=82, height=18, wrap="none", undo=True)
+    source.pack(fill="both", expand=True, padx=12)
+    scroll = ttk.Scrollbar(editor, orient="horizontal", command=source.xview)
+    scroll.pack(fill="x", padx=12)
+    source.configure(xscrollcommand=scroll.set)
+    buttons = ttk.Frame(editor, padding=10)
+    buttons.pack(fill="x")
+
+    def paste(event=None):
+        try:
+            if editor.tk.call("tk", "windowingsystem") == "aqua":
+                # Tk's chunked clipboard reader can split multibyte UTF-8 characters.
+                text = subprocess.check_output(["/usr/bin/pbpaste"], encoding="utf-8")
+            else:
+                text = editor.clipboard_get()
+            if text:
+                if source.tag_ranges("sel"):
+                    source.delete("sel.first", "sel.last")
+                source.insert("insert", text)
+                source.focus_set()
+            else:
+                hint.set(tr("Clipboard has no text."))
+        except (tk.TclError, OSError, UnicodeError, subprocess.SubprocessError):
+            hint.set(tr("Clipboard has no text."))
+        return "break"
+
+    def build(install):
+        try:
+            with source_package(source.get("1.0", "end-1c")) as (path, info):
+                if install:
+                    if review(path):
+                        parent.destroy()
+                    return
+                target = filedialog.asksaveasfilename(
+                    parent=editor, title=tr(author.SAVE_ZIP), initialfile=f"{info.id}-{info.version}.zip",
+                    defaultextension=".zip", filetypes=((tr("Plugin ZIP"), "*.zip"),))
+                if target:
+                    Path(target).write_bytes(path.read_bytes())
+                    hint.set(tr("Saved ZIP: {path}").format(path=target))
+        except _ERRORS as exc:
+            hint.set(str(exc))
+
+    source.bind("<<Paste>>", paste)
+    ttk.Button(buttons, text=tr("Paste from clipboard"), command=paste).pack(side="left")
+    ttk.Button(buttons, text=tr(author.REVIEW), command=lambda: build(True)).pack(side="right")
+    ttk.Button(buttons, text=tr(author.SAVE_ZIP), command=lambda: build(False)).pack(side="right", padx=4)
+    ttk.Button(buttons, text=tr("Cancel"), command=editor.destroy).pack(side="right")
+    editor.bind("<Escape>", lambda _: editor.destroy())
+    editor.wait_visibility()
+    editor.grab_set()
+    source.focus_set()
+    editor.wait_window()
+    if parent.winfo_exists():
+        parent.grab_set()
+
+
+def _author_dialog(parent, review):
+    selection = author.SDKSelection()
+    dialog = tk.Toplevel(parent)
+    dialog.title(tr(author.TITLE))
+    dialog.transient(parent)
+    body = ttk.Frame(dialog, padding=16)
+    body.pack(fill="both", expand=True)
+    mode = tk.IntVar(dialog, 0)
+    instructions = ttk.Label(body, wraplength=585, justify="left")
+    controls = ttk.Frame(body)
+    controls.pack(fill="x")
+    instructions.pack(fill="x", pady=(8, 12))
+
+    def show_mode():
+        instructions.configure(text=tr(author.INSTRUCTIONS[mode.get()]))
+        if mode.get():
+            copy_button.grid_remove()
+        else:
+            copy_button.grid()
+
+    for i, label in enumerate(author.MODES):
+        ttk.Radiobutton(controls, text=tr(label), value=i, variable=mode, command=show_mode).pack(side="left", padx=6)
+    group = ttk.LabelFrame(body, text=tr("SDK sections"), padding=10)
+    group.pack(fill="x")
+    group.columnconfigure((0, 1), weight=1)
+    flags = {}
+
+    def toggle(key):
+        selection.toggle(key, flags[key].get())
+        for name in selection.keys:
+            flags[name].set(name in selection.selected)
+        flags["full"].set(selection.all_selected)
+        count.configure(text=selection.count)
+        for button in (copy_button, save):
+            button.state(["!disabled" if selection.selected else "disabled"])
+        copy_button.configure(text=tr("Copy prompt and SDK"))
+
+    for i, (key, label) in enumerate(zip((*selection.keys, "full"), (*selection.labels, tr("10. All sections")))):
+        flags[key] = tk.BooleanVar(dialog, False)
+        ttk.Checkbutton(group, text=label, variable=flags[key], command=lambda k=key: toggle(k)).grid(
+            row=i % 5, column=i // 5, padx=6, pady=3, sticky="w")
+    options = ttk.Frame(body)
+    options.pack(fill="x", pady=12)
+    count = ttk.Label(options)
+    count.pack(side="left")
+    languages = ttk.Combobox(options, state="readonly", width=13, values=selection.language_names)
+    languages.current(author.LANGUAGES.index(selection.language))
+    languages.pack(side="right")
+    ttk.Label(options, text=tr("Documentation language")).pack(side="right", padx=6)
+    actions = ttk.Frame(body)
+    actions.pack(fill="x")
+    actions.columnconfigure(1, weight=1)
+    answer = None
+
+    def change_language(_event):
+        selection.language = author.LANGUAGES[languages.current()]
+        copy_button.configure(text=tr("Copy prompt and SDK"))
+
+    def copy_sdk():
+        try:
+            text = selection.prompt()
+            parent.clipboard_clear()
+            parent.clipboard_append(text)
+        except (OSError, ValueError, tk.TclError) as exc:
+            messagebox.showerror(dialog.title(), tr("Could not copy SDK: {error}").format(error=exc), parent=dialog)
+        else:
+            copy_button.configure(text=tr("Prompt and SDK copied"))
+
+    def accept():
+        nonlocal answer
+        answer = selection
+        dialog.destroy()
+
+    languages.bind("<<ComboboxSelected>>", change_language)
+    copy_button = ttk.Button(actions, command=copy_sdk)
+    copy_button.grid(row=0, column=0)
+    ttk.Button(actions, text=tr("Close"), command=dialog.destroy).grid(row=0, column=2, padx=6)
+    save = ttk.Button(actions, text=tr("Save SDK…"), command=accept)
+    save.grid(row=0, column=3)
+    def open_zip():
+        path = filedialog.askopenfilename(parent=dialog, filetypes=((tr("Plugin ZIP"), "*.zip"),))
+        if path and review(Path(path)):
+            dialog.destroy()
+
+    ready = ttk.LabelFrame(body, text=tr("Plugin ready"), padding=8)
+    ready.pack(fill="x", pady=(12, 0))
+    ttk.Button(ready, text=tr(author.ZIP_BUTTON), command=open_zip).pack(side="left", expand=True, fill="x")
+    ttk.Button(ready, text=tr(author.CODE_BUTTON), command=lambda: _paste_code(dialog, review)).pack(
+        side="left", expand=True, fill="x")
+    toggle("full")
+    show_mode()
+    dialog.bind("<Escape>", lambda _: dialog.destroy())
+    dialog.bind("<Return>", lambda _: save.invoke())
+    dialog.update_idletasks()
+    dialog.minsize(dialog.winfo_reqwidth(), dialog.winfo_reqheight())
+    dialog.wait_visibility()
+    dialog.grab_set()
+    dialog.wait_window()
+    return answer
 
 
 def open_manager(parent):
@@ -464,16 +631,30 @@ def open_manager(parent):
 
     window.check_updates = check_updates
 
-    def export_sdk(profile):
-        from vibrational_finder.plugin_host.author_sdk import render_plugin_author_sdk
-        filename = "Raman-Plugin-SDK.txt" if profile == "full" else f"Raman-Plugin-SDK-Mini-{profile}.txt"
+    def export_sdk():
+        from vibrational_finder.plugin_host.author_sdk import render_plugin_author_sdk, sdk_filename
+
+        def review_local(path):
+            try:
+                focus = review(path, None)
+                if focus:
+                    refresh(focus)
+                return focus
+            except _ERRORS as exc:
+                messagebox.showerror(tr("Plugins"), str(exc), parent=window)
+                return None
+
+        selection = _author_dialog(window, review_local)
+        if selection is None:
+            return
+        filename = sdk_filename(selection.selected)
         path = filedialog.asksaveasfilename(parent=window, title=tr("Save Raman plugin SDK"),
                                             initialfile=filename, defaultextension=".txt",
                                             filetypes=((tr("Text files"), "*.txt"),))
         if not path:
             return
         try:
-            Path(path).write_text(render_plugin_author_sdk(profile=profile), encoding="utf-8")
+            Path(path).write_text(render_plugin_author_sdk(selection.selected, language=selection.language), encoding="utf-8")
         except (OSError, ValueError) as exc:
             status.set(tr("Could not save plugin SDK: {error}").format(error=exc))
         else:
@@ -491,12 +672,7 @@ def open_manager(parent):
     online = caption(ttk.Button(top, command=check_updates), "Check for updates…")
     online.pack(side="left")
     caption(ttk.Button(top, command=repositories), "Repositories…").pack(side="left")
-    from vibrational_finder.plugin_host.author_sdk import PLUGIN_AUTHOR_SDK_PROFILES
-    sdk = caption(ttk.Menubutton(controls), "Save plugin SDK (.txt)…")
-    profiles = tk.Menu(sdk, tearoff=False)
-    for key, label in PLUGIN_AUTHOR_SDK_PROFILES.items():
-        profiles.add_command(label=label, command=lambda profile=key: export_sdk(profile))
-    sdk.configure(menu=profiles)
+    sdk = caption(ttk.Button(controls, command=export_sdk), "Create your own plugin")
     sdk.pack(side="left")
     caption(ttk.Button(controls, command=window.destroy), "Close").pack(side="right")
 

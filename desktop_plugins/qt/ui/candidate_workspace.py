@@ -139,6 +139,10 @@ class CandidateWorkspace(QWidget):
         status_row.addWidget(self.status_label, 1)
         self.score_mode_label = QLabel("Match")
         status_row.addWidget(self.score_mode_label)
+        self.stop_gain_button = i18n.caption(QPushButton(), "Stop Gain")
+        self.stop_gain_button.setObjectName("stopGainButton")
+        self.stop_gain_button.hide()
+        status_row.addWidget(self.stop_gain_button)
         self.result_help = QPushButton("?")
         self.result_help.setFixedWidth(28)
         i18n.caption(self.result_help, "How was this result obtained?", "setToolTip")
@@ -309,6 +313,10 @@ class CandidateWorkspace(QWidget):
         ))
         if not self._accepted_keys:
             self.score_mode_label.setText(i18n.tr("Model rank" if model_rank else "Match"))
+        elif self._phase_profile is not None and self._phase_profile.gain_stopped:
+            self.score_mode_label.setText(i18n.tr("Manual selection"))
+        elif self._remaining_positions == set():
+            self.score_mode_label.setText(i18n.tr("Gain · no additional phases (3σ)"))
         elif self._remaining_positions is not None and len(self._remaining_positions) == 1:
             self.score_mode_label.setText(i18n.tr("Gain · 1 band left · tentative"))
         elif self._remaining_positions is not None:
@@ -339,7 +347,10 @@ class CandidateWorkspace(QWidget):
                 match.set_tip_parts([("Standard Match", f": {result.score.combined:.1f}")])
             gain = NumericTableItem(gain_label or "—")
             if phase.gain_score is not None:
-                gain.setData(_NUMERIC_ROLE, phase.gain_score)
+                # Keep primary and extended results in the host's order. The
+                # displayed Gain remains the physical profile/band score.
+                terms = dict(phase.evidence.terms) if phase.evidence else {}
+                gain.setData(_NUMERIC_ROLE, -terms["gain_order"] if "gain_order" in terms else phase.gain_score)
             self._set_row_item(row, _MATCH_COLUMN, match, key)
             self._set_row_item(row, _GAIN_COLUMN, gain, key)
             return
@@ -367,6 +378,7 @@ class CandidateWorkspace(QWidget):
         results = frontend_phases.candidates(profile) if profile is not None else []
         tables = tuple(frontend_phases.tables(profile, colors)) if profile is not None else ()
         table = next((table for table in tables if table.id == CANDIDATES.id), None)
+        self.stop_gain_button.setVisible(bool(profile and profile.selected_results and not profile.gain_stopped))
         saved = profile.saved_gain if profile is not None else None
         self._set_phase_context((item.candidate.key for item in profile.selected_results) if profile else (),
                                 {band.position for band in saved.bands} if saved and saved.available else None)
@@ -443,6 +455,9 @@ class CandidateWorkspace(QWidget):
             candidate = self._reference_candidates.get(record.key)
             values = ((candidate.source_name or record.source, candidate.formula or "", candidate.name or "")
                       if candidate is not None else (record.source, record.formula, record.name or record.entry_id))
+            phase = self._phase_rows.get(record.key)
+            if phase and phase.evidence and phase.evidence.combination:
+                values = (*values[:2], " + ".join(phase.evidence.combination))
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
@@ -452,6 +467,7 @@ class CandidateWorkspace(QWidget):
         self.table.setSortingEnabled(sorting)
 
     def _set_status_busy(self, busy: bool) -> None:
+        self.stop_gain_button.setEnabled(not busy)
         if self.status_bar.property("searchBusy") == busy:
             return
         self.status_bar.setProperty("searchBusy", busy)

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from vibrational_finder.apps.accepted_phases import (
     ACCEPTED_REFERENCE, accepted_reference, accepted_table, hidden_accepted_phases,
 )
-from vibrational_finder.core.gain_types import align_gain_result, priority_score, raman_priority_weights
+from vibrational_finder.core.gain_types import align_gain_result, raman_priority_weights
 from vibrational_finder.band_plot import band_label_view
 from vibrational_finder.core.spectral_metadata import excitation_wavelength_nm
 from vibrational_finder.interface_model import phase_editor
@@ -19,7 +19,7 @@ from vibrational_finder.plot_legends import subtraction_legend_entries
 from vibrational_finder.plot_model import ordered_legend_samples, record_legend_samples
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.frontend import (
-    ACCEPT_PHASE, DECONVOLVE, PEAK_SHAPE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH, SET_PHASE_SEARCH_OPTIONS,
+    ACCEPT_PHASE, DECONVOLVE, PEAK_SHAPE, REMOVE_PHASE, RUN_GAIN, RUN_MATCH, STOP_GAIN, SET_PHASE_SEARCH_OPTIONS,
     FrontendCommand, FrontendLayer, FrontendTable, FrontendTableRow, MatchEvidence,
 )
 from vibrational_finder.plugin_api.ui import ColorRGB, PlotCurve, PlotLabel, PlotLayerData, PlotMarker
@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from vibrational_finder.models import ObservedSpectrum, VibrationalMatchResult
     from vibrational_finder.project_document import ProjectDocument
     from vibrational_finder.services.local_reference_catalog import LocalReferenceCatalog
+
+
+NO_ADDITIONAL_PHASES = "No additional phases detected (3σ threshold). Manual search is available."
 
 
 def science_installed():
@@ -58,10 +61,12 @@ def available(profile):
     actions = [RUN_MATCH, SET_PHASE_SEARCH_OPTIONS]
     if profile is not None:
         accepted = {r.candidate.key for r in profile.selected_results}
-        if any(r.candidate.key not in accepted for r in candidates(profile)):
+        if profile.gain_stopped or any(r.candidate.key not in accepted for r in candidates(profile)):
             actions.append(ACCEPT_PHASE)
         if accepted:
             actions.extend((REMOVE_PHASE, RUN_GAIN, DECONVOLVE))
+            if not profile.gain_stopped:
+                actions.append(STOP_GAIN)
     return actions
 
 
@@ -111,7 +116,7 @@ def _gain(result, saved, weights):
         if match is None:
             score = 0.
         else:
-            score = priority_score(match.quality, match, weights)
+            score = match.score(weights)
     return f"{hits} / {len(saved.bands)} · {score:.1f}", score
 
 
@@ -125,11 +130,11 @@ def match_evidence(result, saved=None, weights=(), *, ranked=False):
         indices = {i for i, _, _ in match.pairs}
         pairs = tuple((j, saved.bands[i].position) for i, j, _ in match.pairs)
         return MatchEvidence(
-            card.entry_id, priority_score(match.quality, match, weights), match.quality,
+            card.entry_id, match.score(weights), match.position_score,
             100 * len(indices) / len(saved.bands), match.shift, len(indices), len(saved.bands), pairs,
             tuple(b.position for i, b in enumerate(saved.bands) if i not in indices),
             priority=saved.priority.value, masked=saved.window.masked, measured=saved.window.measured,
-            terms=(("base", match.quality), ("eligible", match.eligible_reference_count)),
+            terms=match.terms(weights),
         )
     rank = result.match_rank if ranked else None
     return MatchEvidence(
@@ -146,6 +151,7 @@ def match_evidence(result, saved=None, weights=(), *, ranked=False):
 def tables(profile, colors):
     accepted = {r.candidate.key for r in profile.selected_results}
     pending = candidates(profile)
+    fixed = tuple(r.candidate.name or r.candidate.entry_id for r in profile.selected_results)
     model_rank = not accepted and any(result.match_rank is not None for result in pending)
     saved = profile.saved_gain
     weights = raman_priority_weights(saved.bands, saved.window, saved.priority) if saved and not saved.ranked else ()
@@ -160,6 +166,8 @@ def tables(profile, colors):
         cells = (card.source, card.formula, name, excitation_wavelength_nm(card),
                  None if accepted else score, gain)
         evidence = match_evidence(result, saved if gain is not None else None, weights, ranked=model_rank)
+        if fixed and gain and evidence and not already_accepted:
+            evidence = replace(evidence, combination=(*fixed, name))
         rows.append(FrontendTableRow(cells, target, tuple(b.position for b in result.reference_bands),
                                      gain_score, evidence=evidence))
     if rows or saved and saved.ranked:
@@ -308,6 +316,7 @@ def _offline_layers(bands, background, editor, units, hidden, offset, normalizat
 
 
 def _score(profile, priority, cache):
+    from vibrational_finder.unassigned_bands import copy_spectral_bands
     from vibrational_finder.gain_work import GainTableController, GainTableRequest, snapshot_gain
     from vibrational_finder.profile_state import SavedGain
 
@@ -315,10 +324,25 @@ def _score(profile, priority, cache):
     if work is None:
         return None
     accepted = {r.candidate.key for r in profile.selected_results}
-    refs = tuple((r.candidate.key, tuple(b.position for b in r.reference_bands))
+    refs = tuple((r.candidate.key, tuple(copy_spectral_bands(r.reference_bands)))
                  for r in profile.results if r.candidate.key not in accepted and r.reference_bands)
     outcome = GainTableController(cache, lambda _: False).run(GainTableRequest(work, refs))
     evidence = outcome.evidence
+    if evidence.bands and outcome.matches:
+        from vibrational_finder.services.mixture_fit import rank_profiles
+        fixed = [row.candidate.reference for row in profile.selected_results]
+        if all(ref is not None for ref in fixed):
+            weights = raman_priority_weights(evidence.bands, evidence.window, priority)
+            preview = [align_gain_result(row, list(evidence.bands), match, weights)
+                       for row in profile.results
+                       if (match := outcome.matches.get(row.candidate.key)) and match.pairs]
+            rank_profiles(work.spectrum, preview, fixed, 8., evidence.window)
+            for row in preview:
+                terms = dict(row.score_terms)
+                if "joint_reduction" in terms:
+                    key = row.candidate.key
+                    outcome.matches[key] = replace(outcome.matches[key], joint_reduction=terms["joint_reduction"],
+                                                   joint_shift=terms["joint_shift"])
     return SavedGain(evidence.bands, evidence.window, priority, outcome.matches,
                      available=evidence.available)
 
@@ -333,6 +357,7 @@ def aligned_candidate(result, saved):
 
 def _selection(document, spectrum, profile, action, index, priority, cache, supplied):
     from vibrational_finder.accepted_components_controller import AcceptedComponentsController
+    from vibrational_finder.gain_work import automatic_gain
     from vibrational_finder.profile_state import SpectrumProfileState
 
     controller = AcceptedComponentsController(document)
@@ -342,6 +367,17 @@ def _selection(document, spectrum, profile, action, index, priority, cache, supp
     key = result.candidate.key
     if adding and supplied is None:
         result = aligned_candidate(result, profile.saved_gain)
+    if adding:
+        origin = "Manual selection"
+        if supplied is None and not profile.gain_stopped:
+            if not profile.selected_results:
+                origin = "Match"
+            elif profile.saved_gain and profile.saved_gain.bands:
+                _, score = _gain(result, profile.saved_gain, raman_priority_weights(
+                    profile.saved_gain.bands, profile.saved_gain.window, profile.saved_gain.priority))
+                if score and score > 0 and automatic_gain(result):
+                    origin = "Gain"
+        result = replace(result, selection_origin=origin)
     selected = [r for r in profile.selected_results if r.candidate.key != key]
     if adding:
         selected.append(result)
@@ -349,7 +385,8 @@ def _selection(document, spectrum, profile, action, index, priority, cache, supp
     current = profile.results if any(item.candidate.key == key for item in profile.results) or not adding else [
         *profile.results, result,
     ]
-    saved = _score(replace(profile, results=current, selected_results=selected, saved_gain=None), priority, cache)
+    saved = None if profile.gain_stopped else _score(
+        replace(profile, results=current, selected_results=selected, saved_gain=None), priority, cache)
 
     def apply():
         changed = (controller.add(spectrum.id, result) if adding else controller.remove(spectrum.id, key))
@@ -357,9 +394,14 @@ def _selection(document, spectrum, profile, action, index, priority, cache, supp
             controller.profile(spectrum.id).saved_gain = saved
         return changed
 
-    message = ""
+    message = "Manual selection" if profile.gain_stopped and selected else ""
     if saved is not None:
-        message = f"Gain · {len(saved.bands)} bands left" if saved.available else "Gain unavailable"
+        if not saved.available:
+            message = "Gain unavailable"
+        elif not saved.bands:
+            message = NO_ADDITIONAL_PHASES
+        else:
+            message = f"Gain · {len(saved.bands)} bands left"
     return apply, message
 
 
@@ -393,7 +435,7 @@ class PhaseRequest:
     @classmethod
     def capture(cls, document, spectrum, command, catalog, *, supplied=None):
         index = None
-        if command.action_id in (ACCEPT_PHASE, REMOVE_PHASE) and supplied is None:
+        if command.action_id in (ACCEPT_PHASE, REMOVE_PHASE) and supplied is None and command.reference_fetch is None:
             profile = document.state.profile_states.get(spectrum.id)
             index = _selection_index(profile, command.action_id, command.targets)
         return cls(document, spectrum, command, catalog, (document._generation, document.revision, spectrum.id),
@@ -451,6 +493,30 @@ def prepare(document, spectrum, command, catalog, index=None, *, cache=None, sup
     settings = read_options(document.state)
     priority = RamanPeakPriority(settings.peak_priority)
     cache = cache if cache is not None else GainEvidenceCache()
+    if action == STOP_GAIN:
+        if not profile or not profile.selected_results or profile.gain_stopped:
+            raise ValueError("No active Gain search.")
+
+        def stop():
+            profile.gain_stopped = True
+            profile.saved_gain = None
+            profile.residual_results.clear()
+            document.mark_changed()
+            return True
+
+        return stop, "Gain stopped. Select phases manually."
+    if action == ACCEPT_PHASE and command.reference_fetch is not None:
+        from vibrational_finder.reference_card_work import ReferenceCardRequest, ReferenceCardController
+
+        source = catalog()
+        fetch = command.reference_fetch
+        record = source.native_record(fetch.key)
+        if record is None or (fetch.expected_revision is not None and source.fetch(fetch).card is None):
+            raise ValueError("Reference unavailable")
+        request = ReferenceCardRequest(record, source, (spectrum.id, document.revision), spectrum=spectrum)
+        supplied = ReferenceCardController(lambda _: False).run(request).accepted
+        if supplied is None:
+            raise ValueError("Reference unavailable")
     if action in (ACCEPT_PHASE, REMOVE_PHASE):
         return _selection(document, spectrum, profile, action, index, priority, cache, supplied)
     if action in (DECONVOLVE, PEAK_SHAPE):
@@ -459,9 +525,28 @@ def prepare(document, spectrum, command, catalog, index=None, *, cache=None, sup
 
     from vibrational_finder.analysis_controller import AnalysisController
     from vibrational_finder.core.data_sources import SourceQuery
-    from vibrational_finder.gain_work import snapshot_gain
+    from vibrational_finder.gain_work import automatic_gain, snapshot_gain
     from vibrational_finder.residual_search import ResidualSearchController, build_residual_request
     from vibrational_finder.services.candidate_search_service import CandidateSearchOptions
+
+    if action == RUN_GAIN:
+        work = snapshot_gain(replace(profile, saved_gain=None) if profile else None)
+        if work is None:
+            raise ValueError("No stable Raman bands available.")
+        evidence = cache.prepare(work)
+        if evidence.available and not evidence.bands:
+            # Keep original Match rows available for manual acceptance.
+            from vibrational_finder.profile_state import SavedGain
+
+            def publish_empty_gain():
+                profile.gain_stopped = False
+                profile.saved_gain = SavedGain((), evidence.window, priority)
+                profile.residual_results = []
+                document.mark_changed()
+                return True
+
+            return publish_empty_gain, NO_ADDITIONAL_PHASES
+        work = replace(work, prepared=evidence)
 
     sources = catalog().band_search_sources()
     if not sources:
@@ -479,9 +564,6 @@ def prepare(document, spectrum, command, catalog, index=None, *, cache=None, sup
                                      match_ranker=ranking_release(settings.match_ranker) if action == RUN_MATCH else None)
     analysis = AnalysisController(document)
     if action == RUN_GAIN:
-        work = snapshot_gain(profile)
-        if work is None:
-            raise ValueError("No stable Raman bands available.")
         request = build_residual_request(analysis, spectrum.id, sources, query, options, gain_input=work)
         controller = ResidualSearchController(analysis, cache)
     else:
@@ -494,20 +576,18 @@ def prepare(document, spectrum, command, catalog, index=None, *, cache=None, sup
         controller = analysis
     outcome = controller.run(request)
     matches = outcome.result.matches
-    saved = None
-    if action == RUN_MATCH and profile and profile.selected_results:
-        saved = _score(replace(profile, results=matches), priority, cache)
 
     def apply():
         if not controller.apply_if_current(outcome):
             return False
-        if saved is not None:
-            profile.saved_gain = saved
+        if action == RUN_GAIN:
+            profile.gain_stopped = False
         if not document.state.ui.phase_search_options:
             store_options(document, asdict(settings))
         return True
 
-    message = f"{len(matches)} candidates"
+    stopped = action == RUN_GAIN and not any(map(automatic_gain, matches)) and not outcome.result.source_failures
+    message = NO_ADDITIONAL_PHASES if stopped else f"{len(matches)} candidates"
     if outcome.result.source_failures:
         message += f" · {len(outcome.result.source_failures)} sources unavailable"
     return apply, message

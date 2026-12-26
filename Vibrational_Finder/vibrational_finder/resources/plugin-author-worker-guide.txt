@@ -1,3 +1,4 @@
+@@ workers
 Worker ZIP contracts
 
 All seven worker runtimes require api_version: 1, sdk_version: 1,
@@ -29,6 +30,7 @@ science.band_detection grant for use. Each UI placement also needs the
 associated grant. Omit placements if no placement is needed and the
 legacy worker trust policy is intended.
 
+@@ signal
 Signal workers: baseline, smoothing and bands
 
 background_worker_v1 / refresh_background_methods: exactly one
@@ -66,6 +68,7 @@ method blocks activation of the entire bundle.
   units; intensity and prominence are in y units. Width, uncertainty and
   prominence are nonnegative; confidence is in [0, 1].
 
+@@ score
 Match scorer worker
 
 match_worker_v1 / refresh_match_methods: one analysis.match contribution
@@ -92,6 +95,7 @@ or duplicates. score is finite (higher is better), or null to skip; reason
 is optional text. The host sorts and applies the result limit. This worker
 does not replace the ordinary Identify compounds ranker.
 
+@@ custom
 Custom artifact workers
 
 custom_worker_v1, custom_worker_v2 and custom_worker_v3 all use
@@ -122,6 +126,7 @@ of the declared kind or null. Limits: 1–32 columns, at most 2,048 rows and
 16,384 cells. Capture/select inputs before execution; outputs are new
 scientific artifacts and never overwrite their inputs.
 
+@@ linear
 Data-only Match ranker
 
 linear_match_v1 / refresh_match_rankers: one contribution with
@@ -134,6 +139,7 @@ computes bias plus the weighted sum of three normalized [0, 1] features.
 It reranks the native Match shortlist only; it does not rerank Gain, search
 sources, or turn the score into a probability or a phase fraction.
 
+@@ example
 Example worker recipe (JSON):
 ```json
 {
@@ -166,3 +172,6 @@ def estimate(spectrum, parameters):
 Synthetic check: x=[100, 120, 140], y=[4, 9, 3], x_unit="cm-1",
 y_unit="counts", parameters={}. Expected baseline=[3, 3, 3] and
 host-computed corrected=[1, 6, 0]. This is a technical check only.
+
+@@ wire
+Spectrum JSON: {x, y, x_unit, y_unit}. x and y are nonempty paired numeric lists (at most 32,768 points). Preserve their order and units. Full band fields are position, intensity, width, mode, vibration, uncertainty, prominence and confidence. Only position must be non-null. Width, uncertainty and prominence are nonnegative. Confidence lies in [0,1].

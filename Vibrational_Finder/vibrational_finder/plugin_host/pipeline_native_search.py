@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from math import floor, isfinite
+from math import isfinite
 from numbers import Real
 from typing import TYPE_CHECKING
 
 from vibrational_finder.cancellation import checkpoint
-from vibrational_finder.core.gain_types import GainWindow
+from vibrational_finder.core.gain_types import GainWindow, shift_grid
 from vibrational_finder.core.models import CandidateRecord, SignalKind, SignalTrace, SpectralBand
 from vibrational_finder.metadata import METHOD_VERSION
 from vibrational_finder.plugin_api.analysis import (
@@ -150,7 +150,7 @@ def _validate_work(
 ) -> None:
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError("Native search result limit must be a positive integer.")
-    shifts = 1 + 2 * floor((max_shift + 1.e-9) / shift_step)
+    shifts = len(shift_grid(max_shift, shift_step))
     cost = sum(len(card.bands) for card in cards) * (count * alignment_passes + masks) * shifts
     if cost > _MAX_ASSIGNMENT_CELLS:
         raise ValueError("Native scoring exceeds the workflow budget; select fewer references or reduce the shift range.")

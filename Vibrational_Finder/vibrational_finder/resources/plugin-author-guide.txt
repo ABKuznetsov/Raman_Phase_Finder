@@ -1,3 +1,4 @@
+@@ common
 PUBLIC AUTHORING REFERENCE
 
 This UTF-8 file describes Finder's public plugin interfaces, ZIP packaging
@@ -82,6 +83,7 @@ processes. Host scopes gate normal API use but are not an OS sandbox.
 Never ask the user to weaken signing, trust or permission checks. Activation
 alone is not evidence that the calculation or output is correct.
 
+@@ trusted
 TRUSTED PYTHON ZIP: TYPED ADAPTERS, UI AND WORKFLOWS
 
 Use runtime "trusted_python", explicit permissions ["runtime.python.trusted"],
@@ -100,6 +102,7 @@ That is the registration shape, not standalone code: fill in the selected
 slot, ID, label and actual implementation object below. The package ID,
 release, API and declared (slot, id) items must exactly match the manifest.
 
+@@ data
 - Data: importer/exporter are callables (request, context) using options
   {"suffix": ".ext"}. Use request bytes or a detached snapshot, never a
   project path; return typed spectra or bytes and the host handles storage.
@@ -108,6 +111,7 @@ release, API and declared (slot, id) items must exactly match the manifest.
   card JSON bytes at the boundary. Codecs can use "refresh_reference_codecs"
   when the package contains only codecs. Names and built-in suffixes are
   reserved. Do not register an adapter for Finder's project file extension.
+@@ science
 - Science: the typed Transform, Gain, Deconvolution and Quantification
   providers are callables (request, context) returning the matching result
   type. For scoped entries use "access" containing respectively only
@@ -118,6 +122,7 @@ release, API and declared (slot, id) items must exactly match the manifest.
   measured grid and units. Do not introduce unknown reference keys, evidence
   IDs or phases. For quantification state the basis, units and nullable
   uncertainty; a score or peak coefficient is not a physical amount.
+@@ legacy
 - Legacy: "reference_source" uses the existing Finder SourceDescriptor
   factory API (SDK types for a new adapter are in data.reference_source).
   "peak_shape" uses PeakShape(function, parameters, radius) from
@@ -127,6 +132,7 @@ release, API and declared (slot, id) items must exactly match the manifest.
   profile is unit height. Use ShapeParameter(name, initial, lower, upper).
   These legacy packages can use "refresh_reference_sources" or
   "refresh_peak_shapes" respectively.
+@@ ui
 - UI: use ActionBinding(ActionDescriptor, ActionHandler) as the implementation
   of "ui.action". The handler implements invoke(request, context) -> ActionResult.
   A panel, menu, plot layer, or workspace contribution uses the corresponding
@@ -157,6 +163,7 @@ release, API and declared (slot, id) items must exactly match the manifest.
   With data.spectrum.selected.read the context includes spectrum_id and
   spectrum_name. With data.project.results.publish use storage.publish(...,
   link_selected=True) for host-stamped spectrum ID and input digest.
+@@ access
 - Action capabilities: optional "data.spectrum.selected.read" or
   "data.bands.selected.read" supply selected science data when granted.
   "data.artifacts.references.read" exposes allowed saved artifact handles.
@@ -169,6 +176,7 @@ release, API and declared (slot, id) items must exactly match the manifest.
   method per callback; return without waiting. These are capabilities, not
   registration slots. Context-menu injection and direct project mutation
   are not public API.
+@@ storage
 - Portable project data (RPFF v3 and SCP). Standard results come first.
   Every result representable by a standard project object MUST be published
   in that form. Store only the remaining plugin-specific data in plugin_data.
@@ -213,6 +221,7 @@ release, API and declared (slot, id) items must exactly match the manifest.
   ASCII format IDs with digits, dot, underscore or dash, positive integer
   schema versions and JSON metadata objects up to 64 KiB. Project limits
   are 4096 records, 256 GiB total payload and a 32 MiB index.
+@@ remote
   Remote phase identification (integration proposal, no built-in service)
   Use an explicit ui.action with requires_spectrum=True and the selected
   spectrum read scope. Read request.context.spectrum only when present.
@@ -231,16 +240,19 @@ release, API and declared (slot, id) items must exactly match the manifest.
   project names and sample identifiers. A score needs a documented scale.
   Accept multiple candidate phases or an empty list. Keep remote results
   separate from local matches and preserve the original spectrum.
+@@ workflow
 - Workflow: use PipelineDefinition and typed port bindings; only earlier
   steps can supply a StepOutput. Select exact MethodRef releases, check the
   stock catalog below for named ports, and do not publish partial results
   or add an autorun. A workflow author may use the live catalog to discover
   approved external providers; this file never reports installed releases.
+@@ frontend
 - Frontend: an installed Python distribution with entry point group
   "raman_phase_finder.frontend.v1" points to an object implementing
   FrontendProvider, not a factory. run(host) owns the loop and returns an
   exit code; use host.read_view and host.submit. A frontend is not a ZIP
   plugin or an action shortcut inside the active desktop.
+@@ maps
   The 2D map layout is host.describe_interface().maps. For the maps command,
   open editor = host.begin_map_workspace(view.revision). Bind a MapRenderer
   with ui = editor.bind(renderer), call ui.mount() once and schedule ui.tick()
@@ -260,6 +272,7 @@ release, API and declared (slot, id) items must exactly match the manifest.
   desktop changes. Apply a returned patch with view = patch.apply(view).
   A missing base revision supplies a fresh full view. None means no changes.
   Older frontends may keep polling host.read_view.
+@@ controls
   Use host.describe_interface().processing_sections for the initial panel list.
   With a spectrum selected, view.processing_panels supplies the same panels with
   data-dependent defaults. Render fields in order. Store the first value of
@@ -397,11 +410,38 @@ release, API and declared (slot, id) items must exactly match the manifest.
   declarations into their own controls. Code that adds native widgets to a
   specific frontend has to run in that frontend.
 
+@@ aliases
 In the typed reference below, <factory> marks an omitted optional default
 provided by the constructor. Annotations in quotes are forward references.
 Aliases: Scalar = int | float | str | bool; Parameters = Mapping[str, Scalar];
 MethodDescriptor = PipelineMethodInfo; ActionIntent = OpenPanel |
 ShowArtifact | ShowPlotLayer; ArtifactPayload = SpectrumResult | BandsResult |
 ScalarResult | TableResult | ReferenceSetResult | AcceptedPhasesResult.
+@@ catalog
 The stock JSON catalog supplies exact scientific method ports and schemas;
 it is not a permissions roster or the serialized payload of a worker.
+
+RETURNING CODE TO RAMAN
+In Create your own plugin, open a ZIP or choose Paste code. For a source package, return one block with each file preceded by a separate # file: plugin.json or # file: payload/__init__.py line using the actual path. Use sources in plugin.json. Raman computes hashes. Leave the packer and comments to the user outside the block. Alternatively, paste a single smooth, estimate or detect function taking (spectrum, parameters) with no configurable fields.
+
+@@ architecture
+RAMAN AND SCIENTIFIC CORE
+Raman manages the project, UI, permissions and job history. Scientific Core provides scheduling and scientific storage. Use the public request and context for the selected contract. Observe cancellation and resource limits. Do not edit the project database directly.
+Keep the plugin ID stable, increment its version when changing files and rebuild the ZIP. A release must have its own digest. Publish its URL, version, byte size and SHA-256 in the repository catalog. A plugin cannot grant itself access.
+@@ language
+INTERFACE LANGUAGE
+Qt and Tk share the UTF-8 messages.json dictionary. Preserve keys, formatting placeholders, accelerators, markup and line breaks. Example:
+{"Save":"Сохранить","Selected: {n}":"Выбрано: {n}"}
+The built-in Russian desktop component uses id raman.ru, slot ui.language, api 1 and the exact host version. Its archive contains plugin.json, update.json and messages.json. The update metadata identifies the component, its version and catalog URL. This release does not register arbitrary new desktop languages from a worker ZIP. A plugin can provide bilingual context help.
+@@ help
+OFFLINE CONTEXT HELP (Qt and Tk)
+from vibrational_finder.plugin_api.ui import HelpTopic, ActionDescriptor
+command = ActionDescriptor("example.inspect", "Inspect",
+    help_en=HelpTopic("Shows band positions.", "Check assignments.", "Select a spectrum and run Inspect.", "Inspect"),
+    help_ru=HelpTopic("Показывает положения полос.", "Для проверки назначений.", "Выберите спектр и нажмите Inspect.", "Проверка"))
+Use these optional trailing keyword arguments on ActionDescriptor, PanelDescriptor and WorkspaceDescriptor.
+Keep the normal registration, placement and permission declarations. No extra slot or permission is needed.
+Each section is plain text (1–1600 characters). An optional title (up to 120 characters) overrides the label.
+Supply both languages. If one is missing the other is used. Reading help never calls the action.
+Help > Manual includes topics for available plugin views. A panel and its actions can show local ? buttons.
+Use getattr(ui, "HelpTopic", None) to detect support before passing these keywords to older hosts.

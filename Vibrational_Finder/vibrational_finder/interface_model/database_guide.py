@@ -52,7 +52,14 @@ def selected_sources(ids):
     return tuple(item for item in SOURCES if item.source_id in ids)
 
 
+def rruff_url(package):
+    from vibrational_finder.services.rruff_source import RRUFF_RAMAN_ARCHIVES
+    return RRUFF_RAMAN_ARCHIVES[package]
+
+
 def retry_message(name):
+    if name == "RRUFF":
+        return tr("RRUFF download failed. In Manage databases, choose RRUFF, download in browser and install the ZIP without unpacking it.")
     return tr(FAILED).format(name=name)
 
 

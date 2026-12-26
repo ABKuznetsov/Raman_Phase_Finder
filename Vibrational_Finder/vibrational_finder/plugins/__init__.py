@@ -222,6 +222,19 @@ def _session():
     return PluginSession(PluginStore(app_data_root() / "plugins"), registry)
 
 
+def search_providers(registry=None):
+    """Read trusted contributions without starting the desktop from a search worker."""
+    from vibrational_finder.plugin_api.search import providers
+    from vibrational_finder.plugins.installed_loader import approved_contribution, enabled_plugin_ids
+
+    session = _session()
+    def active(entry):
+        return entry.release is None or approved_contribution(
+            entry, session.store, enabled_plugin_ids(session.store))
+
+    return providers(registry or session.registry, active)
+
+
 def prepare_desktop_plugins():
     """Register project readers and numerical methods before opening any documents."""
     session = _session()

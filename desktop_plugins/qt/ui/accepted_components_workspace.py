@@ -78,6 +78,8 @@ class AcceptedComponentsWorkspace(QWidget):
             color = QTableWidgetItem()
             color.setBackground(QColor(rgb))
             color.setToolTip(tr("Double-click to change the phase color"))
+            if entry.selection_origin:
+                label = f"{label} · {tr(entry.selection_origin)}"
             name = QTableWidgetItem(label)
             suffix = "" if entry.visible else " " + tr("(hidden on plot)")
             name.setToolTip(name.text() + suffix)

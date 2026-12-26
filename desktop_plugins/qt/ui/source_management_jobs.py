@@ -37,7 +37,7 @@ class SourceManagementJobController(QObject):
         self._handles: list[BackgroundTaskHandle] = []
         self._download_progress.connect(self._display_progress)
 
-    def start(self, name: str, operation: str, package_key: str | None = None) -> BackgroundTaskHandle:
+    def start(self, name: str, operation: str, package_key: str | tuple[str, str] | None = None) -> BackgroundTaskHandle:
         manager = self.manager
         return self._start(name, operation, lambda _handle: self._run(manager, name, operation, package_key))
 
@@ -70,7 +70,7 @@ class SourceManagementJobController(QObject):
         return handle
 
     @staticmethod
-    def _run(manager: SpectroscopySourceManager | SourceSettings, name: str, operation: str, package_key: str | None) -> object:
+    def _run(manager: SpectroscopySourceManager | SourceSettings, name: str, operation: str, package_key: str | tuple[str, str] | None) -> object:
         return manager.operate(name, operation, package_key)
 
     def cancel(self) -> None:

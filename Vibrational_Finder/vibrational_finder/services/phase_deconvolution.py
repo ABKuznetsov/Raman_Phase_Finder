@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
-from scipy.ndimage import median_filter
+from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.optimize import least_squares, nnls
 from scipy.signal import find_peaks, savgol_filter
 
@@ -21,8 +21,8 @@ from vibrational_finder.io.phase_subtraction_metadata import (
 from vibrational_finder.models import ObservedSpectrum, ReferenceSpectrum, SpectralBand, VibrationalMatchResult
 from vibrational_finder.plugins import PEAK_SHAPE, RegisteredContribution, get_registry
 from vibrational_finder.plugins.peak_shapes import FWHM_PER_SCALE, PeakShape
-from vibrational_finder.raman_gain import GainWindow
-from vibrational_finder.services.preprocessing_service import estimate_background
+from vibrational_finder.raman_gain import GainWindow, gain_band_is_strong
+from vibrational_finder.services.preprocessing_service import estimate_background, remove_narrow_spikes
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +156,12 @@ def phase_reference_bands(
         bands, reference = phase_reference_input(result)
         if reference is not None and reference.x_unit == spectrum.x_unit:
             bands = detect_bands(reference, BandDetectionOptions(backend="scipy"))
-        usable = tuple(band for band in bands if np.isfinite(band.position))
+        # Match keeps the original card coordinates. Align once in measured space.
+        shift = result.score.x_shift
+        if not np.isfinite(shift):
+            raise ValueError("Invalid reference alignment shift.")
+        usable = tuple(replace(band, position=band.position + shift)
+                       for band in bands if np.isfinite(band.position))
         if usable:
             phases[result.candidate.key] = usable
     return phases
@@ -213,8 +218,81 @@ def _assign_phase_bands(x, indices, widths, phases):
     return assignments
 
 
+def _above_gain_noise(prominence, sigma):
+    # Compare baseline-relative peak prominence with noise in the original
+    # measurement units, including peaks recovered by the multiscale pass.
+    return prominence > 3. * sigma
+
+
+def _weak_residual_bands(x, raw, signal, phases, sigma, dx, window):
+    """Screen independent maxima outside known lines when the narrow pass is empty."""
+    if len(x) < 40 or dx <= 0 or sigma <= 0:
+        return []
+    accepted = [band.position for bands in phases.values() for band in bands]
+    if not accepted:
+        return []
+    # Keep the original noise estimate. MAD after smoothing alone understates
+    # correlated noise and can turn baseline structure into apparent peaks.
+    # Limit isolated detector spikes before convolution spreads them across a peak.
+    raw = np.minimum(raw, signal + 4 * sigma)
+    result = []
+    for scale in (1., 1.5, 3., 6.):
+        radius = min(40., scale / dx)
+        if radius < 1:
+            continue
+        smooth = gaussian_filter1d(raw, radius)
+        detail = smooth - gaussian_filter1d(smooth, 4 * radius)
+        noise = max(sigma / np.sqrt(2 * np.sqrt(np.pi) * radius),
+                    1.4826 * np.median(np.abs(detail - np.median(detail))))
+        cutoff = max(5.5 * noise, .01 * np.ptp(signal))
+        indices, props = find_peaks(detail, height=cutoff, prominence=cutoff, width=2 * radius)
+        for j, i in enumerate(indices):
+            if not _above_gain_noise(props["prominences"][j], sigma):
+                continue
+            center = float(x[i])
+            width = float(props["widths"][j] * dx)
+            if not window.includes(center) or min(abs(center - p) for p in accepted) <= max(8., width):
+                continue
+            if any(abs(b.position - center) <= max(width, b.width) for b in result):
+                continue
+            k = int(round(radius))
+            if i < 4 * k or len(x) - i <= 4 * k:
+                continue
+            # Verify the peak on both flanks of the original unsmoothed scan.
+            # A single detector spike must not raise the central estimate.
+            height = np.median(raw[i-k:i+k+1])
+            flanks = (np.mean(raw[i+s*k-k:i+s*k+k+1]) for s in (-3, 3))
+            if height - max(flanks) < 3 * sigma / np.sqrt(k):
+                continue
+            result.append(SpectralBand(position=center, intensity=1., width=width,
+                                       prominence=float(props["prominences"][j]), confidence=1.))
+    return sorted(result, key=lambda band: band.position)
+
+
+def curvature_noise(y):
+    curvature = np.diff(y, n=2)
+    return 1.4826 * np.median(np.abs(curvature - np.median(curvature))) / np.sqrt(6.)
+
+
+def use_gain_median(observed, *, background_corrected=False):
+    """Protect narrow Raman lines on the search copy only."""
+    x, y = _ordered_points(observed)
+    if len(x) < 15:
+        return True
+    clean = remove_narrow_spikes(y)
+    if not background_corrected:
+        clean = clean - estimate_background(x, clean, method="arpls")
+    smooth = gaussian_filter1d(clean, 1.)
+    scale = np.quantile(smooth, .999) - np.quantile(smooth, .05)
+    _, properties = find_peaks(smooth, width=1.5, distance=3,
+                               prominence=max(3 * curvature_noise(y), .035 * scale))
+    widths = properties["widths"]
+    return not len(widths) or bool(np.median(widths) * np.median(np.diff(x)) > 10.)
+
+
 def retained_raman_evidence(
     observed: ObservedSpectrum, phases: Mapping[str, Sequence[SpectralBand]], *, background_corrected: bool = False,
+    use_median: bool = True,
 ) -> tuple[list[SpectralBand], GainWindow]:
     """Find independently supported Raman bands before subtracting known phases.
 
@@ -229,7 +307,7 @@ def retained_raman_evidence(
     if len(x) < 7:
         return [], GainWindow(measured)
     dx = float(np.median(np.diff(x)))
-    despiked = median_filter(y, size=3)
+    despiked = median_filter(y, size=3) if use_median else y
     background = 0.0 if background_corrected else estimate_background(x, despiked, method="arpls")
     signal = despiked - background
     width = min(21, max(5, int(round(2.4 / dx)) | 1))
@@ -237,10 +315,12 @@ def retained_raman_evidence(
     maximum = len(x) if len(x) % 2 else len(x) - 1
     light = savgol_filter(signal, min(width, maximum), 2)
     broad = savgol_filter(signal, min(wide, maximum), 2)
-    indices, props = find_peaks(light, prominence=0., width=max(2.4, 1.4 / dx))
+    # On a near-noiseless trace, solver roundoff can exceed the local MAD.
+    min_prominence = np.sqrt(np.finfo(float).eps) * np.ptp(signal)
+    indices, props = find_peaks(light, prominence=min_prominence, width=max(2.4, 1.4 / dx))
     stable, _ = find_peaks(broad)
     raw = y - background
-    noise_floor = np.finfo(float).eps * max(float(np.ptp(y)), 1.)
+    noise_floor = np.finfo(float).eps * float(np.max(np.abs(y)))
     noise_factor = 1.4826 / np.sqrt(2)
     threshold = 5.5
 
@@ -251,11 +331,24 @@ def retained_raman_evidence(
     def noise_from_diffs(diffs: np.ndarray) -> float:
         return max(float(noise_factor * np.median(np.abs(diffs - np.median(diffs)))), noise_floor)
 
+    # A quiet flank can promote minute ripples to strong evidence. Conversely,
+    # slopes on both sides of a broad peak can inflate the local noise estimate.
+    # Bound it using the robust second-difference noise of the full trace.
+    sigma = curvature_noise(raw)
+    dynamic_floor = float(np.ptp(signal)) * .01
+    # For noisy scans the peak detector sees the smoothed trace. Estimate
+    # its actual noise outside broad structures from the two smoothing scales.
+    noise_cap = max(2. * sigma, dynamic_floor / threshold)
+    if sigma > dynamic_floor:
+        detail = light - broad
+        detail_noise = 1.4826 * np.median(np.abs(detail - np.median(detail)))
+        noise_cap = max(.65 * sigma, min(noise_cap, 2. * detail_noise))
     good = []
     for j, i in enumerate(indices):
         noise = noise_from_diffs(np.diff(local_trace(x[i])))
         consistent_center = np.any(abs(x[stable] - x[i]) < max(2.2, 2 * dx))
-        if props["prominences"][j] >= threshold * noise and signal[i] > 0 and consistent_center:
+        required = max(dynamic_floor, threshold * min(noise, noise_cap))
+        if props["prominences"][j] >= required and signal[i] > 2.5 * sigma and consistent_center:
             good.append(j)
     indices = indices[good]
     widths = np.interp(props["right_ips"][good], np.arange(len(x)), x) - np.interp(props["left_ips"][good], np.arange(len(x)), x)
@@ -275,13 +368,31 @@ def retained_raman_evidence(
             # difference across the excluded peak.
             diffs = np.concatenate((raw[lo + lag:left] - raw[lo:left - lag] if left - lo > lag else [],
                                     raw[right + lag:hi] - raw[right:hi - lag] if hi - right > lag else []))
-            strong = diffs.size >= 6 and prominence >= threshold * noise_from_diffs(diffs)
+            strong = diffs.size >= 6 and prominence >= threshold * min(noise_cap, noise_from_diffs(diffs))
             bands.append(SpectralBand(position=position, intensity=1., width=float(fwhm),
                                       prominence=float(prominence), confidence=1. if strong else .25))
         else:
-            half_width = float(np.clip(fwhm / 2, 1.7, 6.))
+            # A broad accepted band can obscure other lines across its FWHM.
+            # Keep separately resolved maxima outside this exclusion interval.
+            half_width = max(float(fwhm) / 2, 1.7)
             masked.append((position - half_width, position + half_width))
-    return bands, GainWindow(measured, tuple(masked))
+    if bands and masked:
+        centers = np.array([b.position for b in bands])
+        for k, (low, high) in enumerate(masked):
+            center = (low + high) / 2
+            idx = centers.searchsorted(center)
+            if idx:
+                low = max(low, (center + centers[idx - 1]) / 2)
+            if idx < len(centers):
+                high = min(high, (center + centers[idx]) / 2)
+            masked[k] = (float(low), float(high))
+    window = GainWindow(measured, tuple(masked))
+    bands = [b for b in bands if _above_gain_noise(b.prominence, sigma)]
+    if phases and not any(gain_band_is_strong(b) for b in bands):
+        recovered = _weak_residual_bands(x, raw, signal, phases, sigma, dx, window)
+        if recovered:
+            return recovered, window
+    return bands, window
 
 
 def fit_known_phase_subtraction(

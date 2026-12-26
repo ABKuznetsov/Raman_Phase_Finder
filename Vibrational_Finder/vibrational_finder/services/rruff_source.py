@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 import ssl
+from tempfile import TemporaryDirectory
 import urllib.request
 import zipfile
 
@@ -88,10 +89,71 @@ class RruffSource:
         if context is not None:
             request_kwargs["context"] = context
         with urllib.request.urlopen(info.url, **request_kwargs) as response:
-            with staged_download(target, response) as temporary, zipfile.ZipFile(temporary) as archive:
-                if not archive.namelist():
-                    raise ValueError("Downloaded RRUFF archive contains no spectra.")
-        self.refresh_index(force=True)
+            return self._install(info, response)
+
+    def install_archive(self, key: str, path: str) -> Path:
+        self._require_writable_cache()
+        info = next((item for item in self.available_archives() if item.key == key), None)
+        source = Path(path)
+        if info is None or not source.is_file() or source.suffix.lower() != ".zip":
+            raise ValueError("Select a RRUFF ZIP archive.")
+        expected = Path(info.url).stem.casefold()
+        if re.sub(r" ?\(\d+\)$", "", source.stem.casefold()) != expected:
+            raise ValueError("Select the matching RRUFF package or restore the original ZIP filename.")
+        with source.open("rb") as stream:
+            return self._install(info, stream)
+
+    def _install(self, info, stream):
+        target = info.path
+        invalid = "Invalid RRUFF Raman archive. Download the ZIP again."
+        with TemporaryDirectory(dir=self.cache_root) as folder:
+            staged = Path(folder) / target.name
+            records = []
+            try:
+                with staged_download(staged, stream) as temporary, zipfile.ZipFile(temporary) as archive:
+                    members = archive.infolist()
+                    if (len(members) > 100000 or sum(m.file_size for m in members) > 8 * 1024**3
+                            or len(set(archive.namelist())) != len(members)):
+                        raise ValueError(invalid)
+                    for member in members:
+                        checkpoint()
+                        if not self._looks_like_spectrum(member.filename):
+                            continue
+                        if member.file_size > 16 * 1024**2 or member.flag_bits & 1:
+                            raise ValueError(invalid)
+                        text = archive.read(member).decode("utf-8", errors="ignore")
+                        header = text[:16000].upper()
+                        standard = "__raman__" in member.filename.lower() and "##RRUFFID=" in header
+                        legacy = re.search(r"__[RX]\d+$", Path(member.filename).stem, re.I) and "##NAMES=" in header
+                        if not (standard or legacy):
+                            raise ValueError(invalid)
+                        try:
+                            x, _ = self._parse_xy_text(text[:16000])
+                            if len(x) < 2:
+                                raise ValueError(invalid)
+                        except ValueError as exc:
+                            raise ValueError(invalid) from exc
+                        records.append(self._record_from_member(member.filename, info.kind, info.key, text[:16000]))
+                    if not records:
+                        raise ValueError(invalid)
+            except zipfile.BadZipFile as exc:
+                raise ValueError(invalid) from exc
+            checkpoint()
+            previous = Path(folder) / "previous.zip"
+            if target.exists():
+                target.replace(previous)
+            try:
+                staged.replace(target)
+                self.reference_cache.replace_archive(info.key, records)
+            except BaseException:
+                if previous.exists():
+                    previous.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+                raise
+            self._records = [r for r in self._records if r.metadata.get("archive") != info.key] + records
+            self._archive_by_record_key = {r.key: self.cache_root / f"{r.metadata['archive']}.zip"
+                                           for r in self._records}
         return target
 
     def clear(self) -> None:
@@ -420,7 +482,7 @@ class RruffSource:
             records = records[: min(limit, 40)]
         else:
             records = self.search(query)[:limit]
-        loaded_spectra = self._load_spectra(records)
+        loaded_spectra = self.load_shortlist_profiles(records)
         candidates: list[CompoundCandidate] = []
         for record in records:
             reference = loaded_spectra.get(record.key)
@@ -441,7 +503,10 @@ class RruffSource:
             )
         return candidates
 
-    def _load_spectra(self, records: list[CandidateRecord]) -> dict[str, ReferenceSpectrum]:
+    def profile_archive(self, record):
+        return self._record_archive(record)
+
+    def load_shortlist_profiles(self, records: list[CandidateRecord]) -> dict[str, ReferenceSpectrum]:
         band_sets = self.reference_cache.load_band_sets(
             [record.key for record in records],
             RRUFF_BAND_RECIPE_VERSION,
@@ -455,10 +520,11 @@ class RruffSource:
         for archive_path, archive_records in records_by_archive.items():
             try:
                 archive = zipfile.ZipFile(archive_path)
-            except zipfile.BadZipFile:
+            except (OSError, zipfile.BadZipFile):
                 continue
             with archive:
                 for record in archive_records:
+                    checkpoint()
                     try:
                         member = record.metadata.get("member", "")
                         text = archive.read(member).decode("utf-8", errors="ignore")

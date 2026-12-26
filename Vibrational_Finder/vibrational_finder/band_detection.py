@@ -117,23 +117,28 @@ def detect_bands(trace: SignalTrace, options: BandDetectionOptions | None = None
         return []
     normalized = (signal_y - float(np.nanmin(signal_y))) / y_span
     backend = options.backend.strip().lower()
-    if trace.kind == SignalKind.RAMAN and backend in {"auto", "ramanchada2", "ramanchada"}:
+    spacing = np.diff(x)
+    uniform = spacing[0] > 0 and np.allclose(spacing, spacing[0], rtol=1e-7, atol=0)
+    # The automatic, unfitted RamanChada detector filters widths in sample points.
+    use_raman = backend in {"ramanchada2", "ramanchada"} or (
+        backend == "auto" and (uniform or options.fit_peaks or find_peaks is None))
+    if trace.kind == SignalKind.RAMAN and use_raman:
         raman_bands = _detect_raman_bands(x, normalized, options)
         # An empty result can mean the backend could not form a peak group
         # on a short or coarsely sampled trace. Try the configured SciPy filters.
         if raman_bands:
             return raman_bands
-    step = float(np.nanmedian(np.abs(np.diff(x)))) or 1.0
-    min_distance_points = max(1, int(round(options.min_distance_cm1 / step)))
     if find_peaks is not None:
         peak_indices, props = find_peaks(
             normalized,
             prominence=options.min_prominence,
-            distance=min_distance_points,
         )
         widths = np.zeros_like(peak_indices, dtype=float)
         if peak_widths is not None and len(peak_indices):
-            widths = peak_widths(normalized, peak_indices, rel_height=0.5)[0] * step
+            # Half-prominence crossings are fractional sample indices.
+            _, _, left, right = peak_widths(normalized, peak_indices, rel_height=0.5)
+            samples = np.arange(len(x))
+            widths = np.interp(right, samples, x) - np.interp(left, samples, x)
         prominences = np.asarray(props.get("prominences", np.zeros_like(peak_indices)), dtype=float)
         bands = [
             SpectralBand(
@@ -145,6 +150,18 @@ def detect_bands(trace: SignalTrace, options: BandDetectionOptions | None = None
             for i, index in enumerate(peak_indices)
             if float(widths[i]) >= options.min_width_cm1
         ]
+        if options.min_distance_cm1 > 0 and len(bands) > 1:
+            # Apply distance last so a rejected spike cannot suppress a valid band.
+            positions = np.array([b.position for b in bands])
+            blocked = np.zeros(len(bands), dtype=bool)
+            selected = []
+            for i in np.argsort([b.intensity for b in bands], kind="stable")[::-1]:
+                if not blocked[i]:
+                    selected.append(int(i))
+                    lo = positions.searchsorted(positions[i] - options.min_distance_cm1, side="right")
+                    hi = positions.searchsorted(positions[i] + options.min_distance_cm1, side="left")
+                    blocked[lo:hi] = True
+            bands = [bands[i] for i in sorted(selected)]
         bands.sort(key=lambda band: band.prominence, reverse=True)
         bands = bands[: max(1, int(options.max_bands))]
         return sorted(_normalize_band_intensities(bands), key=lambda band: band.position)

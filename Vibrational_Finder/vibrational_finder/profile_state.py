@@ -30,3 +30,4 @@ class SpectrumProfileState:
     processing: SpectrumProcessingState = field(default_factory=SpectrumProcessingState)
     saved_gain: SavedGain | None = None
     phase_fit: PhaseFitResult | None = None
+    gain_stopped: bool = False

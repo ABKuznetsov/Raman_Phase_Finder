@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 
 APP_NAME = "Raman Phase Finder"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 # These methods are unchanged. Keep 1.0.6 recipes and result references valid.
 METHOD_VERSION = "1.0.6"
 MIN_SHELL_HOST = "1.0.6"

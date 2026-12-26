@@ -27,6 +27,9 @@ def result_pages(row, sample, *, selected=False):
                   tr("Coverage") + f" · {data.coverage:.2f}%",
                   tr("Position score") + f" · {data.position:.2f}",
                   tr("Reference shift") + f" · {data.shift:+.2f} {unit}"])
+    if data.combination:
+        lines.extend(["", tr("Fixed phases") + " · " + " + ".join(data.combination[:-1]),
+                      tr("One proposed addition") + " · " + data.combination[-1]])
     terms = dict(data.terms)
     if terms:
         lines.extend(["", tr("Calculation details")])
@@ -35,13 +38,22 @@ def result_pages(row, sample, *, selected=False):
                 lines.append(tr(label) + f" · {terms[key]:g} {unit}")
         if "eligible" in terms:
             lines.append(tr("Eligible reference bands") + f" · {terms['eligible']:g}")
+        if "profile" in terms:
+            lines.append(tr("Band profile and reverse search factor") + f" · × {terms['profile']:.3f}")
+            lines.append(tr("When available, relative heights and widths help check the reference bands. Extra peaks may belong to other phases."))
         if not gain and {"support", "dominant", "base"} <= terms.keys():
-            lines.extend([tr("Position score × pair support × dominant band factor"),
-                          f"{data.position:.3f} × {terms['support']:.3f} × {terms['dominant']:.3f} ≈ {terms['base']:.3f}",
-                          tr("One pair gives a factor of 0.25, two give 0.78 and three or more give 1. "
-                             "Missing dominant bands can reduce the score further.")])
+            lines.append(tr("One pair gives a factor of 0.25, two give 0.78 and three or more give 1. "
+                            "Missing dominant bands can reduce the score further."))
+            lines.append(f"{data.position:.3f} × {terms.get('profile', 1.):.3f} × {terms['support']:.3f} "
+                         f"× {terms['dominant']:.3f} ≈ {terms['base']:.3f}")
         if "base" in terms:
-            lines.append(tr("Priority adjustment") + f" · {data.score-terms['base']:+.3f}")
+            before = terms.get("before_joint", data.score)
+            lines.append(tr("Priority adjustment") + f" · {before-terms['base']:+.3f}")
+        if "joint_reduction" in terms:
+            lines.append(tr("Reduction in squared profile residual") + f" · {terms['joint_reduction']:.1%}")
+            lines.append(tr("Profile shift") + f" · {terms['joint_shift']:+.2f} {unit}")
+            lines.append(tr("NNLS score adjustment") + f" · {data.score-terms['before_joint']:+.3f}")
+            lines.append(tr("Each row tests one addition to the same fixed phases. The reduction is not a phase fraction."))
         if {"wp", "wi", "wr", "wc", "intensity", "correlation"} <= terms.keys():
             lines.extend([tr("Weighted score"), *(
                 tr(name) + f" · {terms[key]:g} × {val:.3f}" for name, key, val in (

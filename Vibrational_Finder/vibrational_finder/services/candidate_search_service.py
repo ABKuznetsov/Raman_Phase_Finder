@@ -33,11 +33,37 @@ class CandidateLoadingSource(Protocol):
         ...
 
 
+def _automatic_raman_peaks(trace, detection):
+    """Estimate white noise from adjacent differences on the normalized search copy."""
+    import numpy as np
+    from vibrational_finder.services.preprocessing_service import smooth_spectrum_curve
+
+    if len(trace.y) < 15:
+        return trace, detection
+    differences = np.diff(trace.y)
+    noise = 1.4826 * np.median(np.abs(differences - np.median(differences))) / np.sqrt(2.)
+    if not np.isfinite(noise) or noise <= detection.min_prominence / 6:
+        return trace, detection
+    spacing = np.abs(np.diff(trace.x))
+    step = float(np.median(spacing))
+    # Limit smoothing by physical span so coarse scans retain narrow bands.
+    window = min(9, int(6. / step) | 1) if step > 0 else 1
+    values = np.asarray(trace.y)
+    if window >= 5 and np.allclose(spacing, step, rtol=.05):
+        values = smooth_spectrum_curve(values, window=window)
+        from scipy.signal import savgol_coeffs
+        noise *= np.linalg.norm(savgol_coeffs(window, 2))
+    span = float(np.ptp(values))
+    threshold = max(detection.min_prominence, 6. * noise / span) if span else 1.
+    return replace(trace, y=values.tolist()), replace(detection, min_prominence=float(threshold))
+
+
 class CandidateSearchService:
     """Search references and rank candidates without coupling the workflow to the GUI."""
 
-    def __init__(self, sources: Iterable[ReferenceSearchSource]) -> None:
+    def __init__(self, sources: Iterable[ReferenceSearchSource], *, registry=None) -> None:
         self.sources = list(sources)
+        self.registry = registry
 
     def search(
         self,
@@ -55,24 +81,46 @@ class CandidateSearchService:
         matching = options.matching_options
         for_gain = matching.position_only
         if (options.primary_raman or for_gain) and options.auto_match and observed.kind == SignalKind.RAMAN:
+            from vibrational_finder.plugins import search_providers
+
+            stages = search_providers(self.registry)
+            if "search.engine" in stages:
+                return stages["search.engine"](tuple(self.sources), query, observed, options, observed_bands)
+            if "search.detector" in stages and not for_gain and not observed_bands:
+                observed_bands = stages["search.detector"](observed)
+                if not observed_bands:
+                    return CandidateSearchResult()
             identity = options.selected_match_ranker(observed.kind)
             model = local_match_rankers().resolve(identity) if identity is not None else None
             if observed_bands is None or (not for_gain and not observed_bands):
                 detection = matching.band_detection or BandDetectionOptions(
                     backend="scipy", min_prominence=0.04, min_width_cm1=2.0,
                 )
-                # Use a baseline-corrected copy for primary Match. Smoothing
-                # can blur close or narrow Raman bands, and is not part of this recipe.
                 preprocessing = (matching.preprocessing if for_gain
                                  else PreprocessingOptions(baseline_method="arpls"))
                 processed = preprocess_spectrum(observed, preprocessing, generation=generation)
+                if not for_gain and matching.band_detection is None:
+                    processed, detection = _automatic_raman_peaks(processed, detection)
                 observed_bands = detect_project_bands(processed, detection, generation, preprocessing)
+            trial = None
+            if for_gain and observed_bands and options.accepted_profiles and options.refine_raman_profiles:
+                from vibrational_finder.services.gain_validation import GainTrial
+                trial = GainTrial(observed, options, stages)
             ranked = rank_raman_index(
                 self.sources, query, observed, observed_bands, limit=options.shortlist_per_source,
                 max_shift=matching.max_shift_cm1, refine_profiles=options.refine_raman_profiles,
                 candidate_gate=options.candidate_gate, for_gain=for_gain, gain_window=matching.gain_window,
-                shift_step=matching.shift_step_cm1, peak_priority=options.peak_priority,
+                shift_step=matching.shift_step_cm1, peak_priority=options.peak_priority, trial=trial,
             )
+            if for_gain and options.accepted_profiles and options.refine_raman_profiles and ranked.matches:
+                from vibrational_finder.services.mixture_fit import rank_profiles
+                rank_profiles(observed, ranked.matches, options.accepted_profiles,
+                              matching.max_shift_cm1, matching.gain_window)
+                ranked.matches.sort(key=lambda result: result.score.combined, reverse=True)
+                if trial is not None:
+                    trial.rank(ranked.matches, trial.extra)
+                records = {record.key: record for record in ranked.records}
+                ranked.records = [records[result.candidate.key] for result in ranked.matches]
             if identity is not None and model is not None:
                 # The provider sees only three bounded numbers per shortlisted card.
                 reranked = []
@@ -91,7 +139,8 @@ class CandidateSearchService:
                 record_order = {item.candidate.key: i for i, item in enumerate(ranked.matches)}
                 ranked.records.sort(key=lambda record: record_order.get(record.key, len(record_order)))
             return CandidateSearchResult(ranked.matches, observed_bands, ranked.records, ranked.failures,
-                                         ranked.scanned, ranked.unreadable)
+                                         ranked.scanned, ranked.unreadable,
+                                         retry_without_median=bool(trial and trial.retry_without_median))
         observed_processed = preprocess_spectrum(observed, matching.preprocessing, generation=generation)
         observed_bands = observed_bands or detect_project_bands(
             observed_processed, matching.band_detection, generation, matching.preprocessing,

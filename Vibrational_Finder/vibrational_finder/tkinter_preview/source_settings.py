@@ -271,6 +271,18 @@ class SourceSettingsWindow(tk.Toplevel):
                 return
         values = {"operation": key}
         selected = self.package.current()
+        if key in {"browser_zip", "install_zip"} and 0 <= selected < len(row.packages):
+            from vibrational_finder.interface_model import database_guide as db
+            package = row.packages[selected].key
+            if key == "browser_zip":
+                webbrowser.open(db.rruff_url(package))
+                return
+            path = filedialog.askopenfilename(parent=self, title=tr("Install from ZIP…"),
+                                              filetypes=[("ZIP", "*.zip")])
+            if path:
+                self._submit(MAINTAIN_SOURCE, reference_source_id=row.id, paths=(path,),
+                             parameters={"operation": key, "package": package})
+            return
         if key == "update" and 0 <= selected < len(row.packages):
             values["package"] = row.packages[selected].key
         self._submit(MAINTAIN_SOURCE, reference_source_id=row.id, parameters=values)

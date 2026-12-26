@@ -65,6 +65,7 @@ class VibrationalMatchResult:
     matched_peak_pairs: list[tuple[int, float]] | None = None
     match_rank: PluginMatchRank | None = None
     score_terms: tuple[tuple[str, float], ...] = ()
+    selection_origin: str = ""
 
 
 @dataclass(slots=True)

@@ -16,7 +16,7 @@ from vibrational_finder.band_detection import BandDetectionOptions, extract_refe
 from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.models import CompoundCandidate, ReferenceBandSet, ReferenceSpectrum, SpectralBand, VibrationalMatchResult
 from vibrational_finder.raman_gain import (
-    GainMatch, GainWindow, RamanPeakPriority, compare_gain_bands, gain_band_is_strong,
+    GainMatch, GainWindow, RamanPeakPriority, compare_raman_bands, gain_band_is_strong,
     priority_score, raman_priority_weights,
 )
 from vibrational_finder.services.staged_search import ReferenceSearchSource
@@ -94,7 +94,7 @@ def rank_raman_index(
     observed_bands: list[SpectralBand], *, limit: int, max_shift: float, refine_profiles: bool,
     candidate_gate: Callable[[CandidateRecord], bool] | None = None,
     for_gain: bool = False, gain_window: GainWindow | None = None, shift_step: float = 1.0,
-    peak_priority: RamanPeakPriority = RamanPeakPriority.OFF,
+    peak_priority: RamanPeakPriority = RamanPeakPriority.OFF, trial=None,
 ) -> RamanIndexResult:
     """Score all eligible local cards before capping Match or Gain results per source."""
     require_shift(observed.x_unit)
@@ -108,10 +108,13 @@ def rank_raman_index(
     limit = max(1, limit)
     weights = raman_priority_weights(observed_bands, window, peak_priority)
     dominant_weights = {} if for_gain else _dominant_band_weights(observed_bands, window)
-    pool_limit = 2 * limit if weights else limit
+    # Keep a bounded reserve until fine alignment has resolved close scores.
+    refine = not for_gain and refine_profiles and max_shift > 0
+    refinement_limit = limit + min(limit, 32) if refine else limit
+    pool_limit = max(refinement_limit, 2 * limit if weights else limit)
 
     def compare(bands: ReferenceBandSet) -> GainMatch:
-        return compare_gain_bands(observed_bands, bands.bands, window=window,
+        return compare_raman_bands(observed_bands, bands.bands, window=window,
                                   max_shift=max_shift, shift_step=coarse_step, use_evidence_confidence=for_gain)
 
     for source in sources:
@@ -164,6 +167,24 @@ def rank_raman_index(
 
                 if not pending:
                     continue
+                if trial is not None and trial.pool is not None:
+                    loader = getattr(source, "load_shortlist_profiles", None)
+                    try:
+                        if loader and hasattr(source, "profile_archive"):
+                            from vibrational_finder.services.elastic_gain import archive_profiles
+                            archive_profiles(trial.pool, source, pending)
+                            remaining = ()
+                        else:
+                            remaining = pending
+                        missing = [r for _, r, _, ref in remaining if ref is None]
+                        loaded = loader(missing) if loader and missing else {}
+                        for _, record, bands, ref in remaining:
+                            trial.pool.add(source, record, bands, ref or loaded.get(record.key))
+                    except JobCancelled:
+                        raise
+                    except Exception as exc:
+                        result.failures["Elastic Net"] = str(exc)
+                        trial.pool = None
                 # The assignment solver allocates several float64 matrices per comparison.
                 cells = len(observed_bands) * max(len(row[2].bands) for row in pending)
                 # Amortize queue and machine accounting over enough matrix work.
@@ -196,11 +217,16 @@ def rank_raman_index(
             for _, _, hit in ordered:
                 hit.ranked_score = priority_score(hit.score, hit.match, weights)
             ordered.sort(key=lambda item: item[2].ranked_score, reverse=True)
-        for _, _, hit in ordered[:limit]:
+        finalists = []
+        shortlist = ordered[:refinement_limit]
+        batch_loader = getattr(source, "load_shortlist_profiles", None)
+        missing = [hit.record for _, _, hit in shortlist if hit.reference is None]
+        profiles = batch_loader(missing) if batch_loader and missing else {}
+        for _, _, hit in shortlist:
             checkpoint()
             if hit.reference is None:
                 try:
-                    hit.reference = source.load_spectrum(hit.record)
+                    hit.reference = profiles.get(hit.record.key) if batch_loader else source.load_spectrum(hit.record)
                 except JobCancelled:
                     raise
                 except Exception:
@@ -214,24 +240,55 @@ def rank_raman_index(
                         result.failures.setdefault(source.name, str(exc))
                         continue
             step = coarse_step
-            if not for_gain and refine_profiles and _profile_supports_alignment(hit):
-                refined = compare_gain_bands(observed_bands, hit.bands.bands, window=window,
+            if refine and _profile_supports_alignment(hit):
+                refined = compare_raman_bands(observed_bands, hit.bands.bands, window=window,
                                              max_shift=max_shift, shift_step=0.5)
                 if replace(hit, match=refined).score > hit.score:
                     hit.match = refined
                     step = 0.5
                     if weights:
                         hit.ranked_score = priority_score(hit.score, refined, weights)
+            finalists.append((hit, step))
+        finalists.sort(key=lambda pair: pair[0].ranked_score if weights else pair[0].score, reverse=True)
+        for hit, step in finalists[:limit]:
             result.records.append(hit.record)
             item = _make_result(hit, observed_bands)
             support, dominant = hit.factors()
             item.score_terms = (
                 ("max_shift", max_shift), ("step", step), ("eligible", hit.match.eligible_reference_count),
-                ("support", support), ("dominant", dominant), ("base", hit.score),
+                ("profile", hit.match.profile_factor), ("support", support), ("dominant", dominant), ("base", hit.score),
             )
             result.matches.append(item)
 
     result.matches.sort(key=lambda row: row.score.combined, reverse=True)
+    if trial is not None and trial.pool is not None:
+        existing = {row.key for row in result.records}
+        try:
+            keys = trial.pool.ordered()
+        except JobCancelled:
+            raise
+        except (ArithmeticError, RuntimeError, np.linalg.LinAlgError) as exc:
+            result.failures["Elastic Net"] = str(exc)
+            keys = []
+        for index, key in enumerate(keys):
+            if key in existing:
+                continue
+            checkpoint()
+            source, record, bands, _ = trial.pool.rows[key]
+            try:
+                reference = source.load_spectrum(record)
+                require_shift(reference.x_unit, "Reference")
+            except JobCancelled:
+                raise
+            except Exception as exc:
+                result.failures.setdefault(source.name, str(exc))
+                continue
+            row = _make_result(_Hit(record, bands, compare(bands), reference, for_gain=True), observed_bands)
+            row.score_terms = (("elastic_rank", float(index + 1)), ("base", row.score.combined))
+            if index >= 5:
+                trial.extra.add(key)
+            result.matches.append(row)
+            result.records.append(record)
     record_by_key = {row.key: row for row in result.records}
     result.records = [record_by_key[row.candidate.key] for row in result.matches]
     return result
@@ -277,7 +334,7 @@ def _make_result(hit: _Hit, observed: list[SpectralBand]) -> VibrationalMatchRes
     )
     return VibrationalMatchResult(
         candidate=reference_candidate,
-        score=MatchScore(combined=hit.ranked_score if hit.ranked_score is not None else hit.score, position=match.quality,
+        score=MatchScore(combined=hit.ranked_score if hit.ranked_score is not None else hit.score, position=match.position_score,
                          coverage=100.0 * len(paired) / len(observed), matched_features=len(paired),
                          total_features=len(observed), x_shift=match.shift),
         observed_bands=observed, reference_bands=bands,

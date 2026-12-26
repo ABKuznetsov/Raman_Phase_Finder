@@ -9,6 +9,7 @@ from typing import Literal
 
 from . import analysis, custom_analysis, data, frontend, processing, ui, workflow
 from .background import BASELINE_SLOT
+from .search import STAGES
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +21,7 @@ class SlotContract:
 
 
 _CONTRACTS = (
+    *(SlotContract(slot, cls, "provider") for slot, (cls, _) in STAGES.items()),
     SlotContract(data.IMPORTER_SLOT, data.Importer, "provider"),
     SlotContract(data.REFERENCE_SOURCE_SLOT, data.ReferenceSource, "provider"),
     SlotContract(data.REFERENCE_CODEC_SLOT, data.ReferenceCodec, "provider"),
