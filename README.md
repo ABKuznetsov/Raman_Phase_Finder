@@ -8,10 +8,10 @@
 
 ## Download
 
-**[Shell 1.1.1](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.1)** includes G4 for sequential phase search. Install 1.1.0 below if needed, then open Updates, select Raman Shell, install the update and restart Raman.
+**[Shell 1.1.1](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.1)** includes G4 for sequential phase search. Both macOS installers include 1.1.1. On an existing 1.1.0 installation, open Updates, select Raman Shell, install the update and restart Raman.
 
-- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Full.pkg) · 342 MiB · macOS 14+ · offline Qt and scientific packages
-- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Light.pkg) · 28 MiB · offline Tk and optional online downloads
+- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/Raman_Phase_Finder_macOS_1.1.1_Full.pkg) · 342 MiB · macOS 14+ · offline Qt and scientific packages
+- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/Raman_Phase_Finder_macOS_1.1.1_Light.pkg) · 28 MiB · offline Tk and optional online downloads
 - [Windows x64 · 1.1.0 Full · offline setup (297 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe)
 - [Windows x64 · 1.1.0 Light · offline Tk (29 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe)
 - [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Included in both Windows installers.

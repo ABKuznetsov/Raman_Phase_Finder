@@ -1,29 +1,29 @@
 {
   "app_id": "ir_raman_phase_finder",
   "name": "Raman Phase Finder",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "channel": "stable",
-  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.0",
+  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.1",
   "assets": [
     {
-      "name": "Raman_Phase_Finder_macOS_1.1.0_Light.pkg",
+      "name": "Raman_Phase_Finder_macOS_1.1.1_Light.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
-      "version": "1.1.0",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Light.pkg",
-      "sha256": "80c67882015c5de2056fea006e42949419c62b0fd31603ab5f6aa38bd4cfd600",
-      "size_bytes": 29163998
+      "version": "1.1.1",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/Raman_Phase_Finder_macOS_1.1.1_Light.pkg",
+      "sha256": "c858f456623ab5949c548637892a4a64c3e92adad5f6f5ce7c48214bb71c86e9",
+      "size_bytes": 29211233
     },
     {
-      "name": "Raman_Phase_Finder_macOS_1.1.0_Full.pkg",
+      "name": "Raman_Phase_Finder_macOS_1.1.1_Full.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
-      "version": "1.1.0",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_macOS_1.1.0_Full.pkg",
-      "sha256": "fb0a65b120a5e5458c165123d30c4049a9cac14cf04089bc4aaddedcf42fb0dd",
-      "size_bytes": 358523293
+      "version": "1.1.1",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/Raman_Phase_Finder_macOS_1.1.1_Full.pkg",
+      "sha256": "d2aea00b5e05f4be109e063d92efc61cf3a11bf96440e47bd8a21f3204874487",
+      "size_bytes": 358566143
     },
     {
       "name": "Raman_Phase_Finder_Setup_1.1.0_Light.exe",
