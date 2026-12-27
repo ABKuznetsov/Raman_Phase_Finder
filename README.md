@@ -8,15 +8,30 @@
 
 ## Download
 
+### Full — recommended for beginners
+
+**Choose Full if you’re unsure.** It includes Python, the Qt interface and the scientific libraries, so you can install them offline without setting up a Python environment yourself.
+
+- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Full.pkg) · 345 MiB · macOS 14+
+- [Windows x64 · 1.1.0 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe) · 297 MB
+
+### Light — for experienced users
+
+Choose Light for a smaller download if you already have a compatible Sci environment or prefer to install only the packages you need. You can use Tk offline. Missing Qt and scientific libraries may require an internet connection.
+
+- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Light.pkg) · 30 MiB · macOS 11+
+- [Windows x64 · 1.1.0 Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) · 29 MB
+
+### Linux
+
+[Run from source](#run-from-source) with Python 3.11 or 3.12.
+
+### Updates and plugins
+
 **[Shell 1.1.2](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.2)** adds project notes, 2D and 3D maps and faster reference indexing. Back up your projects. Install Scientific Core 0.2.1b7 or later before the shell update. Restart after each update.
 
-- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Full.pkg) · 345 MiB · macOS 14+ · offline Qt and scientific packages
-- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Light.pkg) · 30 MiB · offline Tk and optional online downloads
-- [Windows x64 · 1.1.0 Full · offline setup (297 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe)
-- [Windows x64 · 1.1.0 Light · offline Tk (29 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe)
 - [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Included in both Windows installers.
 - [Deconvolution 0.1.1 (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-deconvolution/plugin.zip) · Requires NumPy and SciPy.
-- Linux: [run from source](#run-from-source) with Python 3.11 or 3.12.
 
 See [all releases and release notes](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases).
 
