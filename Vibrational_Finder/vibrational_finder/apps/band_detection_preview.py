@@ -11,7 +11,7 @@ from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.plot_bands import BandDetectionPreviewView
 from vibrational_finder.plugin_api.processing import BAND_DETECTION_SLOT, BandDetectionResult
 from vibrational_finder.plugin_host.background_history import background_input_digest, spectrum_view_for_background
-from vibrational_finder.services.numerical_processing_work import (
+from vibrational_finder.apps.numerical_processing_work import (
     NumericalPreviewOutcome, NumericalPreviewRequest, as_project_bands, builtin_method,
 )
 
@@ -38,9 +38,7 @@ def validate_band_request(request, document):
     if not band_request_is_current(request, document):
         raise ValueError(tr(STALE_BAND_PREVIEW))
     spectrum = document.active_spectrum()
-    profile = document.state.profile_states.get(request.spectrum_id)
-    if (spectrum is None or spectrum.kind is not request.kind
-            or request.processing_revision != (profile.processing.revision if profile else 0)
+    if (not request.current(document, spectrum)
             or background_input_digest(spectrum_view_for_background(spectrum)) != request.input_digest):
         raise ValueError(tr(STALE_BAND_PREVIEW))
     if request.releases is not None and request.releases.resolve(request.method).spec.slot != BAND_DETECTION_SLOT:

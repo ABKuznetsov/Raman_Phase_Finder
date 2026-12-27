@@ -16,44 +16,18 @@ from vibrational_finder.core.app_paths import app_data_root
 from vibrational_finder.interface_model.language import language_plugin, toggle_language, tr
 from vibrational_finder.interface_model import plugin_center as center, plugin_author as author
 from vibrational_finder.plugins.package_store import (
-    BACKGROUND_WORKER_RUNTIME, NUMERICAL_WORKER_RUNTIMES, REFRESH_PRESENTATION, PluginStore,
-    inspect_package, read_installed_manifest, read_installed_package,
+    NUMERICAL_WORKER_RUNTIMES, REFRESH_PRESENTATION,
+    inspect_package, read_installed_manifest,
 )
-from vibrational_finder.plugins.permissions import TRUSTED_PYTHON, PermissionStore
+from vibrational_finder.plugins.permissions import PermissionStore
+from vibrational_finder.apps.plugin_access import Access, plugin_stores, install_reviewed
 
 _ERRORS = (OSError, ValueError, KeyError, BadZipFile, RecursionError, RuntimeError)
 
 
-def plugin_stores(root):
-    return (PluginStore(root / "plugins"),
-            PluginStore(root / "plugin-workers" / "background-v1", runtime=BACKGROUND_WORKER_RUNTIME))
-
-
-def install_reviewed(stores, path, preview, *, expected_id=None, keep_previous=True):
-    info = preview.manifest
-    store = stores[1] if info.runtime in NUMERICAL_WORKER_RUNTIMES else stores[0]
-    for other in stores:
-        if other is not store and any(item.id == info.id for item in other.installed()):
-            raise ValueError(tr("This ID belongs to another plugin runtime."))
-    if expected_id is not None:
-        current = next((item for item in store.installed() if item.id == expected_id), None)
-        if current is None or info.id != expected_id or current.version == info.version:
-            raise ValueError(tr("Choose another version of the selected plugin."))
-    return store.install(path, expected_sha256=preview.sha256, keep_previous=keep_previous)
-
-
-def checked_manifest(store, entry):
-    if entry not in store.installed():
-        raise ValueError(tr("The selected plugin has changed."))
-    manifest, _ = read_installed_package(entry.path)
-    if (manifest.id, manifest.version) != (entry.id, entry.version):
-        raise ValueError(tr("The selected plugin has changed."))
-    return manifest
-
-
 def _permissions(parent, store, entry):
-    info = checked_manifest(store, entry)
-    policy = PermissionStore(store.root)
+    access = Access.load(store, entry, verify_package=True)
+    info = access.info
     scope, = info.permissions
     window = tk.Toplevel(parent)
     window.title(tr("Permissions"))
@@ -63,15 +37,12 @@ def _permissions(parent, store, entry):
     ttk.Label(frame, text=f"{info.name} {info.version} · {info.id}", style="Title.TLabel",
               wraplength=560).pack(anchor="w")
     ttk.Label(frame, text=f"ID: {info.identity.digest}", wraplength=560).pack(anchor="w", pady=4)
-    if scope == TRUSTED_PYTHON:
-        ttk.Label(frame, text=tr("Only trust code you have reviewed. Python plugins can access your files and network. These controls are not a sandbox."),
-                  wraplength=555).pack(anchor="w", pady=6)
-    trusted = tk.BooleanVar(window, policy.allowed(info.identity, scope))
-    ttk.Checkbutton(frame, text=tr("Allow Python code for this build" if scope == TRUSTED_PYTHON
-                                   else "Allow ranking Match candidates"), variable=trusted).pack(anchor="w", pady=4)
+    if access.notice:
+        ttk.Label(frame, text=access.notice, wraplength=555).pack(anchor="w", pady=6)
+    trusted = tk.BooleanVar(window, access.values[scope])
+    ttk.Checkbutton(frame, text=access.labels[scope], variable=trusted).pack(anchor="w", pady=4)
     decisions = {}
-    from vibrational_finder.interface_model.plugin_permissions import permission_labels
-    requests = permission_labels(info)
+    requests = {k: label for k, label in access.labels.items() if k != scope}
     if requests:
         ttk.Label(frame, text=tr("Additional permissions by method")).pack(anchor="w", pady=6)
         body = ttk.Frame(frame)
@@ -85,9 +56,8 @@ def _permissions(parent, store, entry):
         rows = ttk.Frame(canvas)
         canvas.create_window((0, 0), window=rows, anchor="nw")
         rows.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
-        allowed = policy.allowed_contributions(info.identity)
         for key in requests:
-            flag = decisions[key] = tk.BooleanVar(window, key in allowed)
+            flag = decisions[key] = tk.BooleanVar(window, access.values[key])
             row = ttk.Frame(rows)
             row.pack(anchor="w")
             ttk.Checkbutton(row, variable=flag).pack(side="left")
@@ -95,13 +65,9 @@ def _permissions(parent, store, entry):
 
     def save():
         try:
-            if checked_manifest(store, entry).identity != info.identity:
-                raise ValueError(tr("The selected plugin has changed."))
-            if not trusted.get():
-                policy.set_allowed(info.identity, scope, False)
-            policy.set_allowed_contributions(info.identity, {k: var.get() for k, var in decisions.items()})
-            if trusted.get():
-                policy.set_allowed(info.identity, scope, True)
+            access.values[scope] = trusted.get()
+            access.values.update({k: var.get() for k, var in decisions.items()})
+            access.apply()
         except _ERRORS as exc:
             messagebox.showerror(tr("Permissions"), str(exc), parent=window)
             return

@@ -23,7 +23,7 @@ from vibrational_finder.apps.accepted_phases import (
     ACCEPTED_ACTIONS, accepted_table, edit_accepted_phases, prepare_accepted_export, selected_references,
 )
 from vibrational_finder.apps.frontend_plugins import FrontendPlugins
-from vibrational_finder.apps.frontend_workflows import WorkflowSelection, installed_workflows, recipe_methods
+from vibrational_finder.apps.frontend_workflows import WorkflowSelection, installed_workflows, open_recipe as load_recipe
 from vibrational_finder.interface_model.measurement import MEASUREMENT_ACTION, edit_measurement, measurement_view
 from vibrational_finder.interface_model.data_sources import SOURCE_ACTIONS
 from vibrational_finder.interface_model.scientific_results import (
@@ -37,7 +37,7 @@ from vibrational_finder.plugin_api.frontend import (
     RUN_ANALYSIS, RUN_WORKFLOW, SUMMARIZE_SPECTRUM,
 )
 from vibrational_finder.scientific_results_controller import ScientificResultsController
-from vibrational_finder.interface_model.processing import CALIBRATION_SECTION, bind_spectrum, preview_parameters, processing_section
+from vibrational_finder.interface_model.processing import CALIBRATION_SECTION, bind_spectrum, preview_parameters
 from vibrational_finder.interface_model import phase_editor
 from vibrational_finder.interface_model.method_editor import available_methods, match_methods, method_parameters, panel_methods
 from vibrational_finder.apps.frontend_workspace import (
@@ -818,7 +818,7 @@ class FrontendSession:
             if action in (Command.APPLY_PROCESSING, Command.CANCEL_PROCESSING):
                 pending = self._processing
                 if (pending is None or command.targets != (pending.view.target,)
-                        or pending.state != frontend_processing.stamp(doc)):
+                        or not pending.current(doc)):
                     return FrontendCommandReceipt("rejected", message="Preview again before applying.")
                 if action == Command.APPLY_PROCESSING:
                     try:
@@ -891,10 +891,7 @@ class FrontendSession:
         try:
             if command.action_id == Command.CALIBRATE_AXIS:
                 # Keep the existing one-call action for clients that do not show an editor.
-                section = processing_section(CALIBRATION_SECTION)
-                params = preview_parameters(section, command.parameters)
-                frontend_processing.prepare(self._document, section, params,
-                                            ArtifactRef("processing-preview", uuid4().hex)).commit()
+                frontend_processing.prepare_calibration(self._document, command.parameters).commit()
             elif command.action_id == Command.REDO_PROCESSING:
                 controller.redo(key)
             elif command.action_id == Command.RESET_PROCESSING:
@@ -1168,11 +1165,7 @@ class FrontendSession:
                 return FrontendCommandReceipt("rejected", message="Select a JSON workflow recipe.")
 
             def open_recipe():
-                from vibrational_finder.io.workflow_recipe import read_workflow_recipe
-
-                definition = read_workflow_recipe(Path(command.selected_paths[0]).absolute())
-                methods = recipe_methods(definition, runtime())
-                recipe = WorkflowSelection.from_definition(definition, definition.label, methods=methods)
+                recipe = load_recipe(Path(command.selected_paths[0]), runtime())
                 with self._lock:
                     checkpoint()
                     self._recipe = recipe
@@ -1430,7 +1423,7 @@ class FrontendSession:
     def _advance(self) -> None:
         if self._document is not None and self._document._workbench is not None:
             self._document.workbench.changed()
-        if self._processing and self._processing.state != frontend_processing.stamp(self._document):
+        if self._processing and not self._processing.current(self._document):
             self._processing = None
         self._revision += 1
         if self._view is not None:

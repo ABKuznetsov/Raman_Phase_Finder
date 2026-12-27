@@ -15,9 +15,9 @@ from vibrational_finder.plugin_api.custom_analysis import CUSTOM_SLOT
 from vibrational_finder.plugin_api.processing import TRANSFORM_SLOT
 from vibrational_finder.plugins.package_store import (
     LIVE_PYTHON_ACTIVATIONS, NUMERICAL_WORKER_RUNTIMES, PYTHON_RUNTIME, REFRESH_ANALYSIS_METHODS, REFRESH_PRESENTATION,
-    InstalledPlugin, PackageManifest, PluginStore, read_installed_package,
+    InstalledPlugin, PackageManifest, PluginStore,
 )
-from vibrational_finder.plugins.permissions import PermissionStore
+from vibrational_finder.apps.plugin_access import Access
 
 
 def numerical_method_roster(manifest: PackageManifest) -> tuple[str, ...]:
@@ -41,12 +41,8 @@ class PluginPermissionsDialog(QDialog):
         can_activate: bool = False,
     ) -> None:
         super().__init__(parent)
-        self.store = store
-        self.permissions = PermissionStore(store.root)
-        manifest, _ = read_installed_package(entry.path)
-        if (manifest.id, manifest.version) != (entry.id, entry.version):
-            raise ValueError("Selected plugin metadata does not match the installed version.")
-        self.identity = manifest.identity
+        self.access = Access.load(store, entry, verify_package=True)
+        manifest = self.access.info
         self.scope, = manifest.permissions
         worker = manifest.runtime in NUMERICAL_WORKER_RUNTIMES
         self.is_python = manifest.runtime == PYTHON_RUNTIME or worker
@@ -109,7 +105,7 @@ class PluginPermissionsDialog(QDialog):
             "Allow trusted Python code for this entire build" if worker else
             "Allow trusted Python code to run" if self.is_python else "Allow ranking Match candidates",
         )
-        self.allow.setChecked(self.permissions.allowed(self.identity, self.scope))
+        self.allow.setChecked(self.access.values[self.scope])
         layout.addWidget(self.allow)
         self._contribution_checks: dict[tuple[str, str], QCheckBox] = {}
         rows = permission_rows(manifest)
@@ -135,7 +131,6 @@ class PluginPermissionsDialog(QDialog):
             scroll.setMinimumHeight(140)
             panel = QWidget()
             controls = QVBoxLayout(panel)
-            current = self.permissions.allowed_contributions(self.identity)
             for contribution_id, heading, options in rows:
                 title = QLabel(heading)
                 title.setTextFormat(Qt.TextFormat.PlainText)
@@ -145,7 +140,7 @@ class PluginPermissionsDialog(QDialog):
                     check = i18n.caption(QCheckBox(), label)
                     key = (contribution_id, permission)
                     check.setObjectName(f"pluginPermission.{contribution_id}.{permission}")
-                    check.setChecked(key in current)
+                    check.setChecked(self.access.values[key])
                     self._contribution_checks[key] = check
                     controls.addWidget(check)
             scroll.setWidget(panel)
@@ -164,25 +159,10 @@ class PluginPermissionsDialog(QDialog):
     def accept(self) -> None:
         changed = False
         try:
-            entry = next((item for item in self.store.installed() if item.id == self.identity.plugin_id), None)
-            if entry is None or entry.version != self.identity.version:
-                raise ValueError("The installed version changed. Reopen its permissions.")
-            manifest, _ = read_installed_package(entry.path)
-            if manifest.identity != self.identity:
-                raise ValueError("The installed file changed. Reopen its permissions.")
-            allowed = self.allow.isChecked()
-            trust_changed = allowed != self.permissions.allowed(self.identity, self.scope)
-            decisions = {key: check.isChecked() for key, check in self._contribution_checks.items()}
-            if not allowed:
-                self.permissions.set_allowed(self.identity, self.scope, False)
-                changed = trust_changed
-            if decisions:
-                current = self.permissions.allowed_contributions(self.identity)
-                self.permissions.set_allowed_contributions(self.identity, decisions)
-                changed = changed or any(decision != (key in current) for key, decision in decisions.items())
-            if allowed:
-                self.permissions.set_allowed(self.identity, self.scope, True)
-                changed = changed or trust_changed
+            self.access.values[self.scope] = self.allow.isChecked()
+            self.access.values.update({key: check.isChecked() for key, check in self._contribution_checks.items()})
+            changed = self.access.values != self.access.initial
+            self.access.apply()
         except (OSError, ValueError, RecursionError) as exc:
             self.status.setText(str(exc))
             return

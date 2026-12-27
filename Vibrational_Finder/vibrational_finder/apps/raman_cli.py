@@ -24,16 +24,33 @@ def main() -> int:
 
 
 def _run() -> int:
+    if sys.argv[1:2] == ["permissions"]:
+        from vibrational_finder.apps.plugin_access import permission_report
+        argparse.ArgumentParser(prog="raman-finder permissions").parse_args(sys.argv[2:])
+        print(json.dumps(permission_report(), ensure_ascii=False))
+        return 0
+    if sys.argv[1:2] == ["verify-summary"]:
+        from vibrational_finder.apps.project_workflow import verify_summary
+        parser = argparse.ArgumentParser(prog="raman-finder verify-summary")
+        parser.add_argument("project", type=Path)
+        parser.add_argument("output_id")
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            print(json.dumps(verify_summary(args.project, args.output_id)))
+        except (OSError, ValueError, ImportError) as exc:
+            parser.error(str(exc))
+        return 0
     if sys.argv[1:2] == ["update"]:
         from vibrational_finder.component_updates import update_cli
         parser = argparse.ArgumentParser(prog="raman-finder update")
         parser.add_argument("--install", action="store_true")
+        parser.add_argument("--component", choices=("shell", "core"), default="shell")
         choice = parser.add_mutually_exclusive_group()
         choice.add_argument("--keep-previous", dest="keep", action="store_true", default=None)
         choice.add_argument("--download-on-rollback", dest="keep", action="store_false")
         args = parser.parse_args(sys.argv[2:])
         try:
-            return update_cli(install=args.install, keep_previous=args.keep)
+            return update_cli(install=args.install, keep_previous=args.keep, part=args.component)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(str(exc))
     if sys.argv[1:2] == ["commands"]:

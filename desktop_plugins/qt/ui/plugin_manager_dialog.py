@@ -814,7 +814,9 @@ class PluginManagerDialog(QDialog):
             if keep is None:
                 return False
             self._cancel_background_activation(manifest.id)
-            entry = store.install(path, expected_sha256=preview.sha256, keep_previous=keep)
+            from vibrational_finder.apps.plugin_access import install_reviewed
+            entry = install_reviewed((self.store, self.background_releases.store), path, preview,
+                                     expected_id=expected_id, keep_previous=keep)
             if online_release:
                 github.remember(online_release)
                 self._finish_zip(online_release, path)

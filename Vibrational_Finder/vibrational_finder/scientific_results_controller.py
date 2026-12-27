@@ -245,17 +245,26 @@ class ScientificResultsController:
         self._store(item)
         return item.ref
 
-    @staticmethod
-    def prepare_summary(source: ScientificArtifact) -> tuple[ScientificArtifact, ScientificArtifact]:
+    def prepare_summary(self, source: ScientificArtifact) -> tuple[ScientificArtifact, ScientificArtifact]:
         from vibrational_finder.services.core_intensity_summary import INTENSITY_SUMMARY, summarize_saved_spectrum
 
-        return summarize_saved_spectrum(source, INTENSITY_SUMMARY)
+        from vibrational_finder.core.incremental_processing import ProcessingStep
+
+        if not isinstance(source.payload, SpectrumResult):
+            raise ValueError("Select a saved spectrum for the intensity summary.")
+        step = ProcessingStep(self.document._generation)
+        return step.evaluate(
+            "intensity_summary", INTENSITY_SUMMARY, source.payload.spectrum, "spectrum",
+            {"source": source.ref.id}, lambda: summarize_saved_spectrum(source, INTENSITY_SUMMARY),
+        )
 
     def save_summary(self, outputs: tuple[ScientificArtifact, ScientificArtifact]) -> tuple[ArtifactRef, ArtifactRef]:
         from vibrational_finder.cancellation import checkpoint
 
         checkpoint()
-        self._store(*outputs)
+        # A repeated request for the same immutable snapshot selects the original run.
+        if not all(item in self.results() for item in outputs):
+            self._store(*outputs)
         return outputs[0].ref, outputs[1].ref
 
     def summarize_spectrum(self, ref: ArtifactRef) -> tuple[ArtifactRef, ArtifactRef]:

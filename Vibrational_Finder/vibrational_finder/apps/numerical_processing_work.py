@@ -10,7 +10,7 @@ from vibrational_finder.cancellation import current_cancel_event
 from vibrational_finder.core.incremental_processing import ProcessingStep
 from vibrational_finder.core.recipe_history import cursor_for
 from vibrational_finder.core.models import SignalKind
-from vibrational_finder.core.scientific_options import BandDetectionOptions, NATIVE_BAND_DETECTOR, native_smoothing_method
+from vibrational_finder.core.scientific_options import ARPLS_METHOD, BandDetectionOptions, NATIVE_BAND_DETECTOR, native_smoothing_method
 from vibrational_finder.core.task_runtime import run_core_task
 from vibrational_finder.models import SpectralBand
 from vibrational_finder.plugin_api.background import BackgroundResult, MethodRef, Scalar, SpectrumView
@@ -62,6 +62,14 @@ class NumericalPreviewRequest:
                    document.revision if slot == BAND_DETECTION_SLOT else None,
                    None if slot == BAND_DETECTION_SLOT else cursor_for(document, spectrum.id))
 
+    def current(self, document, spectrum):
+        if (document._generation is not self.generation or spectrum is None
+                or spectrum.id != self.spectrum_id or spectrum.kind is not self.kind
+                or (self.document_revision is not None and document.revision != self.document_revision)):
+            return False
+        profile = document.state.profile_states.get(self.spectrum_id)
+        return (profile.processing.revision if profile else 0) == self.processing_revision
+
     def materialize(self, result: SmoothingResult) -> MaterializedSmoothing:
         return MaterializedSmoothing(self.method, self.input_digest, self.parameters, self.spectrum, result)
 
@@ -110,19 +118,21 @@ class NumericalPreviewWork:
         self.apply_if_current = apply
 
     @staticmethod
-    def run(request: NumericalPreviewRequest, *, recorded_parameters=None) -> NumericalPreviewOutcome:
+    def run(request: NumericalPreviewRequest) -> NumericalPreviewOutcome:
         event = current_cancel_event.get()
+        values = request.parameters
+        if request.method == ARPLS_METHOD:
+            # Mode is provenance. The native solver takes only its numerical settings.
+            values = {k: v for k, v in values.items() if k != "mode"}
 
         def calculate():
             return execute_numerical_method(
-                request.slot, request.method, request.spectrum, request.parameters,
+                request.slot, request.method, request.spectrum, values,
                 releases=request.releases, kind=request.kind, cancelled=event.is_set if event is not None else None,
                 processing=ProcessingStep(request.generation),
             )
 
         execution = run_core_task(calculate)
-        if recorded_parameters is not None:
-            request = replace(request, parameters=freeze_parameters(recorded_parameters))
         operation = None
         if request.cursor is not None:
             operation = request.cursor.preview(lambda: request.prepare_result(execution.result),

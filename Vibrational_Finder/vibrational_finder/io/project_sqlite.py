@@ -576,6 +576,35 @@ def load(path, *, revision=None, lazy=False):
         return state
 
 
+def read_result_run(path, output_id, *, revision=None):
+    """Load one saved run and its inputs. Never decode unrelated payloads or maps."""
+    from .scientific_artifact_codec import decode_scientific_artifacts
+    from vibrational_finder.plugin_api.artifacts import MAX_SCIENTIFIC_ARTIFACTS
+
+    with reader_at(Path(path)) as reader:
+        key = _index(reader, revision).get("artifacts")
+        rows = json.loads(reader.get(key)) if key else []
+        if not isinstance(rows, list) or len(rows) > MAX_SCIENTIFIC_ARTIFACTS:
+            raise ValueError("Invalid result index.")
+        try:
+            index = {row["ref"]["id"]: row for row in rows}
+            if len(index) != len(rows):
+                raise ValueError("Duplicate result ID.")
+            if output_id not in index or not index[output_id].get("run_id"):
+                raise ValueError("Select an output of a saved run.")
+            run = index[output_id]["run_id"]
+            pending = [uid for uid, row in index.items() if row.get("run_id") == run]
+            needed = set()
+            while pending:
+                uid = pending.pop()
+                if uid not in needed:
+                    needed.add(uid)
+                    pending.extend(ref["id"] for ref in index[uid]["inputs"])
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("Invalid result dependencies.") from exc
+        return decode_scientific_artifacts([row for uid, row in index.items() if uid in needed], reader)
+
+
 def read_spectrum(path, spectrum_id, *, revision=None):
     """Read one processed measurement without decoding the rest of the document."""
     with reader_at(Path(path)) as reader:

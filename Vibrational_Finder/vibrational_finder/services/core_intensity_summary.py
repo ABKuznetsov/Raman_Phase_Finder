@@ -24,6 +24,23 @@ _PROJECT = "raman.intensity-summary"
 _OUTPUTS = (("maximum", "scalar", "Maximum intensity"), ("extrema", "table", "Intensity extrema"))
 
 
+def intensity_extrema(view):
+    """Pure spectral calculation. Ties use the first measured channel."""
+    indices = range(len(view.y))
+    low = min(indices, key=view.y.__getitem__)
+    high = max(indices, key=view.y.__getitem__)
+    maximum = ScalarResult(view.y[high], view.y_unit)
+    extrema = TableResult(
+        (
+            TableColumn("extremum", "Extremum", "text"),
+            TableColumn("position", "Position", "number", view.x_unit),
+            TableColumn("intensity", "Intensity", "number", view.y_unit),
+        ),
+        (("Minimum", view.x[low], view.y[low]), ("Maximum", view.x[high], view.y[high])),
+    )
+    return maximum, extrema
+
+
 def _encoded(payload: SpectrumResult | ScalarResult | TableResult) -> bytes:
     return json.dumps(
         encode_artifact_payload(payload), ensure_ascii=False, allow_nan=False, separators=(",", ":"),
@@ -83,18 +100,7 @@ def register_summary(app, method):
     def calculate(inputs, _parameters):
         (_, frozen_input), = inputs
         view = decode_artifact_payload("spectrum", json.loads(frozen_input.snapshot.payload)).spectrum
-        indices = range(len(view.y))
-        low = min(indices, key=view.y.__getitem__)
-        high = max(indices, key=view.y.__getitem__)
-        maximum = ScalarResult(view.y[high], view.y_unit)
-        extrema = TableResult(
-            (
-                TableColumn("extremum", "Extremum", "text"),
-                TableColumn("position", "Position", "number", view.x_unit),
-                TableColumn("intensity", "Intensity", "number", view.y_unit),
-            ),
-            (("Minimum", view.x[low], view.y[low]), ("Maximum", view.x[high], view.y[high])),
-        )
+        maximum, extrema = intensity_extrema(view)
         return tuple(
             (role, ObjectRevision(
                 new_ref(new_project_object_id("artifact")), Snapshot(schemas[role], _encoded(payload)),

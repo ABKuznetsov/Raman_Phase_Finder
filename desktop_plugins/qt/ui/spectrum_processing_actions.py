@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import replace
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
 import numpy as np
 
@@ -17,7 +16,7 @@ from vibrational_finder.phase_subtraction_work import (
 )
 from vibrational_finder.interface_model import phase_editor
 from vibrational_finder.plugin_api.background import BackgroundResult, MethodRef, Scalar
-from vibrational_finder.plugin_api.common import ArtifactRef, freeze_parameters
+from vibrational_finder.plugin_api.background import BASELINE_SLOT
 from vibrational_finder.plugin_host.background_history import (
     background_input_digest, spectrum_view_for_background,
 )
@@ -25,11 +24,11 @@ from vibrational_finder.processing_state import ProcessingOperation
 from vibrational_finder.services.phase_deconvolution import (
     PHASE_SUBTRACTION_METADATA, PhaseSubtractionFit, unpack_subtraction,
 )
-from vibrational_finder.services.preprocessing_service import ARPLS_METHOD
+from vibrational_finder.background_commands import native_background_choice
 from vibrational_finder.interface_model.processing import CALIBRATION_SECTION, bind_spectrum
 from vibrational_finder.apps import processing_defaults
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
-from vibrational_finder.ui.native_background_work import NativeBackgroundOutcome, NativeBackgroundRequest, NativeBackgroundWork
+from vibrational_finder.apps.numerical_processing_work import NumericalPreviewOutcome, NumericalPreviewRequest, NumericalPreviewWork
 from vibrational_finder.ui.numerical_processing_actions import NumericalProcessingActionsMixin
 from vibrational_finder.ui.phase_deconvolution_panel import PhaseDeconvolutionPanel
 from vibrational_finder.ui.preprocessing_panels import (
@@ -57,7 +56,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._processing_previous_range: list[list[float]] | None = None
         self._processing_preview_operation = None
         self._calibration_proposal = None
-        self._native_background_request: NativeBackgroundRequest | None = None
+        self._native_background_request: NumericalPreviewRequest | None = None
         self._native_background_result: BackgroundResult | None = None
         self._background_releases: BackgroundReleases | None = None
         self._phase_subtraction_preview: PhaseSubtractionFit | None = None
@@ -70,7 +69,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         )
         self.phase_subtraction_job_controller.failed_for_request.connect(self._phase_fit_failed)
         self.native_background_job_controller = AnalysisJobController(
-            NativeBackgroundWork(self._show_native_background), self, lane=self._background_lane,
+            NumericalPreviewWork(self._show_native_background), self, lane=self._background_lane,
         )
         self.native_background_job_controller.failed_for_request.connect(self._native_background_failed)
         self._init_numerical_processing()
@@ -400,11 +399,8 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         spec = panel.external_method()
         if spec is not None:
             return spec.method, dict(panel.external_parameters())
-        if panel.method() == "auto":
-            return ARPLS_METHOD, {"mode": "auto"}
-        power = panel.log10_lambda()
-        if panel.method() == "arpls" and power is not None:
-            return ARPLS_METHOD, {"mode": "arpls", "log10_lambda": power}
+        if panel.method() in ("auto", "arpls"):
+            return native_background_choice(panel.log10_lambda())
         raise ValueError("Choose a supported Background method.")
 
     def _start_native_background(self, spectrum: ObservedSpectrum, panel: BackgroundRemovalPanel) -> None:
@@ -414,14 +410,9 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._restore_native_background_plot(spectrum)
         try:
             method, parameters = self._background_choice(panel)
-            view = spectrum_view_for_background(spectrum)
-            from vibrational_finder.core.recipe_history import cursor_for
-            request = NativeBackgroundRequest(
-                id(self.document), id(self.project), self.document._generation, spectrum.id,
-                self._processing_revision(spectrum.id), background_input_digest(view), view,
-                method, freeze_parameters(parameters),
+            request = NumericalPreviewRequest.snapshot(
+                self.document, spectrum, BASELINE_SLOT, method, parameters,
                 self._ensure_background_releases() if panel.external_method() is not None else None,
-                cursor_for(self.document, spectrum.id),
             )
         except ValueError as exc:
             panel.set_native_preview(str(exc), can_apply=False)
@@ -429,19 +420,12 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._native_background_request = request
         self.native_background_job_controller.start(request)
 
-    def _processing_revision(self, spectrum_id: str) -> int:
-        profile = self.project.profile_states.get(spectrum_id)
-        return profile.processing.revision if profile is not None else 0
-
-    def _native_background_is_current(self, request: NativeBackgroundRequest) -> bool:
+    def _native_background_is_current(self, request: NumericalPreviewRequest) -> bool:
         spectrum = self.active_spectrum()
         panel = self._active_processing_panel
         if (
             request is not self._native_background_request
-            or id(self.document) != request.document_id or id(self.project) != request.project_id
-            or self.document._generation is not request.generation
-            or spectrum is None or spectrum.id != request.spectrum_id
-            or self._processing_revision(spectrum.id) != request.processing_revision
+            or not request.current(self.document, spectrum)
             or not isinstance(panel, BackgroundRemovalPanel)
             or not panel.materialized_preview()
         ):
@@ -462,7 +446,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         if hasattr(self, "_restore_plugin_layers_on_native_draw"):
             self._restore_plugin_layers_on_native_draw()
 
-    def _show_native_background(self, outcome: NativeBackgroundOutcome) -> bool:
+    def _show_native_background(self, outcome: NumericalPreviewOutcome) -> bool:
         request, result = outcome.request, outcome.result
         if request is not self._native_background_request:
             return False
@@ -500,7 +484,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         self._draw_native_background(result, preserve_view=preserve_view, preserve_x_range=preserve_x_range)
         return True
 
-    def _native_background_failed(self, request: NativeBackgroundRequest, message: str, _details: str) -> None:
+    def _native_background_failed(self, request: NumericalPreviewRequest, message: str, _details: str) -> None:
         if request is not self._native_background_request:
             return
         self._clear_native_background()
@@ -528,10 +512,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         preview_range = self.spectrum_plot.viewRange()
         try:
             operation = self._background_operation
-            self.processing_controller.commit_materialized_background(
-                spectrum.id, operation, preview=operation, expected_processing_revision=request.processing_revision,
-                expected_input_digest=request.input_digest,
-            )
+            request.commit(self.processing_controller, operation)
         except ValueError as exc:
             self._native_background_failed(request, str(exc), "")
             return
@@ -623,9 +604,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
     def _preview_axis_calibration(self, panel: TransformPanel) -> None:
         try:
             values = panel.controls.parameters()
-            proposal = frontend_processing.prepare(
-                self.document, panel.controls.section, values, ArtifactRef("processing-preview", uuid4().hex),
-            )
+            proposal = frontend_processing.prepare_calibration(self.document, values)
         except ValueError as exc:
             self._calibration_proposal = None
             panel.set_preview(None)
@@ -641,7 +620,7 @@ class SpectrumProcessingActionsMixin(NumericalProcessingActionsMixin):
         proposal = self._calibration_proposal
         if proposal is None:
             return False
-        if proposal.state != frontend_processing.stamp(self.document):
+        if not proposal.current(self.document):
             self._calibration_proposal = None
             panel = self._active_processing_panel
             panel.set_preview(None)

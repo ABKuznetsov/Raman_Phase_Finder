@@ -3,7 +3,7 @@
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QSpinBox
 
-from vibrational_finder.interface_model.processing import panel_operation, panel_parameters
+from vibrational_finder.interface_model.processing import control_parameters, panel_operation
 from vibrational_finder.ui import language as i18n
 
 
@@ -91,10 +91,8 @@ class ProcessingForm:
                 value = w.value()
                 if f.id in self._scale and f.decimals:
                     value /= self._scale[f.id]
-                if f.odd and value % 2 == 0:
-                    value += 1
             values[f.id] = value
-        return panel_parameters(self.section, values)
+        return control_parameters(self.section, values)
 
     def operation(self):
         return panel_operation(self.section, self.parameters())

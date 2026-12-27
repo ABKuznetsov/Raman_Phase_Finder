@@ -18,7 +18,7 @@ from vibrational_finder.plugin_api.ui import ActionAvailability, ActionDescripto
 
 if TYPE_CHECKING:
     from vibrational_finder.models import ObservedSpectrum
-    from vibrational_finder.services.band_detection_preview import BandDetectionPreview
+    from vibrational_finder.apps.band_detection_preview import BandDetectionPreview
 
 
 BAND_TABLE = "raman.bands.measured"
@@ -54,6 +54,19 @@ class Proposal:
     spectrum: "ObservedSpectrum | None" = None
     band_detection: "BandDetectionPreview | None" = None
     reject: Callable[[], None] | None = None
+
+    def current(self, doc):
+        return self.state == stamp(doc)
+
+
+def prepare_calibration(doc, values):
+    """Use one axis correction path for direct commands and interactive previews."""
+    from uuid import uuid4
+    from vibrational_finder.interface_model.processing import processing_section
+    from vibrational_finder.plugin_api.common import ArtifactRef
+
+    return prepare(doc, processing_section(CALIBRATION_SECTION), values,
+                   ArtifactRef("processing-preview", uuid4().hex))
 
 
 def band_table(spectrum_id, bands):
@@ -102,8 +115,8 @@ def prepare(doc, section, params, target, *, provider=None, releases=None):
     if kind in ("smooth", "bands") or provider is not None:
         from vibrational_finder.plugin_api.background import BASELINE_SLOT
         from vibrational_finder.plugin_api.processing import BAND_DETECTION_SLOT, SMOOTHING_SLOT
-        from vibrational_finder.services.band_detection_preview import BandDetectionPreview, band_detection_choice
-        from vibrational_finder.services.numerical_processing_work import (
+        from vibrational_finder.apps.band_detection_preview import BandDetectionPreview, band_detection_choice
+        from vibrational_finder.apps.numerical_processing_work import (
             NumericalPreviewRequest, NumericalPreviewWork, builtin_method,
         )
 

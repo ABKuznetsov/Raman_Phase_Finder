@@ -16,7 +16,7 @@ from vibrational_finder.plugin_api.frontend import (
     CANCEL_ANALYSIS, CANCEL_WORKFLOW, LIST_ANALYSES, LIST_WORKFLOWS, OPEN_WORKFLOW, SUMMARIZE_SPECTRUM,
 )
 from vibrational_finder.interface_model.scientific_results import (
-    RESULT_ACTIONS, RESULT_PAGE_SIZE, result_content, result_label, result_provenance,
+    RESULT_ACTIONS, result_page, result_content, result_label, result_provenance,
 )
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.workflow import ArtifactBinding
@@ -332,33 +332,20 @@ class ScientificResultsDialog(QDialog):
         self._stack.setCurrentWidget(self._table_page)
 
     def _move_table_page(self, direction: int) -> None:
-        offset = self._table_offset + direction * RESULT_PAGE_SIZE
-        if 0 <= offset < len(self._table_rows):
-            self._table_offset = offset
-            self._render_table_page()
+        self._render_table_page(direction)
 
-    def _render_table_page(self) -> None:
+    def _render_table_page(self, direction=0) -> None:
         table = self._table
-        start = self._table_offset
-        total = len(self._table_rows)
-        end = min(start + RESULT_PAGE_SIZE, total)
-        rows = self._table_rows[start:end]
+        page = result_page(self._table_rows, self._table_offset, direction)
+        self._table_offset = page.offset
         table.clearContents()
-        table.setRowCount(len(rows))
-        for row, values in enumerate(rows):
+        table.setRowCount(len(page.cells))
+        for row, values in enumerate(page.cells):
             for column, value in enumerate(values):
-                table.setItem(row, column, QTableWidgetItem("—" if value is None else str(value)))
+                table.setItem(row, column, QTableWidgetItem(value))
         table.resizeColumnsToContents()
         table.scrollToTop()
-        paginated = total > RESULT_PAGE_SIZE
-        self._previous_page.setVisible(paginated)
-        self._next_page.setVisible(paginated)
-        self._previous_page.setEnabled(start > 0)
-        self._next_page.setEnabled(end < total)
-        if not paginated:
-            caption = f"{total:,} rows"
-        elif start + 1 == end:
-            caption = f"Showing row {end:,} of {total:,}"
-        else:
-            caption = f"Showing {start + 1:,}–{end:,} of {total:,} rows"
-        self._rows_info.setText(caption)
+        for button, enabled in ((self._previous_page, page.previous), (self._next_page, page.following)):
+            button.setVisible(page.previous or page.following)
+            button.setEnabled(enabled)
+        self._rows_info.setText(page.caption)

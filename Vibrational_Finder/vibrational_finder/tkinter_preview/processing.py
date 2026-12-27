@@ -9,7 +9,7 @@ from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.interface_model.method_editor import editor_parameters, method_choices
 from vibrational_finder.interface_model.phases import PHASE_ACTIONS
-from vibrational_finder.interface_model.processing import panel_parameters, preview_parameters
+from vibrational_finder.interface_model.processing import control_parameters, preview_parameters
 from vibrational_finder.plugin_api.frontend import REFRESH_METHODS, SELECT_BAND
 
 from .language import caption, choices, heading, watch
@@ -200,7 +200,7 @@ class ProcessingPane(ttk.Frame):
                 except ValueError:
                     raise ValueError(f"{tr(f.label)} — {tr('Invalid value')}") from None
             values[f.id] = value
-        return panel_parameters(self.section, values)
+        return control_parameters(self.section, values)
 
     def _run(self):
         if self.provider is not None:

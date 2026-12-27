@@ -9,9 +9,7 @@ from . import processing_defaults, storage_settings as storage
 from .interface_settings import InterfaceSettings, SCALE_LABELS
 from vibrational_finder import component_updates as updates
 from vibrational_finder.component_store import RUNNING
-from vibrational_finder.core.app_paths import app_data_root
 from vibrational_finder.interface_model import shortcuts
-from vibrational_finder.interface_model.plugin_permissions import permission_labels
 from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.interface_model.plot_appearance import PLOT_APPEARANCE, appearance_form_values
@@ -22,10 +20,7 @@ from vibrational_finder.plot_export.options import PlotExportFormat, PlotExportO
 from vibrational_finder.plot_export.preferences import (
     EXPORT_DEFAULT, label_language, read_publication_preferences, save_publication_preferences,
 )
-from vibrational_finder.plugins.package_store import (
-    BACKGROUND_WORKER_RUNTIME, PluginStore, read_installed_package, read_installed_manifest,
-)
-from vibrational_finder.plugins.permissions import PermissionStore, TRUSTED_PYTHON
+from .plugin_access import Access, plugin_access
 
 
 @dataclass(frozen=True)
@@ -91,69 +86,6 @@ def plot_fields():
             group += " axis"
         yield Field(key, "Show grid" if key == "grid_visible" else f.label, f.default,
                     f.bounds, f.choices, "General" if key in _QUICK else group, f.color)
-
-
-@dataclass
-class Access:
-    store: object
-    entry: object
-    info: object
-    initial: dict
-    values: dict
-    labels: dict
-    notice: str
-
-    @classmethod
-    def load(cls, store, entry):
-        info = read_installed_manifest(entry.path)
-        if (info.id, info.version) != (entry.id, entry.version):
-            raise ValueError(tr("The selected plugin has changed."))
-        policy = PermissionStore(store.root)
-        scope, = info.permissions
-        labels = {scope: tr("Allow Python code for this build" if scope == TRUSTED_PYTHON
-                            else "Allow ranking Match candidates")}
-        values = {scope: policy.allowed(info.identity, scope)}
-        grants = policy.allowed_contributions(info.identity)
-        for key, label in permission_labels(info).items():
-            labels[key] = label
-            values[key] = key in grants
-        notice = (tr("Only trust code you have reviewed. Python plugins can access your files and network. These controls are not a sandbox.")
-                  if scope == TRUSTED_PYTHON else "")
-        return cls(store, entry, info, values.copy(), values, labels, notice)
-
-    def verify(self):
-        if self.entry not in self.store.installed() or read_installed_package(self.entry.path)[0].identity != self.info.identity:
-            raise ValueError(tr("The selected plugin has changed."))
-        if self.initial != Access.load(self.store, self.entry).initial:
-            raise ValueError(tr("Permissions changed. Reopen settings."))
-
-    def apply(self):
-        self.verify()
-        policy = PermissionStore(self.store.root)
-        identity = self.info.identity
-        scope, = self.info.permissions
-        if not self.values[scope]:
-            policy.set_allowed(identity, scope, False)
-        policy.set_allowed_contributions(identity, {k: self.values[k] for k in self.initial if k != scope})
-        if self.values[scope]:
-            policy.set_allowed(identity, scope, True)
-        self.initial = self.values.copy()
-
-
-def plugin_access():
-    root = app_data_root()
-    result = {}
-    for store in (PluginStore(root / "plugins"),
-                  PluginStore(root / "plugin-workers/background-v1", runtime=BACKGROUND_WORKER_RUNTIME)):
-        for entry in store.installed():
-            try:
-                access = Access.load(store, entry)
-                result[f"{entry.id} · {entry.version}"] = access
-            except ERRORS as exc:
-                result[entry.id] = str(exc)
-    result["Raman · Qt"] = tr("Bundled component. No additional permissions required.")
-    result[tr("Russian language")] = tr("Bundled component. No additional permissions required.")
-    return result
 
 
 class ProgramSettings(InterfaceSettings):

@@ -119,6 +119,20 @@ def bind_spectrum(section, x, y):
     return section
 
 
+def odd_window(value):
+    return max(3, int(value)) | 1
+
+
+def control_parameters(section, values):
+    """Snap intermediate widget positions. Commands still require exact odd widths."""
+    values = dict(values)
+    for field in section.fields:
+        value = values.get(field.id)
+        if field.odd and type(value) is int and field.minimum <= value <= field.maximum:
+            values[field.id] = odd_window(value)
+    return panel_parameters(section, values)
+
+
 def panel_parameters(section, values):
     """Validate raw host input. Hidden controls cannot change the effective method."""
     if values.keys() - {f.id for f in section.fields}:

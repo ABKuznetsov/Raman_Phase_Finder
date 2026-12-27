@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem
 from vibrational_finder.ui.language import caption, tr, watch
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.project_series import ProjectSeries
+from vibrational_finder.interface_model.project_tree_edit import MeasurementTree, matching_rows
 
 
 class ProjectTree(QTreeWidget):
@@ -36,6 +37,7 @@ class ProjectTree(QTreeWidget):
             "Double click a spectrum to show only it.", "setToolTip"
         )
         self._updating = False
+        self._tree_model = MeasurementTree((), ())
         self._checked_ids: set[str] = set()
         self._spectrum_order: list[str] = []
         self._spectrum_items: dict[str, QTreeWidgetItem] = {}
@@ -75,18 +77,16 @@ class ProjectTree(QTreeWidget):
         root = QTreeWidgetItem([project_name])
         root.setData(0, Qt.ItemDataRole.UserRole, ("project", project_id))
         self.addTopLevelItem(root)
-        parent_by_spectrum: dict[str, QTreeWidgetItem] = {}
+        self._tree_model = MeasurementTree(self._spectrum_order, ((g.id, g.spectrum_ids) for g in series))
         for group in series:
             series_item = QTreeWidgetItem([group.name])
             series_item.setData(0, Qt.ItemDataRole.UserRole, ("series", group.id))
             series_item.setFlags(series_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             self._series_items[group.id] = series_item
             root.addChild(series_item)
-            for spectrum_id in group.spectrum_ids:
-                parent_by_spectrum.setdefault(spectrum_id, series_item)
         no_series = None
         for number, spectrum_id in enumerate(self._spectrum_order, 1):
-            parent = parent_by_spectrum.get(spectrum_id)
+            parent = self._series_items.get(self._tree_model.parents.get(spectrum_id))
             if parent is None:
                 if no_series is None:
                     no_series = QTreeWidgetItem()
@@ -232,24 +232,19 @@ class ProjectTree(QTreeWidget):
         visit(root)
 
     def _refresh_series_check_states(self) -> None:
-        from vibrational_finder.interface_model.label_input import spectrum_caption
-        names = dict(self._series_names)
-        number = 0
-        for key in self._spectrum_order:
+        names = {key: item.data(0, Qt.ItemDataRole.UserRole + 2) for key, item in self._spectrum_items.items()}
+        for key, label in self._tree_model.labels(self._checked_ids, names):
             item = self._spectrum_items[key]
-            visible = key in self._checked_ids
-            number += visible
-            item.setText(0, spectrum_caption(number if visible else 0, item.data(0, Qt.ItemDataRole.UserRole + 2)))
-        for key, item in self._series_items.items():
-            states = [item.child(index).checkState(0) for index in range(item.childCount())]
-            if not states or all(state == Qt.CheckState.Unchecked for state in states):
-                state = Qt.CheckState.Unchecked
-            elif all(state == Qt.CheckState.Checked for state in states):
-                state = Qt.CheckState.Checked
-            else:
-                state = Qt.CheckState.PartiallyChecked
-            item.setText(0, f"{names[key]}  ({states.count(Qt.CheckState.Checked)}/{len(states)})")
-            item.setCheckState(0, state)
+            if item.text(0) != label:
+                item.setText(0, label)
+        states = (Qt.CheckState.Unchecked, Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked)
+        for key, name in self._series_names:
+            item = self._series_items[key]
+            label, state = self._tree_model.series_row(key, name, self._checked_ids)
+            if item.text(0) != label:
+                item.setText(0, label)
+            if item.checkState(0) != states[state]:
+                item.setCheckState(0, states[state])
 
     def _on_item_changed(self, item: QTreeWidgetItem, _column: int) -> None:
         if self._updating:
@@ -282,7 +277,29 @@ class ProjectTree(QTreeWidget):
         elif data and data[0] == "project" and not self._updating:
             self.project_selected.emit()
 
+    def find_measurement(self, query):
+        rows = [(("series", key), name) for key, name in self._series_names]
+        rows.extend((("spectrum", key), self._spectrum_items[key].data(0, Qt.ItemDataRole.UserRole + 2))
+                    for key in self._spectrum_order)
+        matches = matching_rows(rows, query, self.current_object())
+        if matches:
+            kind, key = matches[0]
+            item = (self._series_items if kind == "series" else self._spectrum_items)[key]
+            self.scrollToItem(item)
+            self.setCurrentItem(item)
+        return bool(matches)
+
     def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        from PySide6.QtGui import QKeySequence
+        from PySide6.QtWidgets import QInputDialog
+        if event.matches(QKeySequence.StandardKey.Find):
+            query, ok = QInputDialog.getText(self, tr("Data"), tr("Name"), text=getattr(self, "_query", ""))
+            if ok and query.strip():
+                self._query = query
+                if not self.find_measurement(query):
+                    from PySide6.QtWidgets import QApplication
+                    QApplication.beep()
+            return
         current = self.currentItem()
         data = current.data(0, Qt.ItemDataRole.UserRole) if current is not None else None
         if data:

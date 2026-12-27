@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from importlib.util import find_spec
 from .label_input import ask_caption
-from vibrational_finder.interface_model.label_input import spectrum_caption
+from vibrational_finder.interface_model.project_tree_edit import frontend_tree, matching_rows
 from os.path import lexists
 import tkinter as tk
 from pathlib import Path
@@ -460,6 +460,8 @@ class RamanDesktop:
         self.tree.bind("<ButtonRelease-1>", self._open_tree_map, add="+")
         self.tree.bind("<Double-1>", self._open_tree_result)
         self.tree.bind("<Button-3>", self._tree_menu_at)
+        self.tree.bind("<Command-f>" if self.tree.tk.call("tk", "windowingsystem") == "aqua" else "<Control-f>",
+                       self._find_measurement)
         self.tree.bind("<F2>", lambda _: self._tree_key(Command.RENAME_ITEM))
         self.tree.bind("<Delete>", lambda _: self._tree_key(Command.DELETE_ITEM))
         self.tree.bind("<space>", lambda _: self._toggle(self.tree.focus()))
@@ -600,6 +602,22 @@ class RamanDesktop:
             self.raman_maps(self._map_indices[iid])
             return "break"
 
+    def _find_measurement(self, _event):
+        query = simpledialog.askstring(tr("Data"), tr("Name"), parent=self.root,
+                                       initialvalue=getattr(self, "_tree_query", ""))
+        if query and query.strip():
+            self._tree_query = query
+            rows = ((iid, node.name) for iid, node in self._tree_items.items()
+                    if node.target.kind in ("series", "spectrum"))
+            found = matching_rows(rows, query, self.tree.focus())
+            if found:
+                self.tree.see(found[0])
+                self.tree.focus(found[0])
+                self.tree.selection_set(found[0])
+            else:
+                self.tree.bell()
+        return "break"
+
     def _render_tree(self, title, spectra):
         workspace = self.view.workspace
         groups = workspace.series if workspace else ()
@@ -608,14 +626,27 @@ class RamanDesktop:
         project = next((node for node in self.view.project_tree if node.target.kind == "project"), None)
         from vibrational_finder.interface_model.scientific_results import spectrum_result_groups
         results = spectrum_result_groups(self.view.scientific_results)
-        key = title, spectra, groups, results, self.view.map_series, checked, tuple((n.target, n.name) for n in nodes.values()), tr("No series")
+        key = title, spectra, groups, results, self.view.map_series, tuple((n.target, n.name) for n in nodes.values()), tr("No series")
         if key == self._rendered_tree:
+            if checked != self._tree_checked:
+                model = frontend_tree(self.view)
+                names = {node.target.id: node.name for node in nodes.values() if node.target.kind == "spectrum"}
+                changes = [(f"spectrum:{uid}", label, int(uid in checked))
+                           for uid, label in model.labels(checked, names)]
+                changes.extend((f"series:{g.id}", *model.series_row(g.id, g.name, checked)) for g in groups)
+                for iid, label, check in changes:
+                    if label != self._row_labels[iid]:
+                        self._row_labels[iid] = label
+                        old = self._tree_items[iid]
+                        self.tree.item(iid, text=("✎ " if old.note else "") + label, image=self._checks[check])
+                self._tree_checked = checked
             for iid, old in self._tree_items.items():
                 node = nodes[old.target]
                 if node.note != old.note:
                     self._tree_items[iid] = node
                     self.tree.item(iid, text=("✎ " if node.note else "") + self._row_labels[iid])
             return
+        self._tree_checked = checked
         self._rendered_tree = key
         previous = self._tree_items.get("project")
         same_project = project is not None and previous is not None and previous.target == project.target
@@ -634,31 +665,29 @@ class RamanDesktop:
         group = self.tree.insert("", "end", text=title, open=expanded.get("project", True), iid="project")
         if project is not None:
             self._tree_items[group] = project
-        parents = {}
+        model = frontend_tree(self.view)
         for item in groups:
             iid = f"series:{item.id}"
-            count = len(set(item.members).intersection(checked))
-            state = 0 if not count else 1 if count == len(item.members) else 2
-            self.tree.insert(group, "end", text=f"{item.name}  ({count}/{len(item.members)})",
+            label, state = model.series_row(item.id, item.name, checked)
+            self.tree.insert(group, "end", text=label,
                              image=self._checks[state], open=expanded.get(iid, True), iid=iid)
             target = self._series_refs[iid] = ArtifactRef("series", item.id)
             if target in nodes:
                 self._tree_items[iid] = nodes[target]
-            parents.update(dict.fromkeys(item.members, iid))
         unassigned = None
-        number = 0
+        labels = dict(model.labels(checked, {n.target.id: n.name for n in nodes.values() if n.target.kind == "spectrum"}))
         for row in spectra.rows if spectra else ():
             if row.target is None:
                 continue
-            parent = parents.get(row.target.id)
+            parent = model.parents.get(row.target.id)
+            if parent:
+                parent = f"series:{parent}"
             if not parent:
                 if not unassigned:
                     unassigned = self.tree.insert(group, "end", text=tr("No series"), iid="no-series",
                                                   open=expanded.get("no-series", True))
                 parent = unassigned
-            visible = row.target.id in checked
-            number += visible
-            iid = self.tree.insert(parent, "end", text=spectrum_caption(number if visible else 0, row.cells[0] or "Spectrum"),
+            iid = self.tree.insert(parent, "end", text=labels[row.target.id],
                                    image=self._checks[row.target.id in checked], iid=f"spectrum:{row.target.id}",
                                    open=expanded.get(f"spectrum:{row.target.id}", False))
             self._targets[iid] = row.target

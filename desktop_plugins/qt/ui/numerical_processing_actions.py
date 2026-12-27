@@ -11,10 +11,10 @@ from vibrational_finder.plugin_host.background_history import background_input_d
 from vibrational_finder.plugin_host.smoothing_history import MaterializedSmoothing
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
 from vibrational_finder.ui.band_workspace import BandWorkspace
-from vibrational_finder.services.band_detection_preview import (
+from vibrational_finder.apps.band_detection_preview import (
     BandDetectionPreview, band_detection_choice, band_request_is_current, validate_band_request,
 )
-from vibrational_finder.services.numerical_processing_work import (
+from vibrational_finder.apps.numerical_processing_work import (
     builtin_method,
     NumericalPreviewOutcome, NumericalPreviewRequest, NumericalPreviewWork,
 )
@@ -106,10 +106,7 @@ class NumericalProcessingActionsMixin:
         panel = self._numerical_preview_panel
         if (
             request is not self._numerical_preview_request or panel is None or panel is not self._active_processing_panel
-            or spectrum is None or spectrum.id != request.spectrum_id or spectrum.kind is not request.kind
-            or self.document._generation is not request.generation
-            or self._processing_revision(spectrum.id) != request.processing_revision
-            or (request.document_revision is not None and request.document_revision != self.document.revision)
+            or not request.current(self.document, spectrum)
             or (isinstance(panel, BandWorkspace) and panel.current_spectrum_id != spectrum.id)
         ):
             return False

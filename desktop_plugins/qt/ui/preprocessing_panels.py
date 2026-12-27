@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vibrational_finder.interface_model.processing import odd_window, processing_section
 from vibrational_finder.ui import language as i18n
-from vibrational_finder.interface_model.processing import processing_section
 from vibrational_finder.ui.processing_form import ProcessingForm
 from vibrational_finder.ui.wrapping_layout import WrappingLayout
 from vibrational_finder.plugin_api.background import MethodRef
@@ -69,12 +69,6 @@ def preprocessing_panel_style(dark: bool = False) -> str:
         f"QSlider::handle:horizontal {{ width: 15px; margin: -5px 0; border-radius: 7px; background: {hover}; }}"
         f"QSlider::tick:horizontal {{ background: {tick}; width: 1px; }}"
     )
-
-
-class _OddWindowMixin:
-    def _odd(self, value: int) -> int:
-        value = max(3, int(value))
-        return value if value % 2 else value + 1
 
 
 class _SliderRow(QWidget):
@@ -138,7 +132,7 @@ class _PanelButtonsMixin:
         return row
 
 
-class SmoothPanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
+class SmoothPanel(QWidget, _PanelButtonsMixin):
     previewRequested = Signal()
     applyRequested = Signal()
     cancelRequested = Signal()
@@ -151,7 +145,7 @@ class SmoothPanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
         self.setObjectName("preprocessingPanel")
         self.controls = ProcessingForm(section or processing_section("smooth"), slider=_SliderRow,
                                        sliders=("window", "gaussian_sigma"),
-                                       defaults={"window": self._odd(default_window)} if default_window else None)
+                                       defaults={"window": odd_window(default_window)} if default_window else None)
         fields = self.controls.widgets
         self._method, self._window = fields["method"], fields["window"]
         self._native_method_count = self._method.count()
@@ -242,7 +236,7 @@ class SmoothPanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
             self._ok_button.setEnabled(can_apply)
 
     def window_size(self) -> int:
-        return self._odd(self._window.value())
+        return odd_window(self._window.value())
 
     def polyorder(self) -> int:
         return int(self._polyorder.currentData())
@@ -394,7 +388,7 @@ class BackgroundRemovalPanel(QWidget, _PanelButtonsMixin):
         return int(self._floor.value())
 
 
-class DespikePanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
+class DespikePanel(QWidget, _PanelButtonsMixin):
     previewRequested = Signal()
     applyRequested = Signal()
     cancelRequested = Signal()
@@ -439,7 +433,7 @@ class DespikePanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
         return int(self._max_width.currentData())
 
     def median_window(self) -> int:
-        return self._odd(self._median_window.value())
+        return odd_window(self._median_window.value())
 
     def passes(self) -> int:
         return max(1, int(self._passes.currentData()))

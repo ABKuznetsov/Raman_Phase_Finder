@@ -270,28 +270,64 @@ def lookup(part):
     return best
 
 
-def update_cli(*, install, keep_previous=None):
-    """Use the same version selection, verification and rollback store as both desktops."""
-    current = store.selected("shell")
-    offer = lookup("shell")
+def update_decision(part, action, offer, confirm, ask_keep):
+    """Return retention choice, or None when the user cancels."""
+    if part not in ("shell", "core") or action not in ("install", "rollback", "reset"):
+        raise ValueError("Invalid component action.")
+    if action != "install":
+        return True if confirm(confirmation(action)) else None
+    if isinstance(offer, Release) and offer.pin.part == part:
+        question = retention_question(part)
+        return ask_keep(question) if question else True
+    if part == "shell" and isinstance(offer, Installer):
+        return True
+    raise ValueError("Check for updates again.")
+
+
+def apply_update(part, action, offer, keep_previous):
+    if part not in ("shell", "core") or type(keep_previous) is not bool:
+        raise ValueError("Invalid component choice.")
+    if action == "rollback":
+        rollback(part)
+    elif action == "reset":
+        store.change(part, action)
+    elif action == "install" and isinstance(offer, Release) and offer.pin.part == part:
+        offer.install(keep_previous=keep_previous)
+    elif action == "install" and part == "shell" and isinstance(offer, Installer):
+        offer.install()
+    else:
+        raise ValueError("Check for updates again.")
+
+
+def update_cli(*, install, keep_previous=None, part="shell"):
+    """Use the same checks, retention policy and installer as both desktops."""
+    if part not in ("shell", "core"):
+        raise ValueError("Unknown component.")
+    current = store.selected(part)
+    offer = lookup(part)
+    label = "Raman" if part == "shell" else title(part)
     if offer is None:
-        print(f"Raman {current} is up to date.")
+        print(f"{label} {current} is up to date.")
         return 0
     native = isinstance(offer, Installer)
     name = offer.asset.name if native else offer.pin.name
-    print(f"Raman {HOST_VERSION if native else current} -> {name}")
+    print(f"{label} {HOST_VERSION if native else current} -> {name}")
     if install:
         if not (host_root() / "toolkit/components.json").is_file():
             raise ValueError("Run the update from an installed copy of Raman.")
-        if native:
-            offer.install()
-        else:
-            question = retention_question("shell")
-            if question and keep_previous is None and sys.stdin and sys.stdin.isatty():
+
+        def ask_keep(question):
+            if keep_previous is not None:
+                return keep_previous
+            if sys.stdin and sys.stdin.isatty():
                 print(question + " [Y/n]", file=sys.stderr, flush=True)
-                keep_previous = input().strip().casefold() not in ("no", "n", "н", "нет")
-            offer.install(keep_previous=keep_previous is not False)
-        print("Confirm installation in your system." if native else "Restart Raman to use the updated shell.")
+                return input().strip().casefold() not in ("no", "n", "н", "нет")
+            return True
+
+        keep = update_decision(part, "install", offer, None, ask_keep)
+        if keep is not None:
+            apply_update(part, "install", offer, keep)
+            print("Confirm installation in your system." if native else f"Restart Raman to use the updated {part}.")
     return 0
 
 
@@ -429,6 +465,14 @@ class Controller:
             self.generation += 1
             self.pending.clear()
 
+    def activate(self, part, action, confirm, ask_keep):
+        if self.busy or self.pending or not self.installed:
+            return
+        offer = self.offers.get(part)
+        keep = update_decision(part, action, offer, confirm, ask_keep)
+        if keep is not None and offer is self.offers.get(part):
+            self.change(part, action, keep_previous=keep)
+
     def change(self, part, action, *, keep_previous=True):
         if self.busy or self.pending or not self.installed:
             return
@@ -440,15 +484,7 @@ class Controller:
         result = SimpleQueue()
         def work():
             try:
-                if action == "install":
-                    if isinstance(offer, Release):
-                        offer.install(keep_previous=keep_previous)
-                    else:
-                        offer.install()
-                elif action == "rollback":
-                    rollback(part)
-                else:
-                    store.change(part, action)
+                apply_update(part, action, offer, keep_previous)
                 result.put("")
             except Exception as exc:
                 result.put(_error(exc))

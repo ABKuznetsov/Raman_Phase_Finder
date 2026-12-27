@@ -83,7 +83,7 @@ def submit(host, command):
     return view
 
 
-def run(project, steps, output=None):
+def run(project, steps, output=None, *, find=None):
     if project.suffix.lower() not in PROJECT_SUFFIXES or not project.is_file():
         raise ValueError("Choose an existing Raman project.")
     if output and (output.exists() or output.suffix.lower() not in PROJECT_SUFFIXES):
@@ -103,10 +103,19 @@ def run(project, steps, output=None):
                 raise ValueError(f"Step {i}: {exc}") from exc
         if output:
             view = submit(host, api.FrontendCommand(api.SAVE_PROJECT, view.revision, selected_paths=(str(output),)))
+        from vibrational_finder.interface_model.project_tree_edit import frontend_tree
+        tree = frontend_tree(view)
+        checked = view.workspace.checked if view.workspace else frozenset()
+        nodes = view.project_tree
+        if find is not None:
+            from vibrational_finder.interface_model.project_tree_edit import matching_rows
+            nodes = matching_rows(((node, node.name) for node in nodes if node.target.kind in ("series", "spectrum")), find)
         return dict(project=str(output or project), completed=len(steps),
+                    series=[dict(id=group, members=list(members), checked=tree.counts(group, checked)[0])
+                            for group, members in tree.members.items()],
                     actions=sorted({a.id for a in view.actions if a.id in LOCAL_ACTIONS}),
                     processing=[p.key for p in view.processing_panels if p.preview_available],
-                    tree=[dict(kind=t.target.kind, id=t.target.id, name=t.name, **({"note": t.note} if t.note else {})) for t in view.project_tree],
+                    tree=[dict(kind=t.target.kind, id=t.target.id, name=t.name, **({"note": t.note} if t.note else {})) for t in nodes],
                     results=[dict(kind=a.ref.kind, id=a.ref.id) for a in view.scientific_results])
 
 
@@ -115,9 +124,10 @@ def main(argv):
     parser.add_argument("project", type=Path)
     parser.add_argument("--step", type=json.loads, action="append", default=[], help="JSON command, repeatable")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--find", help="Filter series and spectra by name")
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(run(args.project, args.step, args.output), ensure_ascii=False, allow_nan=False))
+        print(json.dumps(run(args.project, args.step, args.output, find=args.find), ensure_ascii=False, allow_nan=False))
     except (OSError, ValueError, TypeError) as exc:
         parser.error(str(exc))
     return 0

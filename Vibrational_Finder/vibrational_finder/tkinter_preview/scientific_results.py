@@ -4,9 +4,10 @@ import tkinter as tk
 from tkinter import filedialog, simpledialog, ttk
 
 from vibrational_finder.interface_model.language import tr
+from vibrational_finder.apps.frontend_workflows import saved_inputs
 from vibrational_finder.interface_model.method_editor import editor_parameters
 from vibrational_finder.interface_model.scientific_results import (
-    CAPTURE_OPERATIONS, RESULT_ACTIONS, RESULT_PAGE_SIZE, result_content, result_label, result_provenance,
+    CAPTURE_OPERATIONS, RESULT_ACTIONS, result_page, result_content, result_label, result_provenance,
 )
 from vibrational_finder.plugin_api.frontend import (
     CANCEL_ANALYSIS, CANCEL_WORKFLOW, LIST_ANALYSES, LIST_WORKFLOWS, OPEN_WORKFLOW, RUN_ANALYSIS, RUN_WORKFLOW,
@@ -54,8 +55,9 @@ class CalculationInputs(simpledialog.Dialog):
         self.error.configure(text="")
         self.inputs.columnconfigure(1, weight=1)
         for row, port in enumerate(choice.inputs):
-            options = [item for item in self.artifacts if item.ref.kind == port.artifact_kind]
-            labels = [f"{i + 1}. {result_label(item)}" for i, item in enumerate(options)]
+            choices = saved_inputs(self.artifacts, port)
+            labels = [label for label, _ in choices]
+            options = [item for _, item in choices]
             ttk.Label(self.inputs, text=f"{port.name} ({port.artifact_kind})").grid(row=row, sticky="w", padx=(0, 8))
             combo = _combo(self.inputs, labels)
             combo.grid(row=row, column=1, sticky="ew")
@@ -208,15 +210,14 @@ class ScientificResultsWindow(tk.Toplevel):
             self.scalar.pack(fill="both", expand=True)
 
     def _page(self, direction):
-        rows = self._content.rows
-        self._offset += direction * RESULT_PAGE_SIZE
-        end = min(self._offset + RESULT_PAGE_SIZE, len(rows))
+        page = result_page(self._content.rows, self._offset, direction)
+        self._offset = page.offset
         self.table.delete(*self.table.get_children())
-        for row in rows[self._offset:end]:
-            self.table.insert("", "end", values=["—" if value is None else value for value in row])
-        self.range.configure(text=f"{self._offset + 1 if rows else 0}–{end} / {len(rows)}")
-        self.previous.state(["!disabled" if self._offset else "disabled"])
-        self.next.state(["!disabled" if end < len(rows) else "disabled"])
+        for row in page.cells:
+            self.table.insert("", "end", values=row)
+        self.range.configure(text=page.caption)
+        self.previous.state(["!disabled" if page.previous else "disabled"])
+        self.next.state(["!disabled" if page.following else "disabled"])
 
     def _enable(self):
         actions = {item.id for item in self.view.actions}

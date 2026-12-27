@@ -14,6 +14,18 @@ from vibrational_finder.plugins import RegisteredContribution
 _OVERRIDABLE = {MATCH_SLOT, GAIN_SLOT, TRANSFORM_SLOT}
 
 
+def saved_inputs(artifacts, port):
+    from vibrational_finder.interface_model.scientific_results import result_label
+    return tuple((f"{index}. {result_label(item)} · {item.method.plugin_id}", item)
+                 for index, item in enumerate(artifacts, 1) if item.ref.kind == port.artifact_kind)
+
+
+def open_recipe(path, runtime):
+    from vibrational_finder.io.workflow_recipe import read_workflow_recipe
+    definition = read_workflow_recipe(path.absolute())
+    return WorkflowSelection.from_definition(definition, definition.label, methods=recipe_methods(definition, runtime))
+
+
 def recipe_methods(definition, runtime):
     if not any(step.slot in _OVERRIDABLE for step in definition.steps):
         return ()
@@ -67,7 +79,8 @@ class WorkflowSelection:
 
     def prepare(self, runtime, targets, overrides=()):
         ports = self.choice.inputs
-        if len(ports) != len(targets) or any(port.artifact_kind != ref.kind for port, ref in zip(ports, targets)):
+        if len(ports) != len(targets) or any(not isinstance(ref, ArtifactRef) or port.artifact_kind != ref.kind
+                                               for port, ref in zip(ports, targets)):
             raise ValueError("Choose a saved result of the declared type for every workflow input.")
         bindings = tuple(ArtifactBinding(port.name, ref) for port, ref in zip(ports, targets, strict=True))
         definition = apply_recipe_overrides(self.definition, self.choice.steps, overrides)

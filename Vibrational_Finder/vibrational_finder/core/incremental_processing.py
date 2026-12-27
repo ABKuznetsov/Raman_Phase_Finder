@@ -47,6 +47,9 @@ def _fingerprint(data: bytes):
 
 
 def _environment(slot: str):
+    if slot == "intensity_summary":
+        # The scalar/table reducer needs only Python and Core.
+        return _fingerprint(_encode([APP_VERSION, CORE_VERSION, sys.version]))
     import numpy
     try:
         import scipy

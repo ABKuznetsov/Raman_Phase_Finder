@@ -110,6 +110,26 @@ class ResultContent:
     rows: tuple[tuple[Scalar | None, ...], ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class ResultPage:
+    offset: int
+    cells: tuple[tuple[str, ...], ...]
+    caption: str
+    previous: bool
+    following: bool
+
+
+def result_page(rows, offset=0, direction=0):
+    """Format only visible cells. Raw results retain types and numerical precision."""
+    total = len(rows)
+    last = max(0, total - 1) // RESULT_PAGE_SIZE
+    start = min(last, max(0, offset // RESULT_PAGE_SIZE + direction)) * RESULT_PAGE_SIZE
+    end = min(start + RESULT_PAGE_SIZE, total)
+    cells = tuple(tuple("—" if value is None else str(value) for value in row)
+                  for row in rows[start:end])
+    return ResultPage(start, cells, f"{start + 1 if total else 0}–{end} / {total}", start > 0, end < total)
+
+
 def _column(label, unit):
     return f"{label} [{unit}]" if unit else label
 

@@ -29,6 +29,7 @@ class RecipeHistory:
             Path(base) / "journal", "recipe", history_host=resource_host()))
         self.events = self.session.subscribe()
         self.queue = self.session.preview_queue()
+        self._active_request = None
         self.lock = Lock()
         self.pending = None
         self.operations = {}
@@ -70,28 +71,41 @@ class RecipeHistory:
         with self.lock:
             if self.revision != revision:
                 raise ValueError("The processing input changed.")
+            request = self.queue.request(work, memory_bytes=4096 + 32 * count)
+            self._active_request = request
             self.pending = None
-            self.queue.request(work, memory_bytes=4096 + 32 * count)
-            deadline = monotonic() + 30
 
-            try:
-                while True:
-                    checkpoint()
+        # Let another slider update supersede work in Core's LatestPreview.
+        # An older caller must never poll or cancel its successor.
+        deadline = monotonic() + 30
+        try:
+            while not stop.is_set():
+                checkpoint()
+                with self.lock:
+                    if request != self._active_request or revision != self.revision:
+                        raise JobCancelled()
                     reply = self.queue.poll()
                     if reply is not None:
                         if reply.error:
                             raise ValueError(reply.error)
                         self.pending = prepared[0], reply.value
+                        self._active_request = None
                         return prepared[0]
                     if not self.queue.busy:
                         raise JobCancelled()
-                    if monotonic() > deadline:
-                        raise ValueError("Preview timed out. Retry when resources are available.")
-                    if stop.wait(.005):
-                        raise JobCancelled()
-            except BaseException:
-                self.queue.cancel()
-                raise
+                if monotonic() > deadline:
+                    raise ValueError("Preview timed out. Retry when resources are available.")
+                stop.wait(.005)
+            raise JobCancelled()
+        finally:
+            with self.lock:
+                if request == self._active_request:
+                    self._cancel_active()
+
+    def _cancel_active(self):
+        if self._active_request is not None:
+            self._active_request = None
+            self.queue.cancel()
 
     def reject(self, operation):
         if operation is None:
@@ -101,6 +115,7 @@ class RecipeHistory:
                 self._discard()
 
     def _discard(self):
+        self._cancel_active()
         if self.pending is not None:
             self.queue.reject(self.pending[1])
             self.pending = None

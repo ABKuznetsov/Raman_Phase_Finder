@@ -109,16 +109,15 @@ class UpdateDialog(QDialog):
             self.reject()
             self.parent()._show_plugin_manager(browse=True)
             return
-        if action == "install" or QMessageBox.question(self, title(part), updates.confirmation(action)) == QMessageBox.Yes:
-            keep = True
-            if action == "install" and isinstance(self.controller.offers.get(part), updates.Release):
-                if question := updates.retention_question(part):
-                    reply = QMessageBox.question(self, title(part), question,
-                                                 QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
-                    if reply == QMessageBox.Cancel:
-                        return
-                    keep = reply == QMessageBox.Yes
-            self.controller.change(part, action, keep_previous=keep)
+
+        def ask_keep(question):
+            reply = QMessageBox.question(self, title(part), question,
+                                         QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
+            return None if reply == QMessageBox.Cancel else reply == QMessageBox.Yes
+
+        self.controller.activate(part, action,
+                                 lambda question: QMessageBox.question(self, title(part), question) == QMessageBox.Yes,
+                                 ask_keep)
 
     def reject(self):
         if not self.controller.busy:

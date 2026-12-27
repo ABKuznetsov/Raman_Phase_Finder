@@ -12,14 +12,14 @@
 
 **Choose Full if you’re unsure.** It includes Python, the Qt interface and the scientific libraries, so you can install them offline without setting up a Python environment yourself.
 
-- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Full.pkg) · 345 MiB · macOS 14+
+- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Full.pkg) · 345 MiB · macOS 14+
 - [Windows x64 · 1.1.0 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe) · 297 MB
 
 ### Light — for experienced users
 
 Choose Light for a smaller download if you already have a compatible Sci environment or prefer to install only the packages you need. You can use Tk offline. Missing Qt and scientific libraries may require an internet connection.
 
-- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Light.pkg) · 30 MiB · macOS 11+
+- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Light.pkg) · 30 MiB · macOS 11+
 - [Windows x64 · 1.1.0 Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) · 29 MB
 
 ### Linux
@@ -28,7 +28,7 @@ Choose Light for a smaller download if you already have a compatible Sci environ
 
 ### Updates and plugins
 
-**[Shell 1.1.2](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.2)** adds project notes, 2D and 3D maps and faster reference indexing. Back up your projects. Install Scientific Core 0.2.1b7 or later before the shell update. Restart after each update.
+**[Shell 1.1.3](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.3)** adds measurement tree search, selective summary verification and shared workflows across Qt, Tk and CLI. Back up your projects. Install Scientific Core 0.2.1b8 or later before the shell update. Restart after each update.
 
 - [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Included in both Windows installers.
 - [Deconvolution 0.1.1 (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-deconvolution/plugin.zip) · Requires NumPy and SciPy.
@@ -110,14 +110,14 @@ On Windows 10 version 1809 or later or Windows 11, run the x64 installer and app
 
 **Updating an existing installation**
 
-- **1.0.6 or later** — Save your project, choose **Help → Check for updates**, update Scientific Core to 0.2.1b7 or later, restart, then install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
+- **1.0.6 or later** — Save your project, choose **Help → Check for updates**, update Scientific Core to 0.2.1b8 or later, restart, then install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
 - **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) directly or use the existing updater to reach 1.0.6, then check for updates again. Version 1.0.0 requires a manual installation.
 - **DFT → Raman** — After a shell update, open the Plugin Center and check for plugin updates. You can also install [plugin.zip](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) from a file. Enable the plugin and review its permissions. In the DFT → Raman tab, open published results to view the modes, compare a profile with a measurement and save a reference to your library or an RREF file. Bond-model intensities are estimates.
 - **Additional libraries** — WURM, Oulu CRD and OpenSpecy are available through the additional libraries plugin.
 
 ### macOS
 
-Both unsigned packages include Python 3.12, Tk, Scientific Core 0.2.1b7, Russian translations, the Qt interface and DFT → Raman 0.1.4. Deconvolution 0.1.1 is also included as a separate ZIP. Enable optional plugins in the Plugin Center and review their permissions.
+Both unsigned packages include Python 3.12, Tk, Scientific Core 0.2.1b8, Russian translations, the Qt interface and DFT → Raman 0.1.4. Deconvolution 0.1.1 is also included as a separate ZIP. Enable optional plugins in the Plugin Center and review their permissions.
 
 Close Raman, run the PKG and open Raman Phase Finder from Applications. Full includes offline libraries for the bundled Python 3.12. For other Python versions, missing libraries may need a download. With Light, select Tk and clear optional downloads for offline use.
 
@@ -213,9 +213,19 @@ Select a project, series or spectrum to edit its note below the tree in Qt or Tk
 
 New processing steps retain their output in the RPFF. Undo and redo can restore the associated band labels and phase results after reopening. Applying a different step after undo replaces the redo branch.
 
-### Working with Scientific Core 0.2.1b7
+### Working with Scientific Core 0.2.1b8
 
-Source version 1.1.2 uses Core 0.2.1b7. Keep a copy of b6 projects before editing. A b7 journal with linked action history may be unreadable by b6. Do not compact it with an older Core.
+The 1.1.3 shell requires Scientific Core 0.2.1b8 or later. Use a copy of your project when comparing with 1.1.2. Older Core versions may not read journals written by b8.
+
+Run `raman-finder verify-summary project.rpff OUTPUT_ID` to check a saved native intensity summary against its saved input. Use the maximum or extrema ID reported by `raman-finder project`. The command also accepts SCP files. It reads the result index and the referenced payloads without opening the whole project or changing it.
+
+In the measurement tree use ⌘F on macOS or Ctrl+F on Windows and Linux to find a series or spectrum by name. Repeat the search to select the next match. The CLI equivalent is `raman-finder commands project.rpff --find quartz`.
+
+Use `raman-finder permissions` to inspect installed plugin permissions without running plugin code. Use `raman-finder update --component core` to check Scientific Core or `raman-finder update --component shell` to check the application shell. Add `--install` to apply the selected update.
+
+### Previous release
+
+Release 1.1.2 uses Core 0.2.1b7. Keep a copy of b6 projects before editing. A b7 journal with linked action history may be unreadable by b6. Do not compact it with an older Core.
 
 Use **Edit → Undo** and **Redo** for project changes. A map preview leaves the document unchanged until you apply it. After an abrupt exit, launch without a file to open the last completed unsaved snapshot as a separate project in the Raman data folder under `Recovered`. An unfinished calculation is not a saved edit.
 

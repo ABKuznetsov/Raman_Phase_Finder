@@ -12,15 +12,10 @@ from PySide6.QtWidgets import (
 
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.core.task_manager import TaskStatus
-from vibrational_finder.io.workflow_recipe import read_workflow_recipe
-from vibrational_finder.apps.frontend_workflows import apply_recipe_overrides, installed_workflows, recipe_methods, recipe_steps
+from vibrational_finder.apps.frontend_workflows import WorkflowSelection, installed_workflows, open_recipe, saved_inputs
 from vibrational_finder.plugin_api.artifacts import ScientificArtifact
 from vibrational_finder.plugin_api.common import ArtifactRef
-from vibrational_finder.plugin_api.workflow import (
-    ArtifactBinding, PipelineDefinition, PipelineMethodInfo, PipelinePort, PipelineRunRequest,
-)
 from vibrational_finder.plugin_host.pipeline_runtime import PipelineOutcome, PipelineRuntime, PreparedPipeline
-from vibrational_finder.plugins import RegisteredContribution
 from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.ui.analysis_job_controller import AnalysisJobController
 
@@ -72,16 +67,16 @@ class _WorkflowInputsDialog(QDialog):
     """Require one explicit choice for every input, even when only one matches."""
 
     def __init__(
-        self, definition: PipelineDefinition, artifacts: tuple[ScientificArtifact, ...], parent, *,
-        recipe_path: Path | None = None, methods: tuple[PipelineMethodInfo, ...] = (),
+        self, selection: WorkflowSelection, artifacts: tuple[ScientificArtifact, ...], parent, *,
+        recipe_path: Path | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("workflowInputsDialog")
         i18n.caption(self, "Select workflow inputs", "setWindowTitle")
         self.setMinimumWidth(540)
         layout = QVBoxLayout(self)
-        self._definition = definition
-        self._steps = recipe_steps(definition, methods)
+        definition = selection.definition
+        self._steps = selection.choice.steps
         self._method_selection: dict[str, QComboBox] = {}
         if recipe_path is not None:
             description = QLabel(
@@ -131,11 +126,8 @@ class _WorkflowInputsDialog(QDialog):
             combo = QComboBox()
             combo.setObjectName(f"workflow-input-{port.name}")
             combo.addItem("Select a saved result…", None)
-            for index, artifact in enumerate(artifacts, 1):
-                if artifact.ref.kind != port.artifact_kind:
-                    continue
-                role = f" [{artifact.output_name}]" if artifact.output_name is not None else ""
-                combo.addItem(f"{index}. {artifact.title}{role} · {artifact.method.plugin_id}", artifact.ref)
+            for label, artifact in saved_inputs(artifacts, port):
+                combo.addItem(label, artifact.ref)
                 combo.setItemData(combo.count() - 1, artifact.ref.id, Qt.ItemDataRole.ToolTipRole)
             label = QLabel(f"{port.name} ({port.artifact_kind})")
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -149,19 +141,12 @@ class _WorkflowInputsDialog(QDialog):
     def _selection_changed(self, *_args) -> None:
         self._run.setEnabled(all(isinstance(combo.currentData(), ArtifactRef) for _, combo in self._selection))
 
-    def bindings(self) -> tuple[ArtifactBinding, ...]:
-        bindings = []
-        for name, combo in self._selection:
-            ref = combo.currentData()
-            if not isinstance(ref, ArtifactRef):
-                raise ValueError(f"Choose a saved result for {name}.")
-            bindings.append(ArtifactBinding(name, ref))
-        return tuple(bindings)
+    def targets(self):
+        return tuple(combo.currentData() for _, combo in self._selection)
 
-    def definition_for_run(self) -> PipelineDefinition:
-        overrides = tuple((key, combo.currentData().method) for key, combo in self._method_selection.items()
-                          if combo.currentData() is not None)
-        return apply_recipe_overrides(self._definition, self._steps, overrides)
+    def overrides(self):
+        return tuple((key, combo.currentData().method) for key, combo in self._method_selection.items()
+                     if combo.currentData() is not None)
 
 
 class WorkflowPipelineFlow(QObject):
@@ -192,8 +177,8 @@ class WorkflowPipelineFlow(QObject):
         self.job.stale.connect(self._stale)
         self.job.cancelled.connect(self._cancelled)
 
-    def _choices(self) -> dict[str, RegisteredContribution]:
-        return {item.choice.label: item.provider for item in installed_workflows(self.runtime)}
+    def _choices(self) -> dict[str, WorkflowSelection]:
+        return {item.choice.label: item for item in installed_workflows(self.runtime)}
 
     def _running_changed(self, running: bool) -> None:
         self.dialog.set_workflow_running(running)
@@ -252,8 +237,7 @@ class WorkflowPipelineFlow(QObject):
         if not self._current(identity):
             self.dialog.set_status("The project changed while selecting the workflow. Try again.")
             return
-        provider = choices[selected]
-        self._select_inputs_and_run(provider.contribution.implementation, identity, provider=provider)
+        self._select_inputs_and_run(choices[selected], identity)
 
     def start_recipe(self) -> None:
         identity = self._start_identity()
@@ -269,34 +253,28 @@ class WorkflowPipelineFlow(QObject):
             return
         path = Path(filename)
         try:
-            definition = read_workflow_recipe(path)
+            selection = open_recipe(path, self.runtime)
         except (OSError, ValueError, RecursionError) as exc:
             self.dialog.set_status(f"Could not open workflow recipe: {exc}")
             return
-        self._select_inputs_and_run(definition, identity, provider=None, recipe_path=path)
+        self._select_inputs_and_run(selection, identity, recipe_path=path)
 
     def _select_inputs_and_run(
-        self, definition: PipelineDefinition, identity: _ProjectIdentity, *,
-        provider: RegisteredContribution | None, recipe_path: Path | None = None,
+        self, selection: WorkflowSelection, identity: _ProjectIdentity, *, recipe_path: Path | None = None,
     ) -> None:
         artifacts = self.owner.document.state.artifacts
         try:
-            ports = definition.inputs
-            if len(ports) > 8 or not all(isinstance(port, PipelinePort) for port in ports):
-                raise ValueError("This workflow has an invalid input declaration.")
+            ports = selection.choice.inputs
             kinds = {artifact.ref.kind for artifact in artifacts}
             missing = [f"{port.name} ({port.artifact_kind})" for port in ports if port.artifact_kind not in kinds]
             if missing:
                 self.dialog.set_status("Save a result for each missing workflow input: " + ", ".join(missing))
                 return
-            methods = recipe_methods(definition, self.runtime) if recipe_path is not None else ()
-            picker = _WorkflowInputsDialog(definition, artifacts, self.dialog, recipe_path=recipe_path,
-                                           methods=methods)
+            picker = _WorkflowInputsDialog(selection, artifacts, self.dialog, recipe_path=recipe_path)
             try:
                 if picker.exec() != QDialog.DialogCode.Accepted:
                     return
-                bindings = picker.bindings()
-                definition = picker.definition_for_run()
+                targets, overrides = picker.targets(), picker.overrides()
             finally:
                 picker.deleteLater()
             if not self._current(identity):
@@ -304,7 +282,7 @@ class WorkflowPipelineFlow(QObject):
                 return
             if self.job.is_running():
                 return
-            prepared = self.runtime.prepare(PipelineRunRequest(definition, bindings), provider=provider)
+            prepared = selection.prepare(self.runtime, targets, overrides)
         except (OSError, ValueError, RecursionError, TypeError, AttributeError) as exc:
             self.dialog.set_status(f"Workflow could not start: {exc}")
             return

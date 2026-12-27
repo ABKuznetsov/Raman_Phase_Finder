@@ -1,29 +1,29 @@
 {
   "app_id": "ir_raman_phase_finder",
   "name": "Raman Phase Finder",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "channel": "stable",
-  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.2",
+  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.3",
   "assets": [
     {
-      "name": "Raman_Phase_Finder_macOS_1.1.2_Light.pkg",
+      "name": "Raman_Phase_Finder_macOS_1.1.3_Light.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
-      "version": "1.1.2",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Light.pkg",
-      "sha256": "e091e3fc761155c0d2c4a20a55b3803f1362ddaa67dd8711f14784b01ed9b302",
-      "size_bytes": 31213197
+      "version": "1.1.3",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Light.pkg",
+      "sha256": "a776c2ffebe38d9a5fd71f02f360c7cfe22fe80388db9f5af1ecd2c919b24863",
+      "size_bytes": 31230020
     },
     {
-      "name": "Raman_Phase_Finder_macOS_1.1.2_Full.pkg",
+      "name": "Raman_Phase_Finder_macOS_1.1.3_Full.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
-      "version": "1.1.2",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Full.pkg",
-      "sha256": "224d9900c3aa56cd1c81116d7f956ae2b3e935a1cba4c81f6a2294fc411a75d2",
-      "size_bytes": 361985285
+      "version": "1.1.3",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Full.pkg",
+      "sha256": "cb9ae618ad6514e6ea966b756cc26756d12f9678fca1bbf976fcc35044740c5e",
+      "size_bytes": 362002028
     },
     {
       "name": "Raman_Phase_Finder_Setup_1.1.0_Light.exe",
@@ -37,7 +37,7 @@
     }
   ],
   "summary": [
-    "Both macOS packages include Python 3.12, Tk, Scientific Core 0.2.1b7, Russian translations and optional DFT and Deconvolution plugins.",
+    "Both macOS packages include Python 3.12, Tk, Scientific Core 0.2.1b8, Russian translations and optional DFT and Deconvolution plugins.",
     "For offline Qt and scientific packages, download Full from the release page."
   ]
 }
