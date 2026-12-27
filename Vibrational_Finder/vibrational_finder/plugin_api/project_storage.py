@@ -56,3 +56,12 @@ class ProjectStorage(Protocol):
         ...
 
     def remove(self, name: str) -> None: ...
+
+
+def result_group(result):
+    """Linked results opt into nested display with a stable batch ID and title."""
+    batch = result.parameters.get("tree_group")
+    title = result.parameters.get("tree_title")
+    if result.source_spectrum_id and all(
+            isinstance(s,str) and s.strip() and s.isprintable() and len(s)<=100 for s in (batch,title)):
+        return result.source_spectrum_id, result.method.plugin_id, batch, title

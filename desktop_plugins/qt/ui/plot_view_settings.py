@@ -138,6 +138,9 @@ class PlotViewSettingsWidget(QWidget):
                 widget.setSpecialValueText(i18n.tr("Auto"))
         else:
             widget = QLineEdit()
+            if not field.color:
+                from .label_input import enable_indices
+                enable_indices(widget)
             widget.editingFinished.connect(lambda: self._edit(field, widget.text()))
             if field.color:
                 control = QWidget()

@@ -14,7 +14,7 @@ from vibrational_finder.band_detection import detect_bands, find_peaks
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.models import SignalKind, SignalTrace
 from vibrational_finder.core.scientific_options import BandDetectionOptions
-from vibrational_finder.core.task_runtime import map_calculations, run_core_task
+from vibrational_finder.core.task_runtime import map_blocks, map_calculations, run_core_task
 
 if TYPE_CHECKING:
     from vibrational_finder.services.raman_map_roi import RamanMapRegion, RamanVolumeReader
@@ -109,6 +109,8 @@ def classify_volume_components(
     """Classify a cuboid one cropped spectral plane at a time through Core."""
     indices = reader.depth_indices(depths)
 
+    axes = []
+
     def read_components(z_index: int):
         checkpoint()
         plane = reader.read_slice(z_index=z_index, rows=rows, columns=columns, channels=channels)
@@ -119,14 +121,13 @@ def classify_volume_components(
         y0, x0, _ = plane.region.origin
         # Return only coordinates and labels so the payload is dropped here,
         # before the next Core read starts.
-        return (y0, x0), plane.y_um, plane.x_um, labels
+        if not axes:
+            axes.append(((y0, x0), plane.y_um, plane.x_um))
+        return labels
 
-    def analyze_volume() -> RamanComponentVolume:
-        (y0, x0), y, x, first = read_components(indices.start)
-        labels = (first,) + tuple(read_components(z_index)[3] for z_index in indices[1:])
-        return RamanComponentVolume(
-            (indices.start, y0, x0), (len(indices), len(y), len(x)),
-            reader.z_um[indices.start:indices.stop], y, x, labels,
-        )
-
-    return run_core_task(analyze_volume)
+    planes = map_blocks(read_components, indices)
+    (y0, x0), y, x = axes[0]
+    return RamanComponentVolume(
+        (indices.start, y0, x0), (len(indices), len(y), len(x)),
+        reader.z_um[indices.start:indices.stop], y, x, tuple(planes),
+    )

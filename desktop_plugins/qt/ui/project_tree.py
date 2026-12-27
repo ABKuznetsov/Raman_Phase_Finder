@@ -19,6 +19,8 @@ class ProjectTree(QTreeWidget):
     object_move_to_series_requested = Signal(str, str, str)
     spectrum_visibility_requested = Signal(str, str, bool)
     active_spectrum_requested = Signal(str)
+    map_requested = Signal(int)
+    result_requested = Signal(object)
     project_selected = Signal()
     object_reorder_requested = Signal(str, str, int)
 
@@ -41,6 +43,7 @@ class ProjectTree(QTreeWidget):
         self._series_names: list[tuple[str, str]] = []
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
+        self.itemClicked.connect(self._open_map)
         self.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.itemChanged.connect(self._on_item_changed)
         self.currentItemChanged.connect(self._on_current_item_changed)
@@ -54,6 +57,7 @@ class ProjectTree(QTreeWidget):
         series: list[ProjectSeries],
         spectrum_order_ids: list[str],
         visible_spectrum_ids: Iterable[str],
+        maps=(), artifacts=(),
     ) -> None:
         expansion = self._capture_expansion_state()
         self._tree_token = object()
@@ -91,8 +95,34 @@ class ProjectTree(QTreeWidget):
                 parent = no_series
             self._add_spectrum_item(parent, by_id[spectrum_id], number)
 
+        from vibrational_finder.interface_model.scientific_results import spectrum_result_groups
+        for source, title, rows in spectrum_result_groups(artifacts):
+            parent = self._spectrum_items.get(source)
+            if parent is None:
+                continue
+            branch = QTreeWidgetItem(parent,[title])
+            branch.setData(0, Qt.ItemDataRole.UserRole, ("group",rows[0][1].id))
+            for label, ref in rows:
+                leaf = QTreeWidgetItem(branch,[label])
+                leaf.setData(0, Qt.ItemDataRole.UserRole, ("result",ref.id))
+                leaf.setData(0, Qt.ItemDataRole.UserRole+1,ref)
+                leaf.setToolTip(0,label)
+        from vibrational_finder.services.project_maps import map_groups, map_series
+        branches = {}
+        for label, children in map_groups(map_series(maps)):
+            branch = branches[label] = QTreeWidgetItem(root)
+            branch.setData(0, Qt.ItemDataRole.UserRole, ("group", label))
+            for index, uid, name in children:
+                leaf = QTreeWidgetItem(branch, [name])
+                leaf.setData(0, Qt.ItemDataRole.UserRole, ("map", uid))
+                leaf.setData(0, Qt.ItemDataRole.UserRole + 1, index)
+
         def translate_items(tree):
             with QSignalBlocker(tree):
+                for label, branch in branches.items():
+                    branch.setText(0, tr(label))
+                    for i in range(branch.childCount()):
+                        branch.child(i).setToolTip(0, tr("Click to open the map."))
                 if no_series is not None:
                     no_series.setText(0, tr("No series"))
                 for item in tree._series_items.values():
@@ -114,6 +144,7 @@ class ProjectTree(QTreeWidget):
         child.setCheckState(0, Qt.CheckState.Checked if spectrum.id in self._checked_ids else Qt.CheckState.Unchecked)
         kind = "Raman" if spectrum.kind.value == "raman" else "FTIR"
         child.setData(0, Qt.ItemDataRole.UserRole + 1, kind)
+        child.setData(0, Qt.ItemDataRole.UserRole + 2, spectrum.name)
         self._spectrum_items[spectrum.id] = child
         parent.addChild(child)
 
@@ -201,7 +232,15 @@ class ProjectTree(QTreeWidget):
         visit(root)
 
     def _refresh_series_check_states(self) -> None:
-        for item in self._series_items.values():
+        from vibrational_finder.interface_model.label_input import spectrum_caption
+        names = dict(self._series_names)
+        number = 0
+        for key in self._spectrum_order:
+            item = self._spectrum_items[key]
+            visible = key in self._checked_ids
+            number += visible
+            item.setText(0, spectrum_caption(number if visible else 0, item.data(0, Qt.ItemDataRole.UserRole + 2)))
+        for key, item in self._series_items.items():
             states = [item.child(index).checkState(0) for index in range(item.childCount())]
             if not states or all(state == Qt.CheckState.Unchecked for state in states):
                 state = Qt.CheckState.Unchecked
@@ -209,6 +248,7 @@ class ProjectTree(QTreeWidget):
                 state = Qt.CheckState.Checked
             else:
                 state = Qt.CheckState.PartiallyChecked
+            item.setText(0, f"{names[key]}  ({states.count(Qt.CheckState.Checked)}/{len(states)})")
             item.setCheckState(0, state)
 
     def _on_item_changed(self, item: QTreeWidgetItem, _column: int) -> None:
@@ -227,6 +267,13 @@ class ProjectTree(QTreeWidget):
         data = item.data(0, Qt.ItemDataRole.UserRole)
         if data and data[0] == "spectrum":
             self.object_open_requested.emit("spectrum", str(data[1]))
+        elif data and data[0] == "result":
+            self.result_requested.emit(item.data(0, Qt.ItemDataRole.UserRole+1))
+
+    def _open_map(self, item: QTreeWidgetItem, _column: int) -> None:
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if data and data[0] == "map":
+            self.map_requested.emit(item.data(0, Qt.ItemDataRole.UserRole + 1))
 
     def _on_current_item_changed(self, current: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None) -> None:
         data = current.data(0, Qt.ItemDataRole.UserRole) if current is not None else None

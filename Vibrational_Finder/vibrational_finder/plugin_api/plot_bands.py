@@ -27,6 +27,12 @@ class BandLabelView:
     kind: str
     anchor_y: float
     selected: bool = False
+    key: str = ""
+    strength: float = 0.
+    details: str = ""
+    mode: str = ""
+    symmetry: str = ""
+    assignment: str = ""
 
 
 @dataclass(frozen=True, slots=True)

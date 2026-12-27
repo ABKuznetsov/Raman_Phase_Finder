@@ -17,7 +17,7 @@ from vibrational_finder.cancellation import JobCancelled, checkpoint
 from vibrational_finder.models import CompoundCandidate, ReferenceBandSet, ReferenceSpectrum, SpectralBand, VibrationalMatchResult
 from vibrational_finder.raman_gain import (
     GainMatch, GainWindow, RamanPeakPriority, compare_raman_bands, gain_band_is_strong,
-    priority_score, raman_priority_weights,
+    priority_score, raman_priority_weights, prepare_bands, feasible_offsets, shift_grid,
 )
 from vibrational_finder.services.staged_search import ReferenceSearchSource
 
@@ -113,9 +113,18 @@ def rank_raman_index(
     refinement_limit = limit + min(limit, 32) if refine else limit
     pool_limit = max(refinement_limit, 2 * limit if weights else limit)
 
-    def compare(bands: ReferenceBandSet) -> GainMatch:
-        return compare_raman_bands(observed_bands, bands.bands, window=window,
-                                  max_shift=max_shift, shift_step=coarse_step, use_evidence_confidence=for_gain)
+    prepared = prepare_bands(observed_bands, window, for_gain)
+    offsets = shift_grid(max_shift, coarse_step) if len(prepared.query) >= 2 else (0.,)
+
+    def compare_block(cards):
+        feasible = feasible_offsets(prepared, cards, window, offsets)
+        matches = []
+        for card, allowed in zip(cards, feasible, strict=True):
+            checkpoint()
+            matches.append(compare_raman_bands(
+                observed_bands, card.bands, window=window, max_shift=max_shift, shift_step=coarse_step,
+                use_evidence_confidence=for_gain, prepared=prepared, offsets=allowed))
+        return matches
 
     for source in sources:
         checkpoint()
@@ -133,6 +142,7 @@ def rank_raman_index(
             # Keep source access and the ranking heap on their owner thread. Bound
             # the number of unindexed profiles held while a block is being scored.
             batch_size = 400 if cache is not None else 96
+            archive_rows = []
             for start in range(0, len(records), batch_size):
                 checkpoint()
                 batch = records[start:start + batch_size]
@@ -171,8 +181,7 @@ def rank_raman_index(
                     loader = getattr(source, "load_shortlist_profiles", None)
                     try:
                         if loader and hasattr(source, "profile_archive"):
-                            from vibrational_finder.services.elastic_gain import archive_profiles
-                            archive_profiles(trial.pool, source, pending)
+                            archive_rows.extend(pending)
                             remaining = ()
                         else:
                             remaining = pending
@@ -189,8 +198,12 @@ def rank_raman_index(
                 cells = len(observed_bands) * max(len(row[2].bands) for row in pending)
                 # Amortize queue and machine accounting over enough matrix work.
                 block_size = max(32, ceil(160_000 / cells))
-                matches = map_calculations(compare, [row[2] for row in pending],
-                                           block_size=block_size, memory_bytes=(1 << 20) + 64 * cells)
+                span = min(32, max(1, 131072 // (cells * len(offsets))))
+                cards = [row[2] for row in pending]
+                blocks = [cards[i:i+span] for i in range(0, len(cards), span)]
+                groups = map_calculations(compare_block, blocks, block_size=ceil(block_size / span),
+                                          memory_bytes=(4 << 20) + 64 * cells)
+                matches = (match for group in groups for match in group)
                 for (ordinal, record, bands, reference), match in zip(pending, matches, strict=True):
                     checkpoint()
                     if match.pairs:
@@ -201,6 +214,15 @@ def rank_raman_index(
                             heappush(hits, item)
                         elif item[:2] > hits[0][:2]:
                             heapreplace(hits, item)
+            if archive_rows and trial.pool is not None:
+                from vibrational_finder.services.elastic_gain import archive_profiles
+                try:
+                    archive_profiles(trial.pool, source, archive_rows)
+                except JobCancelled:
+                    raise
+                except Exception as exc:
+                    result.failures["Elastic Net"] = str(exc)
+                    trial.pool = None
         except JobCancelled:
             raise
         except Exception as exc:
@@ -283,7 +305,7 @@ def rank_raman_index(
             except Exception as exc:
                 result.failures.setdefault(source.name, str(exc))
                 continue
-            row = _make_result(_Hit(record, bands, compare(bands), reference, for_gain=True), observed_bands)
+            row = _make_result(_Hit(record, bands, compare_block([bands])[0], reference, for_gain=True), observed_bands)
             row.score_terms = (("elastic_rank", float(index + 1)), ("base", row.score.combined))
             if index >= 5:
                 trial.extra.add(key)

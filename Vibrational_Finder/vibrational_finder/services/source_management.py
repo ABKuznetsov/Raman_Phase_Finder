@@ -17,6 +17,11 @@ class SourceManagementCapabilities:
     packages: tuple[SourcePackageOption, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedLibrary:
+    detail: str
+
+
 class SpectroscopySourceManager:
     """Normalize cache lifecycle operations exposed by spectroscopy adapters."""
 
@@ -91,9 +96,9 @@ class SpectroscopySourceManager:
         source.clear_band_index()
 
     def operate(self, name: str, operation: str, package: str | tuple[str, str] | None = None) -> object:
-        if operation == "install_zip" and name == "RRUFF":
+        if operation in ("install_zip", "install_rds") and name in ("RRUFF", "ROD", "Oulu CRD", "OpenSpecy", "WURM"):
             if not isinstance(package, tuple) or len(package) != 2:
-                raise ValueError("Select a RRUFF ZIP archive.")
+                raise ValueError("Select a library file.")
             return self.catalog.source(name).install_archive(*package)
         if operation == "update":
             return self.update(name, package)
@@ -115,7 +120,9 @@ def source_operation_message(name, operation, result):
 
     if operation == db.OPERATION:
         return str(result)
-    if operation == "install_zip":
+    if isinstance(result, PreparedLibrary):
+        detail = result.detail
+    elif operation in ("install_zip", "install_rds"):
         detail = tr("Archive installed. Build the line index to speed up searches.")
     elif operation == "build_index":
         detail = tr("Indexed {indexed}, skipped {skipped}").format(indexed=result[0], skipped=result[1])

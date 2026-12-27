@@ -156,3 +156,15 @@ def result_content(payload):
     if isinstance(payload, TableResult):
         return ResultContent(columns=tuple(_column(col.label, col.unit) for col in payload.columns), rows=payload.rows)
     raise ValueError("Unsupported scientific result.")
+
+
+def spectrum_result_groups(artifacts):
+    """Group standard linked artifacts without importing the originating plugin."""
+    from vibrational_finder.plugin_api.project_storage import result_group
+    groups = {}
+    for result in artifacts:
+        key = result_group(result)
+        if key is None:
+            continue
+        groups.setdefault(key, []).append((result.title,result.ref))
+    return tuple((source,title,tuple(rows)) for (source,_,_,title),rows in groups.items())

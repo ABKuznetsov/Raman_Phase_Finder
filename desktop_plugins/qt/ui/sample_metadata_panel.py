@@ -18,8 +18,10 @@ class SampleMetadataPanel(QWidget):
         self.sample_label = QLabel()
         i18n.value_label(self.sample_label, "", "No active spectrum")
         self.sample_label.setObjectName("sampleMetadataTitle")
+        self.sample_label.setWordWrap(True)
         root.addWidget(self.sample_label)
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self._edits: dict[str, QLineEdit] = {}
         for field in MEASUREMENT_FIELDS:
             if field.multiline:

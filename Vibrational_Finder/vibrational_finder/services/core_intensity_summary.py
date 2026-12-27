@@ -159,7 +159,6 @@ def summarize_series(state, directory, *, max_steps=None):
     from scientific_core.workflow.adaptive import PlanLimits, PlanStep
     from scientific_core.workflow.incremental import Calculation, SelectedInput
 
-    from vibrational_finder.core.task_runtime import resource_host
     from vibrational_finder.plugin_host.background_history import spectrum_view_for_background
     from vibrational_finder.plugin_host.scientific_sdk import instrument_project
 
@@ -206,8 +205,9 @@ def summarize_series(state, directory, *, max_steps=None):
             if exc.args != ("summary",):
                 raise
             flow = project.plan("summary", steps=tuple(steps), **options)
-        host = resource_host()
-        workers = max(1, min(n, host.limits.slots, host.limits.memory_bytes // max(s.resources.memory_bytes for s in steps)))
+        available = project.resources.memory_status()["available_bytes"]
+        max_step = max(step.resources.memory_bytes for step in steps)
+        workers = max(1, min(n, project.resources.limits.slots, available // max_step))
         result = flow.run(max_steps=max_steps, max_workers=workers)
         rows = []
         for trace, step in zip(state.raman_spectra, steps):

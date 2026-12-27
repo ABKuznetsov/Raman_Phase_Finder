@@ -25,6 +25,14 @@ class InstrumentProject:
         return self.session.start_action(action, command_id, expected, parameters,
                                          host=resource_host(), memory_bytes=memory_bytes)
 
+    def receipt(self, command):
+        """A missing link is valid for plain edits and journals written before beta 7."""
+        receipt = self.session.command_receipt(command)
+        if receipt is None:
+            raise RuntimeError("Missing confirmation receipt.")
+        run = self.session.command_run(command)
+        return receipt, run.run_id if run is not None else None
+
     def confirm(self, queue, proposal):
         """Call only after user confirmation. A crash leaves a replayable receipt request."""
         pending = self.directory / "confirmed"
@@ -32,14 +40,26 @@ class InstrumentProject:
         command = uuid4().hex
         queue.save_acceptance(proposal, pending / (command + ".json"), command_id=command)
         self.recover_confirmed()
-        receipt = self.session.command_receipt(command)
-        if receipt is None:
-            raise RuntimeError("Missing confirmation receipt.")
-        return receipt
+        return self.receipt(command)[0]
 
     def recover_confirmed(self):
         pending = self.directory / "confirmed"
         return self.session.recover_pending_previews(pending) if pending.is_dir() else ()
+
+    def run_external(self, argv, *, slots=1, memory_bytes, timeout, stdout=None,
+                     stderr=None, cancelled=None):
+        """Trusted instrument executable, no shell or stdin. The owner validates its files."""
+        from scientific_core.resources import Resources
+
+        def execute(ctx):
+            return ctx.run_external(argv, cwd=self.directory, stdout=stdout, stderr=stderr)
+
+        return self.resources.run(execute, request=Resources(slots, memory_bytes),
+                                  timeout=timeout, admission_timeout=5., cancelled=cancelled)
+
+    def frame_pool(self, frame_bytes, *, count=2):
+        """Use as a context manager. Retained snapshots hold their own memory grant."""
+        return self.resources.buffer_pool(frame_bytes, count=count)
 
     def recording(self, stream_id, channels, capacity, *, create=False, **options):
         """Open an instrument FIFO with a durable cursor and explicit loss reporting."""
@@ -79,20 +99,18 @@ def trace_value(path, ref, index, *, expected_id, authorize):
     with TemporaryDirectory() as work:
         root = Path(work) / "journal"
         Application.restore_project_file(path, root, expected_id=expected_id)
-        with Application.open_journal(root, embedded=True) as journal:
+        with Application.open_journal(root, embedded=True, history_host=resource_host()) as journal:
             return journal.app.trace_value(ref, index, authorize=authorize)
 
 
 def export_grid(path, blocks, labels, vectors, *, dtype="f64", missing=None, sigma=None, unknown=None):
     """Standalone instrument data file. Blocks are little-endian, masks are flat, one byte per cell."""
-    from scientific_core.project import ProjectChange
     from vibrational_finder.io.core_project import new_writer
 
     with TemporaryDirectory() as work, ExitStack() as stack:
         writer = new_writer(stack, Path(work))
         ref = writer.grid("signal", blocks, dtype, labels, vectors, missing=missing, sigma=sigma, unknown=unknown)
-        with writer.journal.project("raman") as session:
-            session.apply("acquire", ProjectChange(session.current().revision, (ref,), revisions=tuple(writer.rows)))
+        writer.publish("acquire", ref)
         return ref, writer.journal.save_project_file(Path(path))["file_id"]
 
 
@@ -191,6 +209,13 @@ def developer_manifest():
                     search=dict(version=1, runtime="trusted_python", activation="restart",
                                 stages={slot: dict(interface=f"{cls.__module__}.{cls.__name__}", method=method)
                                         for slot, (cls, method) in STAGES.items()}),
+                    instrument=dict(version=1, runtime="trusted_host_only",
+                                    interface=f"{InstrumentProject.__module__}.InstrumentProject",
+                                    methods=["start", "receipt", "confirm", "recover_confirmed",
+                                             "frame_pool", "recording", "run_external", "plan"],
+                                    receipt=["journal_receipt", "optional_run_id"],
+                                    publication="session.publish_result",
+                                    resources=["run_blocks", "memory_status"]),
                     project_storage=dict(section="plugin_data", version=1, slot="ui.action",
                                          publish=sorted(ARTIFACT_KINDS), publish_map="NPY (Y, X, shift)",
                                          policy="Standard results first. Only plugin-specific data in plugin_data.",

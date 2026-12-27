@@ -71,6 +71,7 @@ from vibrational_finder.plugin_api.data import (
     ReferenceSourceInfo,
     SourceConnection,
 )
+from vibrational_finder.services.project_maps import map_series
 from vibrational_finder.project_tree_commands import project_tree_items, select_spectrum
 from vibrational_finder.plugin_api.frontend import (
     ACCEPT_PHASE, ADD_PLOT_BAND, DELETE_PLOT_BAND, MOVE_PLOT_BAND, EXPORT_ACCEPTED_REFERENCES,
@@ -326,19 +327,32 @@ class FrontendSession:
             spec = self._document.workbench.interface if self._document is not None else STANDARD_INTERFACE
             return spec.for_frontend(capabilities)
 
-    def begin_map_workspace(self, revision):
+    def open_map_demo(self, revision):
+        from vibrational_finder.apps.learning_demo import map_demo
+        from vibrational_finder.project_document import ProjectDocument
+        with self._lock:
+            if self._closed or self._busy or revision != self._revision:
+                raise ValueError("Wait for the current project operation to finish.")
+            if self._document is not None and self._document.dirty:
+                raise ValueError("There are unsaved changes in this project.")
+            self._replace_document(ProjectDocument(map_demo()))
+            self._job = None
+            self._advance()
+
+    def begin_map_workspace(self, revision, *, embedded=False):
         """Built-in Tk renderer gets a detached editor with a checked commit callback."""
         from vibrational_finder.apps.map_workspace import document_maps
         from vibrational_finder.project_document import ProjectDocument
 
-        def verify():
-            if self._closed or self._busy or revision != self._revision:
+        def verify(*, commit=False):
+            stale = self._document is not original if embedded and commit else revision != self._revision
+            if self._closed or self._busy or stale:
                 raise ValueError("The project changed. Reopen Raman maps.")
 
         @contextmanager
         def publish(added):
             with self._lock:
-                verify()
+                verify(commit=True)
                 yield
                 if self._document is None:
                     if not document.state.maps:
@@ -351,8 +365,9 @@ class FrontendSession:
 
         with self._lock:
             verify()
-            document = self._document or ProjectDocument(new_project_with_plot_defaults())
-            return document_maps(document, publish=publish)
+            original = self._document
+            document = original or ProjectDocument(new_project_with_plot_defaults())
+            return document_maps(document, publish=publish, embedded=embedded)
 
     def recovery_status(self, *, retry=False):
         with self._lock:
@@ -1548,6 +1563,11 @@ class FrontendSession:
                     **measured_band_options(document.state.ui.plot_view_settings,
                                             inspect=any(table.id == BAND_SEARCH_RESULTS for table in tables)),
                 )
+            if document.state.ui.plot_view_settings.get("mode_legend_visible"):
+                from vibrational_finder.plot_legends import with_mode_key
+                layers = (*phase_layers, *(layer for trace in workspace.traces for layer in trace.reference_layers))
+                annotations = (*band_plot.labels, *(label for layer in layers for label in layer.annotations))
+                legends = with_mode_key(legends, annotations, document.state.ui.plot_view_settings)
         plugin_layers = self._plugins.visible_layers(
             document, active, native=not (pending or background or active is not None and workspace and (
                 workspace.normalized or workspace.stacked
@@ -1628,10 +1648,8 @@ class FrontendSession:
                     if pending:
                         actions.extend((_ACTIONS[Command.APPLY_PROCESSING], _ACTIONS[Command.CANCEL_PROCESSING]))
                     current = document.state.profile_states.get(active.id)
-                    if active.id in document._recipes:
-                        from vibrational_finder.processing_controller import SpectrumProcessingController
-                        if SpectrumProcessingController(document).can_redo(active.id):
-                            actions.append(_ACTIONS[Command.REDO_PROCESSING])
+                    if current is not None and current.processing.redo:
+                        actions.append(_ACTIONS[Command.REDO_PROCESSING])
                     if current is not None and (operations := current.processing.operations):
                         from vibrational_finder.processing_controller import can_replay_axis_only
 
@@ -1704,6 +1722,7 @@ class FrontendSession:
             band_plot=band_plot,
             selected_band=selected_band,
             band_card=band_card,
+            map_series=map_series(document.state.maps) if document is not None else (),
             map_count=len(document.state.maps) if document is not None else 0,
         )
         return self._view
@@ -1822,7 +1841,7 @@ class FrontendSession:
 
         action = command.action_id
         identifier, values = command.reference_source_id, command.parameters
-        installing = action == MAINTAIN_SOURCE and values.get("operation") == "install_zip"
+        installing = action == MAINTAIN_SOURCE and values.get("operation") in ("install_zip", "install_rds")
         if command.targets or (command.selected_paths and not installing) or command.reference_query is not None or command.reference_fetch is not None:
             return FrontendCommandReceipt("rejected", message="Choose a database management operation.")
         if action == LIST_SOURCE_SETTINGS:
@@ -1832,9 +1851,12 @@ class FrontendSession:
         elif action == SET_SOURCE_ENABLED:
             valid = values.keys() == {"enabled"} and type(values["enabled"]) is bool
         elif installing:
-            valid = (identifier == "rruff" and values.keys() == {"operation", "package"}
+            from vibrational_finder.services.source_settings import source_id
+            rds = values["operation"] == "install_rds"
+            allowed = ("OpenSpecy",) if rds else ("RRUFF", "ROD", "WURM", "Oulu CRD")
+            valid = (identifier in {source_id(name) for name in allowed} and values.keys() == {"operation", "package"}
                      and len(command.selected_paths) == 1 and isinstance(command.selected_paths[0], str)
-                     and Path(command.selected_paths[0]).suffix.lower() == ".zip"
+                     and Path(command.selected_paths[0]).suffix.lower() == (".rds" if rds else ".zip")
                      and any(row.id == identifier and any(p.key == values["package"] for p in row.packages)
                              for row in self._source_rows))
         elif action == MAINTAIN_SOURCE and values.get("operation") == db.OPERATION:
@@ -1867,6 +1889,12 @@ class FrontendSession:
         from vibrational_finder.services.source_management import source_operation_message
         from vibrational_finder.services.source_settings import source_id
 
+        def progress(label):
+            with self._lock:
+                checkpoint()
+                self._job = replace(self._job, message=label)
+                self._advance()
+
         settings = self._get_source_settings()
         settings.sync()
         identifier = command.reference_source_id
@@ -1881,27 +1909,19 @@ class FrontendSession:
             settings.disconnect(name)
             name = None
         elif downloads:
-            from vibrational_finder.interface_model.language import tr
-
-            def progress(label):
-                with self._lock:
-                    checkpoint()
-                    self._job = replace(self._job, message=tr(db.DOWNLOADING).format(name=label))
-                    self._advance()
-
             message = db.download_collections(settings, downloads, progress)
             name = downloads[0].name
         elif action == MAINTAIN_SOURCE:
             operation = values["operation"]
             try:
                 package = values.get("package") or None
-                if operation == "install_zip":
+                if operation in ("install_zip", "install_rds"):
                     package = (package, command.selected_paths[0])
-                result = settings.operate(name, operation, package)
+                result = db.maintain(settings, name, operation, package, progress)
             except JobCancelled:
                 raise
             except Exception as exc:
-                if operation == "update" and any(item.name == name for item in db.SOURCES):
+                if operation == "update" and (name in db.EXTRA or any(item.name == name for item in db.SOURCES)):
                     raise RuntimeError(db.retry_message(name)) from exc
                 raise
             message = source_operation_message(name, operation, result)

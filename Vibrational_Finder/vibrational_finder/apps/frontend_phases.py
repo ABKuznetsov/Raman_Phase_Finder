@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from importlib.machinery import PathFinder
+from functools import cache
 from typing import TYPE_CHECKING
 
 from vibrational_finder.apps.accepted_phases import (
@@ -36,6 +37,36 @@ NO_ADDITIONAL_PHASES = "No additional phases detected (3σ threshold). Manual se
 
 def science_installed():
     return all(PathFinder.find_spec(name) is not None for name in ("numpy", "scipy", "pybaselines"))
+
+
+@cache
+def warm_search():
+    """Called once from the desktop event loop after the window becomes visible."""
+    from threading import Thread
+
+    if not science_installed():
+        return
+
+    def prepare_libraries():
+        from vibrational_finder.core.task_runtime import run_core_task
+        try:
+            run_core_task(load, memory_bytes=128 << 20)
+            # Let Core release the grant between migration blocks.
+            from vibrational_finder.services.library_index import backfill_installed
+            backfill_installed()
+        except Exception:
+            # Optional setup must not stop Tk. Normal search reports backend errors.
+            return
+
+    def load():
+        # Load numerical backends only. Never open a project, database or plugin.
+        import numpy as np
+        import scipy.signal
+        from pybaselines import Baseline
+        x = np.arange(64, dtype=float)
+        Baseline(x_data=x, check_finite=False).arpls(np.sin(x) + x * .01, max_iter=2)
+
+    Thread(target=prepare_libraries, name="raman-search-warmup", daemon=True).start()
 
 
 def candidates(profile):
@@ -144,7 +175,7 @@ def match_evidence(result, saved=None, weights=(), *, ranked=False):
         tuple(b.position for b in result.unassigned_bands),
         f"{rank.release.plugin_id} {rank.release.version}" if rank else "",
         saved.priority.value if saved else "", saved.window.masked if saved else (),
-        saved.window.measured if saved else None, result.score_terms,
+        saved.window.measured if saved else None, tuple(sorted(result.score_terms)),
     )
 
 
@@ -298,9 +329,10 @@ def _offline_layers(bands, background, editor, units, hidden, offset, normalizat
                 record_legend_samples(samples, row.key, LegendSample("tick" if band.removed else "marker"))
             mode, assignment = options["modes"], options["assignments"]
             annotations, swatches = build_band_annotations(
-                SpectralBand(position=band.position, intensity=1., mode=band.mode, assignment=band.assignment),
+                SpectralBand(position=band.position, intensity=max(map(abs, band.curve_y), default=0.),
+                             mode=band.mode, assignment=band.assignment),
                 band.position, level(band.baseline + max(band.curve_y, default=0.)), row.color,
-                row.key, f"subtraction-{band.position}",
+                row.key, f"subtraction-{band.position}", phase_name=row.name,
                 mode=mode, assignment=assignment,
                 position=options["positions"] or (mode or assignment) and not (mode and band.mode or assignment and band.assignment),
             )

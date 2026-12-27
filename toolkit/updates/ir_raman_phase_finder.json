@@ -1,29 +1,29 @@
 {
   "app_id": "ir_raman_phase_finder",
   "name": "Raman Phase Finder",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "channel": "stable",
-  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.1",
+  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.2",
   "assets": [
     {
-      "name": "Raman_Phase_Finder_macOS_1.1.1_Light.pkg",
+      "name": "Raman_Phase_Finder_macOS_1.1.2_Light.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
-      "version": "1.1.1",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/Raman_Phase_Finder_macOS_1.1.1_Light.pkg",
-      "sha256": "c858f456623ab5949c548637892a4a64c3e92adad5f6f5ce7c48214bb71c86e9",
-      "size_bytes": 29211233
+      "version": "1.1.2",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Light.pkg",
+      "sha256": "e091e3fc761155c0d2c4a20a55b3803f1362ddaa67dd8711f14784b01ed9b302",
+      "size_bytes": 31213197
     },
     {
-      "name": "Raman_Phase_Finder_macOS_1.1.1_Full.pkg",
+      "name": "Raman_Phase_Finder_macOS_1.1.2_Full.pkg",
       "type": "installer",
       "platform": "macos",
       "arch": "arm64",
-      "version": "1.1.1",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/Raman_Phase_Finder_macOS_1.1.1_Full.pkg",
-      "sha256": "d2aea00b5e05f4be109e063d92efc61cf3a11bf96440e47bd8a21f3204874487",
-      "size_bytes": 358566143
+      "version": "1.1.2",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Full.pkg",
+      "sha256": "224d9900c3aa56cd1c81116d7f956ae2b3e935a1cba4c81f6a2294fc411a75d2",
+      "size_bytes": 361985285
     },
     {
       "name": "Raman_Phase_Finder_Setup_1.1.0_Light.exe",
@@ -37,7 +37,7 @@
     }
   ],
   "summary": [
-    "Light includes offline Python, Tk, Russian translations and DFT → Raman 0.1.4.",
+    "Both macOS packages include Python 3.12, Tk, Scientific Core 0.2.1b7, Russian translations and optional DFT and Deconvolution plugins.",
     "For offline Qt and scientific packages, download Full from the release page."
   ]
 }

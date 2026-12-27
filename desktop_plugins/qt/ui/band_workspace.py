@@ -6,7 +6,6 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QTableWidget,
@@ -21,6 +20,7 @@ from vibrational_finder.band_controller import BandController
 from vibrational_finder.band_detection import BandDetectionOptions
 from vibrational_finder.interface_model.processing import processing_section
 from vibrational_finder.ui.processing_form import ProcessingForm
+from vibrational_finder.ui.wrapping_layout import WrappingLayout
 from vibrational_finder.interface_model.bands import BAND_COLUMNS
 from vibrational_finder.models import SpectralBand
 from vibrational_finder.plugin_api.background import MethodRef
@@ -72,7 +72,7 @@ class BandWorkspace(QWidget):
         self.cancel_preview_button.clicked.connect(self.invalidate_preview)
         self.add_button.clicked.connect(self.add_manual_band)
         self.delete_button.clicked.connect(self.delete_selected_band)
-        buttons = QHBoxLayout()
+        buttons = WrappingLayout()
         for button in (self.detect_button, self.apply_detected_button, self.cancel_preview_button, self.add_button, self.delete_button):
             buttons.addWidget(button)
 
@@ -92,6 +92,7 @@ class BandWorkspace(QWidget):
 
         layout = QVBoxLayout(self)
         method_form = QFormLayout()
+        method_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         method_form.addRow(i18n.label("Method"), self.method_combo)
         layout.addLayout(method_form)
         layout.addLayout(form)

@@ -12,7 +12,7 @@ class InstrumentDialog(QDialog):
     def __init__(self, parent, *, importing=False):
         super().__init__(parent)
         self.setWindowTitle(tr("Measurement settings" if importing else "Instrument settings"))
-        self.setMinimumWidth(435)
+        self.setMinimumWidth(460)
         self.metadata = None
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -20,11 +20,16 @@ class InstrumentDialog(QDialog):
                      if importing else "Enter a name and a default wavelength for quick selection during import.")
         layout.addWidget(QLabel(tr(help_text), wordWrap=True))
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         layout.addLayout(form)
         self.name = QComboBox()
         self.laser = QComboBox()
         for box in (self.name, self.laser):
             box.setEditable(True)
+            box.setMinimumContentsLength(26)
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            box.editTextChanged.connect(box.setToolTip)
             box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
             box.lineEdit().setClearButtonEnabled(True)
         self.name.setCompleter(None)

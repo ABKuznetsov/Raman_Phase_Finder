@@ -228,9 +228,17 @@ class PeriodicTableWidget(QWidget):
             widget.setFont(font)
         if self.mode_button is not None:
             self.mode_button.setFixedSize(
-                min(round(150 * density), width * 6 + round(10 * density)),
+                min(round(180 * density), width * 10 + 8),
                 min(round(34 * density), height * 2 + round(4 * density)),
             )
+
+            font = self.font()
+            font.setBold(True)
+            for pixels in range(round(13 * density), 7, -1):
+                font.setPixelSize(pixels)
+                if QFontMetrics(font).horizontalAdvance(self.mode_button.text()) <= self.mode_button.width() - 12:
+                    break
+            self.mode_button.setFont(font)
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -259,7 +267,7 @@ class PeriodicTableWidget(QWidget):
         self.mode_button = QPushButton(self)
         self.mode_button.clicked.connect(self.modeToggleRequested)
         self.set_excluded_mode(False)
-        grid.addWidget(self.mode_button, 2, 4, 2, 6, alignment=Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(self.mode_button, 2, 3, 2, 10, alignment=Qt.AlignmentFlag.AlignCenter)
 
         grid.setRowMinimumHeight(8, 4)
         lanth_label = self._header_label("L")

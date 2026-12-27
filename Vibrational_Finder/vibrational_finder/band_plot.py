@@ -49,7 +49,7 @@ def band_plot_menu(plot: BandPlotView, target: ArtifactRef | None, x: float):
 
 def band_label_view(label: PlotLabel) -> BandLabelView:
     return BandLabelView(label.x, label.y, label.text, label.color, _LABEL_KINDS[label.tag.layer],
-                         label.anchor_y, label.selected)
+                         label.anchor_y, label.selected, label.key, label.strength, label.details, label.mode, label.symmetry, label.assignment)
 
 
 def label_priority(kind: str) -> int:
@@ -70,14 +70,14 @@ def measured_band_hit(hits, x: float, y: float):
     return nearest[1] if nearest is not None else None
 
 
-def place_band_label(point, size, anchor, bounds, occupied):
+def place_band_label(point, size, anchor, bounds, occupied, *, rows=4):
     """Keep the peak anchor fixed and try successive rows away from its trace."""
     x, y = point
     left, top, right, bottom = bounds
     if not (left <= x <= right and top <= y <= bottom):
         return None
     width, height = size
-    for row in range(4):
+    for row in range(rows):
         level = anchor + row * (1 if anchor > 0 else -1)
         x1, y1 = x - width / 2, y - level * height
         x2, y2 = x1 + width, y1 + height
@@ -212,7 +212,81 @@ def measured_band_items(projected: BandPlotView):
     labels = tuple(
         PlotLabel(label.x, label.y, label.text, label.color, label.anchor_y,
                   CanvasItemTag(_LABEL_LAYERS[label.kind], object_id=f"observed-band-label-{index}",
-                                exportable=not projected.preview), label.selected)
+                                exportable=not projected.preview), label.selected, label.key,
+                  label.strength, label.details, label.mode, label.symmetry, label.assignment)
         for index, label in enumerate(projected.labels)
     )
     return (*markers, *labels)
+
+
+def label_patch(settings, key, offset):
+    offsets = dict(settings.label_offsets)
+    if offset is None:
+        offsets.pop(key, None)
+    else:
+        offsets[key] = list(offset)
+    return {"label_offsets": offsets}
+
+
+def layout_labels(entries, settings, bounds, occupied, measure):
+    """Combine fields at one anchor. Store drag offsets in units of text height."""
+    left, top, right, bottom = bounds
+    groups = {}
+    for token, label, x, y in entries:
+        if left <= x <= right and top <= y <= bottom:
+            groups.setdefault((x, y, label.anchor_y > 0), []).append((token, label))
+
+    def priority(group):
+        labels = [label for _, label in group[1]]
+        return (not any(l.key in settings.label_offsets for l in labels),
+                not any(l.selected for l in labels), -max(l.strength for l in labels), group[0])
+
+    for (x, y, above), members in sorted(groups.items(), key=priority):
+        by_band = {}
+        for token, label in sorted(members, key=lambda p: label_priority(p[1].kind)):
+            by_band.setdefault(label.key or label.color, []).append((token, label))
+        key = min(by_band, key=lambda k: (k not in settings.label_offsets,
+                                         not any(l.selected for _, l in by_band[k]),
+                                         -by_band[k][0][1].strength))
+        offset = settings.label_offsets.get(key)
+        if settings.label_density == "pinned" and offset is None:
+            continue
+        fields = {}
+        for token, label in by_band[key]:
+            text = label.text
+            if label.kind == "mode" and not settings.label_symmetry and label.symmetry:
+                text = label.mode
+            if text:
+                fields.setdefault(text, token)
+        if not fields:
+            continue
+        token = next(iter(fields.values()))
+        details = "\n".join(dict.fromkeys(l.details or l.text for _, l in members))
+        suffix = f" +{len(by_band)-1}" if len(by_band) > 1 else ""
+        full = " · ".join(fields) + suffix
+        options = [full]
+        auto = settings.label_density == "auto" and offset is None
+        if auto and len(fields) > 1:
+            options.append(next(iter(fields)) + suffix)
+        for text in options:
+            w, h = measure(token, text)
+            if offset is not None:
+                cx, cy = x + offset[0]*h, y + offset[1]*h
+                a = min(max(cx-w/2, left), right-w)
+                b = min(max(cy-h/2, top), bottom-h)
+                rect = a, b, a+w, b+h
+                occupied.append(rect)
+            else:
+                anchor = 1.2 if above else -.2
+                placed = place_band_label((x, y), (w, h), anchor, bounds, occupied,
+                                          rows=2 if auto else 4)
+                if placed:
+                    rect = placed[0]
+                elif not auto:
+                    a = min(max(x-w/2, left), right-w)
+                    b = min(max(y-anchor*h, top), bottom-h)
+                    rect = a, b, a+w, b+h
+                else:
+                    continue
+            yield token, key, text, details, rect, (x, y)
+            break

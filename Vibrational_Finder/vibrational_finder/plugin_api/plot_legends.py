@@ -28,6 +28,8 @@ class PlotLegend:
     title: str = ""
     color: str = "#c5c5c5"
 
+    symbols: tuple[tuple[str, str], ...] = ()
+
     @property
     def anchor(self) -> tuple[float, float]:
         """Left/top for shared boxes, right/centre for spectrum boxes."""

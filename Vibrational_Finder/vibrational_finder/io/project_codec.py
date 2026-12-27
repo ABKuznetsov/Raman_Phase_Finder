@@ -33,7 +33,7 @@ from vibrational_finder.profile_state import SavedGain, SpectrumProfileState
 from vibrational_finder.processing_state import (
     MATERIALIZED_BACKGROUND_OPERATION,
     MATERIALIZED_SMOOTHING_OPERATION,
-    MAX_PROCESSING_OPERATIONS,
+    MAX_PLUGIN_CHECKPOINTS,
     ProcessingOperation,
     SpectrumProcessingState,
     mutable_processing_value,
@@ -396,6 +396,11 @@ def _encode_processing_operation(
     operation: ProcessingOperation, assets: ProjectAssetWriter, key: str,
 ) -> dict[str, object]:
     encoded = {"kind": operation.kind, "parameters": mutable_processing_value(operation.parameters)}
+    if operation.output is not None:
+        view = operation.output
+        trace = SignalTrace(x=list(view.x), y=list(view.y), kind=SignalKind.RAMAN,
+                            name="processing-output", x_unit=view.x_unit, y_unit=view.y_unit)
+        encoded["output_asset"] = assets.store_trace("spectra/processed", f"{key}-output", trace)
     saved = operation.materialized_background
     if saved is not None:
         result = saved.background_result
@@ -449,10 +454,11 @@ def _validate_materialized_spectra(state: VibrationalProjectState) -> None:
     current_by_id = {spectrum.id: spectrum for spectrum in state.raman_spectra}
     for spectrum_id, profile in state.profile_states.items():
         operations = profile.processing.operations
-        if not any(item.materialized is not None for item in operations):
+        steps = (*operations, *profile.processing.redo)
+        if not any(item.saved_samples is not None for item in steps):
             continue
-        if len(operations) > MAX_PROCESSING_OPERATIONS:
-            raise ValueError(f"Materialized history is limited to {MAX_PROCESSING_OPERATIONS} operations.")
+        if sum(item.materialized is not None for item in steps) > MAX_PLUGIN_CHECKPOINTS:
+            raise ValueError(f"Materialized history is limited to {MAX_PLUGIN_CHECKPOINTS} operations.")
         original = state.original_observed.get(spectrum_id)
         if original is None:
             raise ValueError(f"Materialized history for {spectrum_id!r} requires an embedded original spectrum.")
@@ -463,7 +469,7 @@ def _validate_materialized_spectra(state: VibrationalProjectState) -> None:
         current = current_by_id.get(spectrum_id)
         if current is None:
             raise ValueError(f"Materialized history for {spectrum_id!r} needs a current spectrum.")
-        terminal = operations[-1].materialized_samples
+        terminal = operations[-1].saved_samples if operations else None
         if terminal is not None:
             view, output = terminal
             for trace in (current, profile.spectrum):
@@ -483,12 +489,15 @@ def _materialized_profile_keys(raw_profiles: dict[str, object]) -> set[str]:
         profile = _object(raw, f"project.profile_states[{key!r}]")
         processing = _object(profile.get("processing", {}), path)
         operations = _array(processing.get("operations", []), f"{path}.operations")
-        if not any(isinstance(op, dict) and (
+        redo = _array(processing.get("redo", []), f"{path}.redo")
+        steps = (*operations, *redo)
+        plugins = sum(isinstance(op, dict) and (
             "materialized" in op or str(op.get("kind", "")).strip().lower() in _MATERIALIZED_KINDS
-        ) for op in operations):
+        ) for op in steps)
+        if not plugins and not any(isinstance(op, dict) and "output_asset" in op for op in steps):
             continue
-        if len(operations) > MAX_PROCESSING_OPERATIONS:
-            raise ValueError(f"Materialized history is limited to {MAX_PROCESSING_OPERATIONS} operations.")
+        if plugins > MAX_PLUGIN_CHECKPOINTS:
+            raise ValueError(f"Too many plugin checkpoints (maximum {MAX_PLUGIN_CHECKPOINTS}).")
         keys.add(key)
     return keys
 
@@ -609,8 +618,18 @@ def _encode_profile_state(
         **({"selected_results": selected_entries} if has_snapshots else {}),
         "visible_selected_candidate_keys": sorted(state.visible_selected_candidate_keys),
         "cumulative_unassigned_bands": [_encode_band(band) for band in state.cumulative_unassigned_bands],
+        **({"band_detection": deepcopy(state.band_detection)} if state.band_detection else {}),
+        **({"stages": {
+            str(i): {"bands": [_encode_band(b) for b in bands],
+                     "analysis": _encode_profile_state(profile, assets, f"{profile_key}-step-{i}")}
+            for i, (bands, profile) in state.stages.items()
+        }} if state.stages else {}),
         "processing": {
             "revision": state.processing.revision,
+            **({"redo": [
+                _encode_processing_operation(operation, assets, f"{profile_key}-redo-{index}")
+                for index, operation in enumerate(state.processing.redo)
+            ]} if state.processing.redo else {}),
             "operations": [
                 _encode_processing_operation(operation, assets, f"{profile_key}-operation-{index}")
                 for index, operation in enumerate(state.processing.operations)
@@ -668,8 +687,11 @@ def _decode_profile_state(
     processing_data = _object(raw_processing, f"{path}.processing")
     raw_operations = _array(processing_data.get("operations", []), f"{path}.processing.operations")
     operations: list[ProcessingOperation] = []
-    for index, item in enumerate(raw_operations):
-        operation_path = f"{path}.processing.operations[{index}]"
+    raw_redo = _array(processing_data.get("redo", []), f"{path}.processing.redo")
+    for index, item in enumerate((*raw_operations, *raw_redo)):
+        field = "operations" if index < len(raw_operations) else "redo"
+        offset = index if field == "operations" else index - len(raw_operations)
+        operation_path = f"{path}.processing.{field}[{offset}]"
         operation_data = _object(item, operation_path)
         parameters = _object(
             operation_data.get("parameters", {}),
@@ -690,15 +712,44 @@ def _decode_profile_state(
             smoothing = _decode_materialized_smoothing(
                 operation_data["materialized"], parameters, assets, f"{operation_path}.materialized",
             )
-        operations.append(ProcessingOperation(kind, deepcopy(parameters), background, smoothing))
+        output = None
+        if "output_asset" in operation_data:
+            member = operation_data["output_asset"]
+            if has_checkpoint or not isinstance(member, str) or not member.startswith("spectra/processed/"):
+                raise ValueError(f"{operation_path} has an invalid output asset.")
+            trace = assets.load_trace(member, SignalTrace)
+            if trace.name != "processing-output" or trace.source_path or trace.kind != SignalKind.RAMAN:
+                raise ValueError(f"{operation_path} has an invalid processing output.")
+            output = SpectrumView(tuple(trace.x), tuple(trace.y), trace.x_unit, trace.y_unit)
+        operations.append(ProcessingOperation(kind, deepcopy(parameters), background, smoothing, output))
     try:
         processing = SpectrumProcessingState(
-            operations=operations,
+            operations=operations[:len(raw_operations)],
+            redo=tuple(operations[len(raw_operations):]),
             revision=int(processing_data.get("revision", 0)),
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{path}.processing contains invalid values.") from exc
+    stages = {}
+    for key, row in _object(data.get("stages", {}), f"{path}.stages").items():
+        location = f"{path}.stages[{key!r}]"
+        if not isinstance(key, str) or not key.isdecimal() or len(key) > 10 or str(int(key)) != key:
+            raise ValueError(f"{location} is not a processing step.")
+        index = int(key)
+        if index > len(operations) or index == len(processing.operations):
+            raise ValueError(f"{location} is not an inactive step.")
+        entry = _object(row, location)
+        stage = _object(entry.get("analysis"), location)
+        if stage.get("stages") or stage.get("spectrum") is not None or stage.get("processing", {}) not in (
+            {}, {"revision": 0, "operations": []}
+        ):
+            raise ValueError(f"{location} cannot contain a nested processing history.")
+        bands = [_decode_band(item, f"{location}.bands[{i}]")
+                 for i, item in enumerate(_array(entry.get("bands", []), location))]
+        stages[index] = (bands, _decode_profile_state(stage, assets, location))
     return SpectrumProfileState(
+        stages=stages,
+        band_detection=deepcopy(_object(data.get("band_detection", {}), f"{path}.band_detection")),
         spectrum=_decode_observed(spectrum_value, assets, f"{path}.spectrum") if spectrum_value is not None else None,
         results=results,
         residual_results=residual_results,
@@ -894,6 +945,7 @@ def encode_project_state(
     _validate_materialized_spectra(state)
     artifacts = encode_scientific_artifacts(state.artifacts, assets)
     return {
+        **({"tree_notes": dict(state.tree_notes)} if state.tree_notes else {}),
         "project_id": state.project_id,
         "project_name": state.project_name,
         "series": [
@@ -1005,7 +1057,12 @@ def decode_project_state(
         decoded_series.append(
             ProjectSeries(id=series_id, name=name or "Series", spectrum_ids=[str(value) for value in spectrum_ids])
         )
+    from vibrational_finder.interface_model.workspace_actions import valid_notes
+    notes = data.get("tree_notes", {})
+    if not valid_notes(notes):
+        raise ValueError("Invalid project notes.")
     state = VibrationalProjectState(
+        tree_notes=dict(notes),
         project_id=str(data.get("project_id", "")).strip() or VibrationalProjectState().project_id,
         project_name=str(data.get("project_name", "")).strip() or VibrationalProjectState().project_name,
         series=decoded_series,

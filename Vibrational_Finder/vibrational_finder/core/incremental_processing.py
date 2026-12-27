@@ -16,6 +16,7 @@ from weakref import finalize
 
 from vibrational_finder.cancellation import checkpoint, current_runtime_checkpoint
 from vibrational_finder.core.models import SignalTrace
+from vibrational_finder.core.task_runtime import resource_host
 from vibrational_finder.core.scientific_core_runtime import CORE_VERSION, require_scientific_core
 from vibrational_finder.metadata import APP_VERSION, METHOD_VERSION
 from vibrational_finder.plugin_api.background import BASELINE_SLOT, MethodRef, SpectrumView
@@ -172,7 +173,7 @@ class _Workflow:
         self.size = 0
         self.pending = None
         self.fallback = False
-        self.app = app = Application()
+        self.app = app = Application(history_host=resource_host())
         app.store.create(_PROJECT)
         self.value = SchemaRef("raman.processing.value", 1)
         self.params = SchemaRef("raman.processing.parameters", 1)

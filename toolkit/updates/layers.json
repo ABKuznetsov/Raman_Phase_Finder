@@ -2,16 +2,16 @@
   "app_id": "ir_raman_phase_finder",
   "manifest_version": 1,
   "shell": {
-    "version": "1.1.1",
+    "version": "1.1.2",
     "minimum_host": "1.0.6",
     "minimum_host_macos": "1.0.4",
-    "minimum_core": "0.2.1b6",
+    "minimum_core": "0.2.1b7",
     "host_api": 1,
     "sdk_api": 1,
-    "name": "raman_shell-1.1.1-py3-none-any.whl",
-    "summary": "Оболочка 1.1.1. Последовательный поиск фаз Match/Gain с G4 в Qt, Tk и CLI. Обновлены мастер создания плагинов и загрузка RRUFF. Сохраните проект и перезапустите Raman после установки.\n\nShell 1.1.1. Sequential Match/Gain phase search with G4 in Qt, Tk and CLI. Updated plugin wizard and RRUFF downloads. Save your project and restart Raman after installation.",
-    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/raman_shell-1.1.1-py3-none-any.whl",
-    "sha256": "c3bccbf6e7e59885d9296f5a8a3b16743135de44cc4d12ddea5f9fc5e52455b3",
-    "size_bytes": 1107984
+    "name": "raman_shell-1.1.2-py3-none-any.whl",
+    "summary": "## Raman Phase Finder 1.1.2\n\n- Серии и заметки в дереве проекта, 2D- и 3D-карты, сечения и перенос спектров в серии.\n- Подготовка эталонов при индексации RRUFF и ROD. Алгоритм G4 сохранён.\n- Адаптивная правая панель Qt. Деконволюция 0.1.1 поставляется отдельным ZIP. Включите её в Центре плагинов и проверьте разрешения. Для расчёта нужны NumPy и SciPy.\n\nПеред обновлением сохраните копию проектов b6. Для оболочки нужен Scientific Core 0.2.1b7 или новее. Обновите ядро, перезапустите Raman, затем обновите оболочку и снова перезапустите приложение.",
+    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/raman_shell-1.1.2-py3-none-any.whl",
+    "sha256": "9d520d017d79ee5a0ae87cd715342f4a200a46490a3999949606b0f82f6a1e27",
+    "size_bytes": 3206452
   }
 }

@@ -9,6 +9,7 @@ from struct import pack
 from tempfile import TemporaryDirectory
 
 from vibrational_finder.cancellation import checkpoint
+from vibrational_finder.core.task_runtime import resource_host
 from vibrational_finder.core.scientific_core_runtime import require_scientific_core
 from . import project_sqlite as codec
 
@@ -73,6 +74,20 @@ class Writer(codec._Writer):
         self.refs = dict(known)
         self.owners = {}
         self.rows = []
+        self.position = journal.position
+        self.expected = journal.app.store.current("raman").revision
+
+    def publish(self, command, ref):
+        """Commit this writer's staged arrays only against its original journal head."""
+        change = ProjectChange(self.expected, (ref,), revisions=tuple(self.rows))
+
+        def authorize(candidate):
+            checkpoint()
+            return candidate is change and ref in self.refs.values()
+
+        with self.journal.project("raman") as session:
+            return session.publish_result(command, change, expected_position=self.position,
+                                          authorize=authorize)
 
     def add(self, name, blocks, shape, dtype, width, semantics=None, grid=None):
         if name in self.refs:
@@ -113,10 +128,22 @@ class Writer(codec._Writer):
                 ScientificAxis("raman-shift", "cm-1", direction))
 
         vectors = (tuple(i * dy for i in range(rows)), tuple(i * dx for i in range(cols)), data.axis)
-        self.grid("cube-" + data.revision, (r[-1] for r in data.blocks(data.extent)),
-                  data.dtype, ScientificDataDescriptor("intensity", "a.u.", axes), vectors)
+        if data.depths:
+            axes = (ScientificAxis("z", "um", 1), *axes)
+            vectors = (data.depths, *vectors)
+        missing = None
+        if data.section:
+            # Stream the mask without allocating a byte for every channel of the entire cube.
+            def masks():
+                for left, right in data.section[-1]:
+                    for count, value in ((left, 1), (right-left, 0), (cols-right, 1)):
+                        for start in range(0, count*channels, codec.MAX_ASSET):
+                            yield bytes([value])*min(codec.MAX_ASSET, count*channels-start)
+            missing = self.add("missing-" + data.revision, masks(), data.shape, "u8", 1)
+        self.grid("cube-" + data.revision, (r[-1] for r in data.all_blocks()),
+                  data.dtype, ScientificDataDescriptor("intensity", "a.u.", axes), vectors, mask_ref=missing)
 
-    def grid(self, name, blocks, dtype, labels, vectors, *, missing=None, sigma=None, unknown=None):
+    def grid(self, name, blocks, dtype, labels, vectors, *, missing=None, sigma=None, unknown=None, mask_ref=None):
         """One layout for spectral traces, maps and volume acquisitions, C order."""
         if dtype not in ("f32", "f64") or len(labels.axes) != len(vectors):
             raise ValueError("Invalid grid dimensions or precision.")
@@ -145,14 +172,14 @@ class Writer(codec._Writer):
             parts = (raw[i:i+codec.MAX_ASSET] for i in range(0, len(raw), codec.MAX_ASSET))
             return self.add(role + "-" + name, parts, shape, "u8" if mask else "f64", 1 if mask else 8)
 
-        grid = GridSpec(tuple(coords), missing=auxiliary("mask", missing),
+        grid = GridSpec(tuple(coords), missing=mask_ref or auxiliary("mask", missing),
                         uncertainty=auxiliary("sigma", sigma, False), unknown=auxiliary("unknown", unknown))
         return self.add(name, blocks, shape, dtype, int(dtype[1:]) // 8, labels, grid)
 
 
 def new_writer(stack, root):
     catalog = ArrayCatalog()
-    app = stack.enter_context(Application(resolver=catalog))
+    app = stack.enter_context(Application(resolver=catalog, history_host=resource_host()))
     app.store.create("raman")
     blocks = ChunkStore(root / "blocks", max_block=codec.MAX_ASSET, max_total=1 << 44)
     journal = stack.enter_context(app.create_journal(root / "journal"))
@@ -164,12 +191,15 @@ def map_blocks(data):
     with Application.open_project_file(data.source) as file:
         ref, desc = next(((r, d) for r, d, _ in file.arrays() if r.object_id.value == "cube-" + data.revision),
                          (None, None))
-        if not ref or desc.shape != data.shape or desc.dtype != data.dtype or file.grid(ref) is None:
+        if not ref or desc.shape != data.grid_shape or desc.dtype != data.dtype or file.grid(ref) is None:
             raise ValueError("Invalid Raman grid.")
         def read(key, offset, size):
             stride = data.shape[2] * desc.item_size
             row, col = divmod(offset // stride, data.shape[1])
+            z, row = divmod(row, data.shape[0])
             region = (slice(row, row+1), slice(col, col+size//stride), slice(0, data.shape[2]))
+            if data.depths:
+                region = (slice(z, z+1), *region)
             raw = file.read_array(ref, region, max_output_bytes=size).payload
             if codec._digest(raw) != key:
                 raise ValueError("Raman grid checksum mismatch.")
@@ -203,7 +233,7 @@ class _SaveSession:
                     self.reset()
                     root = Path(self.stack.enter_context(TemporaryDirectory())) / "journal"
                     Application.restore_project_file(path, root, expected_id=identity)
-                    self.journal = self.stack.enter_context(Application.open_journal(root, embedded=True))
+                    self.journal = self.stack.enter_context(Application.open_journal(root, embedded=True, history_host=resource_host()))
                     self.identity = identity
                 yield self.journal
             except BaseException:
@@ -239,8 +269,7 @@ def store(state, path):
         name = f"raman-v{number:010}"
         raw = codec._json(dict(root=key, saved=datetime.now(timezone.utc).isoformat()))
         ref = writer.add(name, (raw,), (len(raw),), "u8", 1)
-        with journal.project("raman") as session:
-            session.apply(name, ProjectChange(session.current().revision, (ref,), revisions=tuple(writer.rows)))
+        writer.publish(name, ref)
         checkpoint()
         saved = journal.save_project_file(path, replace_id=identity)
         cache.identity = saved["file_id"]

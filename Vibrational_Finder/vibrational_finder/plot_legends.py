@@ -15,6 +15,7 @@ REFERENCE_COLOR = "#1a73e8"
 _POSITION_FIELDS = {
     "references": "reference_legend_position",
     "common": "multi_common_legend_position",
+    "modes": "mode_legend_position",
     "single": "single_legend_positions",
     "stack": "multi_legend_positions",
 }
@@ -72,32 +73,60 @@ def subtraction_legend_entries(phases, samples, *, background, experiment=False,
 
 def build_plot_legends(spectra, phases_by_spectrum, settings, *, multi=False, independent_entries=()):
     names_visible = bool(settings.get("legend_visible", True))
-    if not multi and not names_visible:
+    phases_visible = settings.get("phase_names_visible", True)
+    examples = settings.get("legend_examples", False)
+
+    def compact(entry):
+        if examples:
+            return entry
+        sample = next((s for s in entry.samples if not s.text), LegendSample("marker"))
+        return replace(entry, samples=(sample,))
+
+    if not phases_visible and not names_visible:
         return ()
     mode = multi_legend_mode(settings) if multi else "individual"
     scope = "stack" if multi else "single"
-    common = {entry.key: entry for entry in independent_entries} if names_visible else {}
+    common = {entry.key: entry for entry in independent_entries} if phases_visible else {}
     samples = {}
     boxes = []
     for spectrum in spectra:
-        entries = phases_by_spectrum.get(spectrum.id, ())
+        entries = phases_by_spectrum.get(spectrum.id, ()) if phases_visible else ()
         if not spectrum.visible and not entries:
             continue
         if mode == "common":
             for entry in entries:
                 common.setdefault(entry.key, entry)
                 record_legend_samples(samples, entry.key, *entry.samples)
-        local = tuple(entries) if mode == "individual" else ()
+        local = tuple(compact(e) for e in entries) if mode == "individual" else ()
+        symbols = ()
+        if mode == "common":
+            symbols = tuple(dict.fromkeys((common[e.key].color, e.key) for e in entries))
         if names_visible or local:
             boxes.append(PlotLegend(ArtifactRef("plot-legend", f"{scope}:{spectrum.id}"), local,
                                     _position_for(settings, scope, spectrum.id), spectrum.id,
-                                    spectrum.name if names_visible else "", spectrum.color))
+                                    spectrum.name if names_visible else "", spectrum.color, symbols))
     if common:
         scope = "references" if independent_entries else "common"
         merged = ordered_legend_samples(samples)
-        entries = tuple(replace(entry, samples=merged.get(key, entry.samples)) for key, entry in common.items())
+        entries = tuple(compact(replace(entry, samples=merged.get(key, entry.samples))) for key, entry in common.items())
         boxes.insert(0, PlotLegend(ArtifactRef("plot-legend", scope), entries, _position_for(settings, scope)))
     return tuple(boxes)
+
+
+def with_mode_key(legends, labels, settings):
+    """Only pair fields belonging to the very same band."""
+    if not settings.get("mode_legend_visible"):
+        return legends
+    entries = {}
+    for label in labels:
+        mode = " · ".join(dict.fromkeys(t for t in (label.mode, label.symmetry) if t))
+        if mode and label.assignment:
+            key = f"{mode} — {label.assignment}"
+            entries.setdefault(key, PhaseLegendEntry(key, key, "#434343"))
+    if not entries:
+        return legends
+    key = PlotLegend(ArtifactRef("plot-legend", "modes"), tuple(entries.values()), _position_for(settings, "modes"))
+    return (*legends, key)
 
 
 def move_plot_legend(document, target: ArtifactRef, x: float, y: float) -> bool:

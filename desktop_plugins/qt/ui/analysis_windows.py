@@ -79,6 +79,19 @@ from vibrational_finder.desktop_controller import DesktopCommands
 from vibrational_finder.ui.desktop_bindings import DesktopBindingsMixin
 
 
+class AnalysisTabs(QTabWidget):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Keep the actual page titles and native keyboard navigation.
+        bar = self.tabBar()
+        compact = self.width() < 350
+        if bar.property("compactTitles") != compact:
+            bar.setProperty("compactTitles", compact)
+            bar.setStyleSheet("QTabBar#analysisTabBar { font-size: 11px; } "
+                              "QTabBar#analysisTabBar::tab { padding: 8px 3px; }"
+                              if compact else "")
+
+
 class SpectroscopyFinderWindow(
     DesktopBindingsMixin,
     PublicationExportActionsMixin,
@@ -155,7 +168,9 @@ class SpectroscopyFinderWindow(
         sidebar_layout.addWidget(self.project_controls)
         self.project_tree = ProjectTree()
         self.project_tree.setObjectName("projectTree")
-        sidebar_layout.addWidget(self.project_tree, 1)
+        from .project_notes import ProjectNotes
+        self.project_notes = ProjectNotes(self.project_tree, self.document)
+        sidebar_layout.addWidget(self.project_notes, 1)
         self.add_series_button = self.project_controls.add_series_button
         self.move_up_button = self.project_controls.move_up_button
         self.move_down_button = self.project_controls.move_down_button
@@ -184,7 +199,9 @@ class SpectroscopyFinderWindow(
         self._layout_state.register_table(CANDIDATES.id, self.candidate_workspace.table)
         self.candidate_workspace.search_controls.hide()
         self.candidate_panel = self.candidate_workspace
-        center_panes = {"plot": self.plot_host, "candidates": self.candidate_panel}
+        from .map_dialog import MapTabs
+        self.map_tabs = MapTabs(self, self.plot_host)
+        center_panes = {"plot": self.map_tabs, "candidates": self.candidate_panel}
         center_layout_spec = self.presentation.splits["spectra"]
         for pane_id in center_layout_spec.pane_ids:
             self.center_splitter.addWidget(center_panes[pane_id])
@@ -212,6 +229,9 @@ class SpectroscopyFinderWindow(
         details_layout.addWidget(self.sample_metadata_panel)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setObjectName("processingScroll")
+        scroll.viewport().setObjectName("processingViewport")
+        scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.reference_card_details = QLabel(reference_card_text(None))
         self.reference_card_details.setObjectName("referenceCardDetails")
         self.reference_card_details.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -221,14 +241,17 @@ class SpectroscopyFinderWindow(
         scroll.setWidget(self.reference_card_details)
         details_layout.addWidget(scroll, 1)
 
-        self.right_tabs = QTabWidget()
+        self.right_tabs = AnalysisTabs()
         self.right_tabs.setObjectName("analysisSidebar")
         self.right_tabs.setMinimumWidth(280)
+        self.right_tabs.tabBar().setObjectName("analysisTabBar")
+        self.right_tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self._sidebar_tabs = {"elements": self.composition_panel, "processing": self.action_bar,
                         "details": self.compound_details_panel}
         for tab in self.presentation.tabs:
             index = self.right_tabs.addTab(self._sidebar_tabs[tab.id], tab.label)
-            caption(self.right_tabs, tab.label_key, "setTabText", index)
+            caption(self.right_tabs, "Phase" if tab.id == "details" else tab.label_key, "setTabText", index)
+            caption(self.right_tabs, tab.label_key, "setTabToolTip", index)
         self.analysis_tabs = self.right_tabs
 
         self._background_lane = BackgroundTaskLane()
@@ -270,8 +293,11 @@ class SpectroscopyFinderWindow(
             )
 
         self.project_tree_controller = ProjectTreeController(self)
+        self.project_tree.active_spectrum_requested.connect(lambda _: self.map_tabs.setCurrentIndex(0))
         self.project_tree.active_spectrum_requested.connect(self.set_active_spectrum)
         self.project_tree.spectrum_visibility_requested.connect(self.project_tree_controller.set_visibility)
+        self.project_tree.result_requested.connect(lambda ref: self._show_scientific_results(ref, read_only=True))
+        self.project_tree.map_requested.connect(self.request_raman_maps)
         self.project_tree.project_selected.connect(self._show_working_references)
         self.sample_metadata_panel.metadataEdited.connect(self._sample_metadata_edited)
         self.composition_panel.searchRequested.connect(self._search_candidates_in_current_mode)
@@ -390,7 +416,10 @@ class SpectroscopyFinderWindow(
             series=self.project.series,
             spectrum_order_ids=self.project.spectrum_order_ids,
             visible_spectrum_ids=self.project.visible_observed_keys,
+            maps=self.project.maps, artifacts=self.project.artifacts,
         )
+        self.project_notes.rebuilt()
+        self.map_tabs.sync()
 
     def active_spectrum(self) -> ObservedSpectrum | None:
         return self.document.active_spectrum()
@@ -755,13 +784,13 @@ class SpectroscopyFinderWindow(
         self.candidate_workspace.set_results([])
 
     def capture_workspace_state(self) -> WorkspaceState:
-        sizes = self.workspace_splitter.sizes()
+        sizes = self.map_tabs.main_sizes or self.workspace_splitter.sizes()
         try:
             ratios = normalize_splitter_ratios(sizes, 3)
         except ValueError:
             ratios = (0.18, 0.60, 0.22)
         try:
-            center_ratios = normalize_splitter_ratios(self.center_splitter.sizes(), 2)
+            center_ratios = normalize_splitter_ratios(self.map_tabs.center_sizes or self.center_splitter.sizes(), 2)
         except ValueError:
             center_ratios = (2 / 3, 1 / 3)
         try:
@@ -940,6 +969,8 @@ class SpectroscopyFinderWindow(
 
     def showEvent(self, event: QShowEvent) -> None:  # type: ignore[override]
         super().showEvent(event)
+        from vibrational_finder.apps.frontend_phases import warm_search
+        QTimer.singleShot(0, warm_search)
         self._update_interface_scaling()
         self._layout_state.apply_proportions()
 
@@ -991,6 +1022,7 @@ class SpectroscopyFinderWindow(
         self._layout_state.save()
         self._clear_phase_deconvolution()
         self.phase_subtraction_job_controller.shutdown()
+        self.map_tabs.reset()
         self._shutdown_analysis_jobs()
         super().closeEvent(event)
         if event.isAccepted():

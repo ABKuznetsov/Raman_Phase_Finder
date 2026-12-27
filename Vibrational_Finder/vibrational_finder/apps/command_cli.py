@@ -106,7 +106,7 @@ def run(project, steps, output=None):
         return dict(project=str(output or project), completed=len(steps),
                     actions=sorted({a.id for a in view.actions if a.id in LOCAL_ACTIONS}),
                     processing=[p.key for p in view.processing_panels if p.preview_available],
-                    tree=[dict(kind=t.target.kind, id=t.target.id, name=t.name) for t in view.project_tree],
+                    tree=[dict(kind=t.target.kind, id=t.target.id, name=t.name, **({"note": t.note} if t.note else {})) for t in view.project_tree],
                     results=[dict(kind=a.ref.kind, id=a.ref.id) for a in view.scientific_results])
 
 

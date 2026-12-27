@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QMessageBox,
+    QLayout, QCheckBox, QHBoxLayout, QMessageBox,
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QLabel, QLineEdit,
     QPushButton, QScrollArea, QVBoxLayout, QWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
 )
@@ -38,13 +38,16 @@ class _ParameterForm(QWidget):
         layout = QFormLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        layout.setVerticalSpacing(4)
+        layout.setVerticalSpacing(6)
+        layout.setHorizontalSpacing(10)
+        layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         toggle = None
         for field in schema:
             if field.id in advanced and toggle is None:
                 toggle = i18n.caption(QCheckBox(), "Advanced settings")
                 layout.addRow(toggle)
             label = _plain(field.label)
+            label.setWordWrap(False)
             if isinstance(field, FileParameter):
                 label = i18n.caption(QPushButton(), field.label)
                 edit = QLineEdit()
@@ -62,10 +65,16 @@ class _ParameterForm(QWidget):
                     i18n.choice(edit, item, item)
                 edit.setCurrentIndex(edit.findData(field.default))
                 label.setBuddy(edit)
+            elif field.kind == "text":
+                edit = QLineEdit(field.default)
+                edit.setMaxLength(256)
             else:
                 edit = QLineEdit(str(field.default))
                 label.setBuddy(edit)
                 edit.setToolTip(f"{field.minimum}–{field.maximum}" + ("; odd integers" if field.odd_only else ""))
+            if isinstance(edit, QComboBox):
+                edit.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            edit.setMinimumHeight(max(edit.sizeHint().height(), edit.fontMetrics().height() + 14))
             layout.addRow(label, edit)
             if field.id in advanced:
                 layout.setRowVisible(edit, False)
@@ -101,9 +110,12 @@ class PluginPanelView(QWidget):
     ) -> None:
         super().__init__()
         self.setObjectName("pluginPanelView")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(5)
+        layout.setSpacing(8)
+        if panel.target_id == "sidebar.tab":
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         title = _plain(panel.title)
         title.setProperty("uiRole", "sectionTitle")
         header = QHBoxLayout()
@@ -153,10 +165,10 @@ class PluginPanelView(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().hide()
-        self.table.setMinimumHeight(128)
+        self.table.setMinimumHeight(160)
         self.table.setStyleSheet("QTableWidget::item { padding: 2px 3px; } "
                                  "QHeaderView::section { padding: 4px 3px; }")
-        self.table.verticalHeader().setDefaultSectionSize(max(24, self.table.fontMetrics().height() + 6))
+        self.table.verticalHeader().setDefaultSectionSize(max(28, self.table.fontMetrics().height() + 10))
         self.table.horizontalHeader().setMinimumSectionSize(26)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -280,7 +292,7 @@ class PluginPanelView(QWidget):
             header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
             self.table.resizeColumnsToContents()
             for j in range(len(data.columns)):
-                self.table.setColumnWidth(j, min(238, self.table.columnWidth(j) + 2))
+                self.table.setColumnWidth(j, min(260, self.table.columnWidth(j) + 10))
             header.setStretchLastSection(True)
         else:
             header.setStretchLastSection(False)

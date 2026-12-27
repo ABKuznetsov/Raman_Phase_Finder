@@ -76,6 +76,42 @@ def _bounded(viewport, full):
 
 
 @dataclass(frozen=True, slots=True)
+class ZoomGesture:
+    """Clip the selection to the plot. A thin strip zooms just one axis."""
+
+    view: ViewRange
+    origin: Point
+    bounds: Bounds
+
+    def rectangle(self, position: Point) -> Bounds | None:
+        left, top, right, bottom = self.bounds
+        if pointer_fraction(self.origin, self.bounds) is None:
+            return None
+        x, y = position
+        x0, x1 = sorted((self.origin[0], min(right, max(left, x))))
+        y0, y1 = sorted((self.origin[1], min(bottom, max(top, y))))
+        if max(x1-x0, y1-y0) < 6:
+            return None
+        if x1-x0 < 6:
+            x0, x1 = left, right
+        if y1-y0 < 6:
+            y0, y1 = top, bottom
+        return x0, y0, x1, y1
+
+    def range_at(self, position: Point, full: ViewRange) -> ViewRange:
+        selection = self.rectangle(position)
+        if selection is None:
+            return self.view
+        left, top, right, bottom = self.bounds
+        x0, y0, x1, y1 = selection
+        (xmin, xmax), (ymin, ymax) = self.view
+        dx = (xmax-xmin)/(right-left)
+        dy = (ymax-ymin)/(bottom-top)
+        return (bounded_axis(xmin + (x0-left)*dx, (x1-x0)*dx, full[0]),
+                bounded_axis(ymin + (bottom-y1)*dy, (y1-y0)*dy, full[1]))
+
+
+@dataclass(frozen=True, slots=True)
 class PanGesture:
     """The view and pointer captured once at the start of a drag."""
 

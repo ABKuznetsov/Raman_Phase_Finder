@@ -1,6 +1,6 @@
 """One revision-checked band detection proposal for desktop and detached hosts."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from vibrational_finder.band_controller import BandController
 from vibrational_finder.band_plot import measured_band_options, project_measured_bands
@@ -91,5 +91,7 @@ class BandDetectionPreview:
         self.validate(document)
         BandController(document).replace_detected(
             self.request.spectrum_id, as_project_bands(self.result, self.request.method),
+            detection={"method": asdict(self.request.method), "parameters": dict(self.request.parameters),
+                       "input_digest": self.request.input_digest, "warnings": list(self.result.warnings)},
         )
         return self.applied_message

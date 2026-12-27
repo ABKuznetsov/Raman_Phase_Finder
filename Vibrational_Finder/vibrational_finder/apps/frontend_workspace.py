@@ -5,7 +5,7 @@ from vibrational_finder.apps.frontend_references_plot import reference_projectio
 from vibrational_finder.interface_model.commands import Command
 from vibrational_finder.interface_model import phase_editor
 from vibrational_finder.interface_model.plot_controls import ASPECT_RATIOS, DISPLAY_COMMANDS
-from vibrational_finder.interface_model.workspace_actions import APPEARANCE, VISIBILITY
+from vibrational_finder.interface_model.workspace_actions import APPEARANCE, VISIBILITY, SET_PROJECT_NOTE
 from vibrational_finder.plot_display_commands import apply_plot_display_command, plot_display_settings
 from vibrational_finder.plot_legends import LegendSpectrum, build_plot_legends
 from vibrational_finder.plot_projection import SPECTRUM_OVERLAY_COLORS, project_spectra_for_display
@@ -18,7 +18,7 @@ from vibrational_finder.plugin_api.frontend import DisplayTrace, FrontendSeries,
 from vibrational_finder.plugin_api.ui import ActionDescriptor
 from vibrational_finder.project_model import observed_by_id
 from vibrational_finder.project_tree_commands import (
-    create_series, delete_object, move_spectrum_to_series, rename_object, reorder_object, set_spectrum_visibility,
+    create_series, delete_object, move_spectrum_to_series, rename_object, reorder_object, set_spectrum_visibility, set_project_note,
 )
 
 WORKSPACE_ACTIONS = {
@@ -26,7 +26,7 @@ WORKSPACE_ACTIONS = {
     for action, title in (
         (Command.ADD_SERIES, "Add series"), (Command.MOVE_UP, "Up"), (Command.MOVE_DOWN, "Down"),
         (Command.MOVE_TO_SERIES, "Move to series"), (VISIBILITY, "Visible"),
-        (Command.RENAME_ITEM, "Rename"), (Command.DELETE_ITEM, "Delete project item"),
+        (SET_PROJECT_NOTE, "Project notes"), (Command.RENAME_ITEM, "Rename"), (Command.DELETE_ITEM, "Delete project item"),
         (Command.DISPLAY_MODE, "One spectrum"), (Command.DISPLAY_OFFSET, "Offset"),
         (Command.NORMALIZE_DISPLAY, "Normalize"), (Command.ALL_OBSERVED_BLACK, "All black"),
         (APPEARANCE, "Plot settings"),
@@ -47,7 +47,7 @@ def apply_workspace_edit(document, request):
                 value = params["value"]
                 return isinstance(value, str) and value in ("Fit", *ASPECT_RATIOS) and apply_plot_view_command(
                     document, {"aspect_mode": value})
-            if params.keys() <= FACTORY_PLOT_APPEARANCE.keys():
+            if params.keys() <= FACTORY_PLOT_APPEARANCE.keys() | {"label_offsets"}:
                 return apply_plot_view_command(document, params)
             return False
         if params.keys() != {"value"}:
@@ -63,6 +63,8 @@ def apply_workspace_edit(document, request):
     target = targets[0]
     if not isinstance(target.kind, str) or not isinstance(target.id, str):
         return False
+    if action == SET_PROJECT_NOTE:
+        return params.keys() == {"text"} and set_project_note(document, target, params["text"])
     if action == Command.RENAME_ITEM:
         return (params.keys() == {"name"} and isinstance(params["name"], str)
                 and rename_object(document, target.kind, target.id, params["name"]))

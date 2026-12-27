@@ -269,7 +269,7 @@ class RamanVolumeReader:
         return RamanVolumeSlice(z_index, self._z[z_index], self._x[x], self._y[y], region)
 
 
-def _read_npy_header(source: BinaryIO, rank: Literal[3, 4]) -> tuple[tuple[int, ...], _DType]:
+def _read_npy_header(source: BinaryIO, rank: Literal[3, 4] | None) -> tuple[tuple[int, ...], _DType]:
     from numpy import dtype as numpy_dtype
     from numpy.lib import format as npy
 
@@ -290,7 +290,7 @@ def _read_npy_header(source: BinaryIO, rank: Literal[3, 4]) -> tuple[tuple[int, 
         raise ValueError("Invalid or oversized NPY header.")
     source.seek(length_position)
     shape, fortran_order, dtype = read_header(source, max_header_size=_MAX_NPY_HEADER_BYTES)
-    _validate_shape(shape, rank)
+    _validate_shape(shape, rank if rank is not None else (4 if len(shape) == 4 else 3))
     if fortran_order or dtype not in (numpy_dtype("<f4"), numpy_dtype("<f8")):
         raise ValueError("Expected C-order little-endian float32 or float64 NPY data.")
     if info.st_size - source.tell() != prod(shape) * dtype.itemsize:

@@ -126,14 +126,40 @@ def window_style(dark: bool = False) -> str:
         QScrollArea[databaseScroll="true"] {{ background: {colors['bg']}; border: none; }}
         QWidget#databaseScrollBody {{ background: {colors['bg']}; }}
         QScrollArea#processingScroll {{ background: {colors['panel']}; border: none; }}
-        QWidget#processingViewport, QWidget#processingBody {{ background: {colors['panel']}; }}
+        QWidget#pluginPanelView, QWidget#processingViewport, QWidget#processingBody {{ background: {colors['panel']}; }}
         QWidget#projectSidebar, QWidget#compositionElements, QWidget#compositionControls {{
             background: {colors['panel']}; border: 1px solid {colors['border']}; border-radius: 9px;
+        }}
+        QSplitter#projectNotes {{ background: {colors['panel']}; }}
+        QSplitter#projectNotes::handle:vertical {{ background-color: #491424; }}
+        QSplitter#projectNotes::handle:vertical:hover {{ background-color: #712039; }}
+        QFrame#notePanel {{
+            background: {colors['input']}; border: 1px solid {colors['button_border']}; border-radius: 8px;
+        }}
+        QPushButton#noteTitle {{
+            text-align: left; background: {colors['header']}; color: {colors['text']};
+            border: none; border-bottom: 1px solid {colors['button_border']};
+            border-radius: 0; border-top-left-radius: 7px; border-top-right-radius: 7px;
+            padding: 8px 10px; font-size: 13px; font-weight: 600;
+        }}
+        QPushButton#noteTitle:hover {{ background: {colors['button_hover']}; }}
+        QPlainTextEdit#treeNote {{
+            background: {colors['input']}; color: {colors['text']}; padding: 8px;
+            border: none; border-bottom-left-radius: 7px; border-bottom-right-radius: 7px;
         }}
         QWidget#finderPlotControlBar {{ background: {colors['panel']}; border: 1px solid {colors['border']}; border-radius: 8px; }}
         QLabel#cursorReadout {{ background: {colors['input']}; color: {colors['muted']}; border: 0; border-radius: 5px; padding: 4px 7px; font-size: 12px; }}
         QTabWidget::pane {{ background: {colors['panel']}; border: 1px solid {colors['border']}; border-radius: 8px; }}
+        QTabWidget#spectrumMapTabs, QTabBar#spectrumMapBar, QTabBar#spectrumMapBar::tab {{
+            background: {colors['panel']}; border: none;
+        }}
+        QTabWidget#spectrumMapTabs::pane {{ background: {colors['panel']}; border: none; }}
+        QTabBar#spectrumMapBar::tab:selected {{ border-bottom: 2px solid {BRAND_ACCENT}; }}
         QTabBar::tab {{ background: transparent; color: {colors['muted']}; border: 0; border-bottom: 2px solid transparent; padding: 9px 12px; margin-right: 2px; }}
+        QTabBar#analysisTabBar, QLabel#referenceCardDetails {{ background: {colors['panel']}; }}
+        QTableWidget#acceptedComponentsTable QHeaderView::section {{ padding: 5px 1px; }}
+        QTabBar#analysisTabBar::tab {{ padding: 9px 5px; margin-right: 0; }}
+        QTabBar#analysisTabBar QToolButton {{ padding: 0; border: 0; border-radius: 0; }}
         QTabBar::tab:selected {{ background: {colors['panel']}; color: {colors['text']}; border-bottom: 2px solid {BRAND_ACCENT}; font-weight: 600; }}
         QTabBar::tab:hover:!selected {{ background: {colors['hover']}; color: {colors['text']}; }}
         QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit {{
@@ -184,7 +210,7 @@ def window_style(dark: bool = False) -> str:
             background: {colors['panel']}; alternate-background-color: {colors['alt']}; color: {colors['text']};
             border: 1px solid {colors['border']}; border-radius: 7px; gridline-color: {colors['cell_border']}; selection-background-color: {colors['selected']}; outline: 0;
         }}
-        QTreeWidget#projectTree {{ border: 0; background: transparent; }}
+        QTreeWidget#projectTree {{ border: 0; background: {colors['panel']}; }}
         QTreeWidget::item {{ padding: 5px 3px; }}
         QTableView::item, QTableWidget::item {{ padding: 5px 7px; border-bottom: 1px solid {colors['cell_border']}; border-right: 1px solid {colors['cell_border']}; }}
         QTableWidget#candidateTable::item, QTableWidget#acceptedComponentsTable::item,

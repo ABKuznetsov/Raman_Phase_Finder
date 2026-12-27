@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = str(ROOT / "Vibrational_Finder")
 sys.path.insert(0, SOURCES)
 
-from setup_runtime import find_ready_runtime, prepare_runtime, selected_libraries
+from setup_runtime import find_ready_runtime, prepare_runtime
 from vibrational_finder.apps.frontend_startup import (
     FRONTEND_ENV, available_frontends, choose_frontend, frontend_label, is_qt_package,
     read_frontend_preference, read_worker_limit, write_frontend_preference,
@@ -34,12 +34,10 @@ end run
 
 
 def _tk_seed(sci: Path) -> Path | None:
-    from runtime_candidates import discovered_pythons, managed_pythons, shared_envs
-    from setup_runtime import _python
+    from runtime_candidates import discovered_pythons, managed_pythons, shared_python
 
     candidates = (
-        sys.executable,
-        *map(_python, shared_envs(sci)), *managed_pythons(sci), *discovered_pythons(),
+        shared_python(sci), sys.executable, *managed_pythons(sci), *discovered_pythons(),
         "/Library/Frameworks/Python.framework/Versions/3.15/bin/python3",
         "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
         "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
@@ -70,6 +68,7 @@ def _show_setup_error(frontend: str, log_path: Path) -> None:
 def _environment(sci: Path, frontend: str) -> dict[str, str]:
     env = os.environ.copy()
     env.pop("RAMAN_DISCOVERED_PYTHONS", None)
+    env.pop("RAMAN_STAGED_PYTHON", None)
     data = app_data_root()
     env.update(IR_RAMAN_SCI_ROOT=str(sci), IR_RAMAN_DATA_DIR=str(data), PYTHONDONTWRITEBYTECODE="1")
     env["IR_RAMAN_LOG_DIR"] = str(app_log_dir(sci))
@@ -111,14 +110,21 @@ def _install_mac_panel():
     # Keep user approvals, removals and independently updated versions intact.
     from vibrational_finder.plugins.package_store import PluginStore, PUBLICATION_RELEASE
     store = PluginStore(app_data_root() / "plugins")
-    if PUBLICATION_RELEASE.plugin_id in store._saved_state():
-        return
-    record = json.loads((ROOT / "toolkit/components.json").read_bytes()).get("publication")
-    if not record or record["version"] != PUBLICATION_RELEASE.version:
-        return
-    archive = ROOT.parent / "plugins" / f"Raman-Publication-{PUBLICATION_RELEASE.version}.zip"
-    entry = store.install(archive, expected_sha256=record["sha256"])
-    store.set_enabled(entry.id, False)  # Enable and review permissions in the Plugin Center.
+    records = json.loads((ROOT / "toolkit/components.json").read_bytes())
+    for key, plugin_id in (("publication", PUBLICATION_RELEASE.plugin_id),
+                           ("deconvolution", "raman-deconvolution")):
+        record = records.get(key)
+        if not record or plugin_id in store._saved_state():
+            continue
+        version = record["version"]
+        if key == "publication" and version != PUBLICATION_RELEASE.version:
+            continue
+        archive = ROOT.parent / "plugins" / f"Raman-{key.title()}-{version}.zip"
+        try:
+            entry = store.install(archive, expected_sha256=record["sha256"])
+            store.set_enabled(entry.id, False)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"{plugin_id}: {exc}", file=sys.stderr)
 
 
 def _runtime_wheelhouse(frontend: str) -> Path | None:
@@ -191,7 +197,7 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
         report("check")
         python = prepare_runtime(seed, app_root=ROOT, sci_root=sci, frontend=frontend, log_path=log,
                                  wheelhouse=_runtime_wheelhouse(frontend), features=selected,
-                                 report=report, stop=stop, prefer_manager=interactive)
+                                 report=report, stop=stop, interactive=interactive)
         return frontend, python, selected
 
     if not interactive:
@@ -211,7 +217,12 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
         write_frontend_preference(frontend, available=choices, components=selected, setup_confirmed=True,
                                   worker_limit=worker_limit,
                                   requirements=_requirements(ROOT, frontend, selected))
-    return frontend, python, "ru" if "ru" in selected else "en"
+    language = "ru" if "ru" in selected else "en"
+    if sys.platform == "darwin" and not forced and not getattr(options, "resolve_launch", None):
+        from mac_cleanup import finish
+        finish(ROOT, sci, python, log, language, {"qt", "formats"} <= selected,
+               not getattr(options, "setup_only", False))
+    return frontend, python, language
 
 
 def main(argv: list[str] | None = None, *, retry=True) -> int:
@@ -305,7 +316,7 @@ def main(argv: list[str] | None = None, *, retry=True) -> int:
                     frontend = "qt"
                     remember = True
                 elif saved and saved in choices:
-                    python = current_runtime(saved) if saved in _BUILTIN else Path(sys.executable)
+                    python = current_runtime(saved if saved in _BUILTIN else "core")
                     if python is not None or saved == "tkinter" or (qt_package and saved == "qt"):
                         frontend = saved
                     else:
@@ -332,27 +343,22 @@ def main(argv: list[str] | None = None, *, retry=True) -> int:
         if python is None and frontend == "qt" and not options.setup_only and not minimal:
             python = current_runtime(frontend)
         if python is None:
-            if frontend in _BUILTIN:
-                preparing = True
-                python = prepare_runtime(seed, app_root=ROOT, sci_root=sci, frontend=frontend, log_path=log,
-                                         wheelhouse=_runtime_wheelhouse(frontend))
-                preparing = False
-            else:
-                # The provider is already installed in the bootstrap interpreter.
-                python = seed
+            preparing = True
+            python = prepare_runtime(seed, app_root=ROOT, sci_root=sci,
+                                     frontend=frontend if frontend in _BUILTIN else "core", log_path=log,
+                                     wheelhouse=_runtime_wheelhouse(frontend))
+            preparing = False
         if remember:
             write_frontend_preference(frontend, available=choices)
         if sys.platform == "darwin" and not options.core_only and minimal:
             try:
                 _install_mac_panel()
             except (OSError, ValueError, KeyError) as exc:
-                print(f"DFT → Raman: {exc}", file=sys.stderr)
+                print(f"Plugins: {exc}", file=sys.stderr)
         if options.setup_only:
             return 0
         command = ["-m", _CLI] if options.core_only else ["-m", _GUI, "--frontend", frontend]
         env = _environment(sci, frontend)
-        if python in selected_libraries:
-            env["PYTHONPATH"] += os.pathsep + str(selected_libraries[python])
         env["RAMAN_UI_LANGUAGE"] = language
         if options.resolve_launch:
             # The native splash must watch the actual desktop process, not its parent.

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.plugin_api.common import ArtifactRef
-from vibrational_finder.plugin_api.frontend import ProjectTreeItem
+from vibrational_finder.plugin_api.frontend import ProjectTreeItem, SET_PROJECT_NOTE
 from vibrational_finder.project_document import ProjectDocument
 from vibrational_finder.project_model import observed_by_id, observed_spectra, spectrum_identity_aliases
 from vibrational_finder.project_series import ProjectSeries, assign_spectrum_to_series
@@ -22,11 +22,35 @@ class SpectrumSelection:
 def project_tree_items(state, *, spectra=None) -> tuple[ProjectTreeItem, ...]:
     """Public names and stable targets for one project revision."""
     visible = observed_spectra(state) if spectra is None else spectra
+
+    def node(kind, key, name):
+        return ProjectTreeItem(ArtifactRef(kind, key), name, state.tree_notes.get(f"{kind}:{key}", ""))
+
     return (
-        ProjectTreeItem(ArtifactRef("project", state.project_id), state.project_name),
-        *(ProjectTreeItem(ArtifactRef("series", item.id), item.name) for item in state.series),
-        *(ProjectTreeItem(ArtifactRef("spectrum", item.id), item.name) for item in visible),
+        node("project", state.project_id, state.project_name),
+        *(node("series", item.id, item.name) for item in state.series),
+        *(node("spectrum", item.id, item.name) for item in visible),
     )
+
+
+def set_project_note(document, target, text):
+    """Keep free text separate from instrument metadata and local preferences."""
+    if not isinstance(text, str) or "\0" in text:
+        return False
+    state = document.state
+    if not any(item.target == target for item in project_tree_items(state)):
+        return False
+    key = f"{target.kind}:{target.id}"
+    text = text if text.strip() else ""
+    notes = state.tree_notes.copy()
+    if notes.get(key, "") == text:
+        return False
+    if text:
+        notes[key] = text
+    else:
+        notes.pop(key, None)
+    document.workspace_edit(SET_PROJECT_NOTE, notes)
+    return True
 
 
 def select_spectrum(
@@ -151,6 +175,7 @@ def delete_object(document: ProjectDocument, object_type: str, object_id: str) -
         project.series = [item for item in project.series if item.id != object_id]
         if len(project.series) == before:
             return False
+        project.tree_notes.pop(f"series:{object_id}", None)
         project.ui.tree_expansion_state.pop(f"series:{object_id}", None)
         _changed(document)
         return True
@@ -163,6 +188,7 @@ def delete_object(document: ProjectDocument, object_type: str, object_id: str) -
     project.spectrum_order_ids = [item for item in project.spectrum_order_ids if item != object_id]
     for series in project.series:
         series.remove_spectrum(object_id)
+    project.tree_notes.pop(f"spectrum:{object_id}", None)
     project.sample_metadata.pop(object_id, None)
     project.sample_bands.pop(object_id, None)
     project.profile_states.pop(object_id, None)

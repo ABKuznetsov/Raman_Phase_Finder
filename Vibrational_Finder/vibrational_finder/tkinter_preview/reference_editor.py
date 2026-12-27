@@ -81,6 +81,9 @@ def _fields(parent, draft, fields, values):
             reader = lambda widget=control: widget.get("1.0", "end-1c")
         else:
             control = ttk.Entry(form)
+            if field.key in {"name", "formula", "alternative_name", "mode", "symmetry", "assignment", "x_unit", "y_unit"}:
+                from .label_input import enable_indices
+                enable_indices(control)
             control.insert(0, value)
             reader = control.get
         label = ttk.Label(form, text=tr(field.label))

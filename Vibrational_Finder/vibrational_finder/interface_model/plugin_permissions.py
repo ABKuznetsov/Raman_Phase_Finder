@@ -9,7 +9,7 @@ from vibrational_finder.plugin_api.project_storage import PROJECT_PUBLISH, PROJE
 from vibrational_finder.plugins.permissions import (
     ARTIFACT_REFERENCES_READ, DATA_REFERENCE_SET_READ, DATA_SPECTRUM_BLOCK_READ, PLACEMENT_PERMISSIONS,
     RUNTIME_INVOKE, SCIENCE_PERMISSIONS,
-    SELECTED_BANDS_READ,
+    SELECTED_BANDS_READ, PHASE_FIT_READ,
     SELECTED_SPECTRUM_READ, UI_ACTION_INVOKE, UI_PLOT_LAYER_ADD, UI_WORKSPACE_ADD,
 )
 
@@ -47,6 +47,7 @@ _PRESENTATION_LABELS = {
     PLACEMENT_PERMISSIONS["sidebar.processing"]: "Allow this panel in Raman's interface",
     UI_ACTION_INVOKE: "Allow this command to run",
     SELECTED_SPECTRUM_READ: "Share the selected spectrum with this command",
+    PHASE_FIT_READ: "Read fitted band positions and phase assignments of the selected spectrum",
     SELECTED_BANDS_READ: "Share bands from the selected spectrum with this command",
     ARTIFACT_REFERENCES_READ: "Share available artifact references with this command",
     DATA_SPECTRUM_BLOCK_READ: "Allow this command to read spectrum data blocks from available artifacts",

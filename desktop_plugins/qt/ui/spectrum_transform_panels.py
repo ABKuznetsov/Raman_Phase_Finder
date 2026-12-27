@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
@@ -12,6 +11,7 @@ from PySide6.QtWidgets import (
 from vibrational_finder.interface_model.processing import preview_parameters
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.ui.processing_form import ProcessingForm
+from vibrational_finder.ui.wrapping_layout import WrappingLayout
 
 
 class TransformPanel(QWidget):
@@ -69,7 +69,7 @@ class TransformPanel(QWidget):
             i18n.tr("Preview again before applying.") if self._preview else ""
         ))
 
-    def _button_row(self) -> QHBoxLayout:
+    def _button_row(self) -> WrappingLayout:
         preview = i18n.caption(QPushButton(), self.controls.section.action_label)
         cancel = i18n.caption(QPushButton(), "Cancel")
         apply = i18n.caption(QPushButton(), self.controls.section.apply_label) if (
@@ -78,8 +78,7 @@ class TransformPanel(QWidget):
         preview.clicked.connect(self.previewRequested)
         cancel.clicked.connect(self.cancelRequested)
         apply.clicked.connect(self.applyRequested)
-        row = QHBoxLayout()
-        row.addStretch(1)
+        row = WrappingLayout()
         row.addWidget(preview)
         row.addWidget(cancel)
         row.addWidget(apply)

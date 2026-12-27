@@ -35,6 +35,17 @@ _UNSPECIFIED = "unspecified"
 
 
 class NumericTableItem(QTableWidgetItem):
+    evidence_row = None
+
+    def data(self, role):
+        if role == Qt.ItemDataRole.ToolTipRole:
+            from vibrational_finder.interface_model.result_help import score_tip, laser_tip
+            if self.evidence_row is not None:
+                return score_tip(self.evidence_row, self.column())
+            if self.column() == _LASER_COLUMN:
+                return laser_tip(super().data(_NUMERIC_ROLE))
+        return super().data(role)
+
     def set_tip_parts(self, parts):
         # Keep only display strings: retranslate without rescoring or retaining spectra.
         self._tip_parts = parts
@@ -343,9 +354,8 @@ class CandidateWorkspace(QWidget):
             match = (self._number(score, compact=model_rank) if score is not None else
                      NumericTableItem(i18n.tr("Inactive")) if self._accepted_keys else self._number(None))
             match._inactive = bool(self._accepted_keys)
-            if model_rank and result is not None:
-                match.set_tip_parts([("Standard Match", f": {result.score.combined:.1f}")])
             gain = NumericTableItem(gain_label or "—")
+            match.evidence_row = gain.evidence_row = phase
             if phase.gain_score is not None:
                 # Keep primary and extended results in the host's order. The
                 # displayed Gain remains the physical profile/band score.
@@ -455,9 +465,6 @@ class CandidateWorkspace(QWidget):
             candidate = self._reference_candidates.get(record.key)
             values = ((candidate.source_name or record.source, candidate.formula or "", candidate.name or "")
                       if candidate is not None else (record.source, record.formula, record.name or record.entry_id))
-            phase = self._phase_rows.get(record.key)
-            if phase and phase.evidence and phase.evidence.combination:
-                values = (*values[:2], " + ".join(phase.evidence.combination))
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)

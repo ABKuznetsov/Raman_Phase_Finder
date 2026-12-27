@@ -30,6 +30,7 @@ def build_reference_plot(
     show_bands: bool = True,
     show_peak_markers: bool = False,
     show_reference_ticks: bool = False,
+    show_positions: bool = False,
     show_mode_labels: bool = False,
     show_assignment_labels: bool = False,
     display_offset: float = 0.0,
@@ -72,7 +73,7 @@ def build_reference_plot(
             ))
             record_legend_samples(samples_by_phase, key, LegendSample("dash" if is_preview else "line"))
         if bands and (show_bands or show_peak_markers or show_reference_ticks
-                      or show_mode_labels or show_assignment_labels):
+                      or show_positions or show_mode_labels or show_assignment_labels):
             reference_positions = np.asarray([band.position for band in bands], dtype=float)
             nominal_preview = measured is None or (
                 is_preview and result.matched_peak_pairs is None and not result.observed_bands and not observed_bands
@@ -95,7 +96,7 @@ def build_reference_plot(
                     # that row is hidden. Browse previews have no comparison row.
                     start = spectrum_base if is_preview else first_lane_top + span * .010
                     bases = np.full_like(heights, start)
-                if show_mode_labels or show_assignment_labels:
+                if show_positions or show_mode_labels or show_assignment_labels:
                     label_y = _nearby_trace_tops(grid, trace, drawn_x) + display_offset + span * .055
                 if show_reference_ticks and not is_preview:
                     top = first_lane_top - span * lane_index * .059
@@ -144,10 +145,12 @@ def build_reference_plot(
                     ignore_bounds=measured is not None or preserve_view, z=3,
                 ))
                 record_legend_samples(samples_by_phase, key, LegendSample("marker"))
-            if (show_mode_labels or show_assignment_labels) and (not nominal_preview or measured is None):
+            if (show_positions or show_mode_labels or show_assignment_labels) and (not nominal_preview or measured is None):
                 for index, x, y in zip(np.flatnonzero(valid), positions, label_y, strict=True):
                     labels, annotations = build_band_annotations(
                         bands[index], x, y, color, key, f"reference-band-label-{visual_key}-{index}",
+                        position=show_positions, label_key=f"reference/{visual_key}/{index}",
+                        phase_name=result.candidate.name or result.candidate.entry_id,
                         mode=show_mode_labels, assignment=show_assignment_labels,
                         exportable=not is_preview,
                     )

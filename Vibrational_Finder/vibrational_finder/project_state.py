@@ -59,6 +59,7 @@ class VibrationalProjectState:
     artifacts: tuple[ScientificArtifact, ...] = ()
     maps: tuple[MapLayer, ...] = ()
     plugin_data: tuple[StoredAsset, ...] = ()
+    tree_notes: dict[str, str] = field(default_factory=dict)
     # Disk generation is runtime state, never serialized as project content.
     _file_token: str | None = field(default=None, repr=False, compare=False)
     _scp_session: object | None = field(default=None, repr=False, compare=False)

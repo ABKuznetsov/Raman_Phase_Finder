@@ -26,6 +26,15 @@
       "url": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip",
       "size": 33639,
       "sha256": "35fb9e5daee5b1fde247e72ba167eed719ffe97ea1b20fae4493499ede2a02e7"
+    },
+    {
+      "id": "raman-deconvolution",
+      "name": "Raman · Deconvolution",
+      "version": "0.1.1",
+      "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/catalog.json",
+      "url": "https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-deconvolution/plugin.zip",
+      "size": 8134,
+      "sha256": "873f7a6e87f4020d24d5625d6daa780a360c52a3920d7961e53628f04cdacd12"
     }
   ]
 }

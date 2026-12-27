@@ -39,7 +39,8 @@ class SourceManagementJobController(QObject):
 
     def start(self, name: str, operation: str, package_key: str | tuple[str, str] | None = None) -> BackgroundTaskHandle:
         manager = self.manager
-        return self._start(name, operation, lambda _handle: self._run(manager, name, operation, package_key))
+        return self._start(name, operation, lambda handle: db.maintain(
+            manager, name, operation, package_key, lambda label: self._download_progress.emit(handle, label)))
 
     def start_downloads(self, choices) -> BackgroundTaskHandle:
         manager = self.manager
@@ -52,7 +53,7 @@ class SourceManagementJobController(QObject):
     @Slot(object, str)
     def _display_progress(self, handle, label):
         if handle is self._current:
-            self.pending.emit(label, db.OPERATION)
+            self.pending.emit(label, "progress")
 
     def _start(self, name, operation, task) -> BackgroundTaskHandle:
         self.cancel()
@@ -68,10 +69,6 @@ class SourceManagementJobController(QObject):
             self.runningChanged.emit(True)
         self._lane.submit(handle, label="Reference source maintenance")
         return handle
-
-    @staticmethod
-    def _run(manager: SpectroscopySourceManager | SourceSettings, name: str, operation: str, package_key: str | tuple[str, str] | None) -> object:
-        return manager.operate(name, operation, package_key)
 
     def cancel(self) -> None:
         if self._current is None:

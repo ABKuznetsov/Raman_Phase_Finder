@@ -1,4 +1,6 @@
 """Explain saved matching evidence without changing the project or recomputing it."""
+from textwrap import fill
+
 from .language import tr
 from .learning import article
 
@@ -90,3 +92,75 @@ def result_pages(row, sample, *, selected=False):
     if data.unassigned:
         lines.extend(["", tr("Unassigned bands (cm⁻¹)"), ", ".join(f"{p:.2f}" for p in data.unassigned)])
     return title, [(tr("Result"), "\n".join(lines)), ("Match", article("score")[1]), ("Gain", article("gain")[1])]
+
+
+def laser_tip(value):
+    if value is None:
+        return ""
+    return tr("Excitation wavelength used to record the reference spectrum") + f" · {value:g} " + tr("nm")
+
+
+def score_tip(row, column):
+    """Explain a displayed cell from the same immutable snapshot as the table."""
+    accepted = len(row.cells) == 3
+    if accepted:
+        if column != 2 or row.cells[2] is None:
+            return ""
+        score = row.cells[2]
+        mode = row.selection_origin or "Saved score"
+        gain = mode == "Gain"
+    else:
+        if column == 3:
+            return laser_tip(row.cells[3])
+        if column not in (4, 5):
+            return ""
+        gain = column == 5
+        if gain and row.cells[5] is None:
+            return tr("Gain compares a new candidate with the bands left after accepting a phase.")
+        if not gain and row.cells[4] is None:
+            return tr("Match evaluates the first phase. Use Gain to compare additions to the accepted phases.")
+        score = row.gain_score if gain else row.cells[4]
+        mode = "Gain" if gain else "Match"
+
+    data = row.evidence
+    if not data or (not data.total and not data.terms):
+        return tr("No saved comparison for this row. A library preview alone does not calculate Match.")
+    lines = []
+    if not gain and data.ranker and not accepted:
+        lines.extend([f"{tr('Model rank')} · {score:g} · {data.ranker}",
+                      tr("Plugin rank is in model units. Standard Match is shown separately.")])
+        mode, score = "Standard Match", data.score
+    lines.append(f"{tr(mode)} · {score:.1f}")
+    if gain and not accepted:
+        # Ranked Gain counts only pairs in the saved residual, not every pair in the fit.
+        counts = row.cells[5].partition("·")[0].strip()
+        lines.append(counts + " · " + tr("Matched bands / remaining bands after accounting for accepted phases"))
+    elif data.total:
+        label = "Paired bands" if accepted else "Matched bands / observed bands"
+        lines.append(f"{data.matched} / {data.total} · " + tr(label))
+    lines.append(tr("Reference shift") + f" · {data.shift:+.2f} {tr('cm⁻¹')}")
+    terms = dict(data.terms)
+    before = terms.get("before_joint", data.score)
+    if {"support", "dominant", "profile", "base"} <= terms.keys():
+        lines.append(tr("Position score × profile × pair support × dominant band factor"))
+        lines.append(f"{data.position:.2f} × {terms['profile']:.3f} × {terms['support']:.3f} × "
+                     f"{terms['dominant']:.3f} ≈ {terms['base']:.2f}")
+    elif {"wp", "wi", "wr", "wc", "intensity", "correlation"} <= terms.keys():
+        lines.append(tr("Weighted score"))
+        for label, key, value in (("Position", "wp", data.position), ("Intensity", "wi", terms["intensity"]),
+                                  ("Correlation", "wr", terms["correlation"]), ("Coverage", "wc", data.coverage)):
+            if terms[key]:
+                lines.append(f"{tr(label)} · {terms[key]:.0%} × {value:.2f}")
+    elif "base" in terms:
+        lines.append(tr("Band comparison score") + f" · {terms['base']:.2f}")
+    else:
+        lines.append(tr("These are stored values. The exact weights and all intermediate steps are not recorded."))
+    if "base" in terms and abs(before - terms["base"]) >= .005:
+        lines.append(tr("Priority adjustment") + f" · {before-terms['base']:+.2f}")
+    if "joint_reduction" in terms:
+        lines.append(tr("Reduction in squared profile residual") + f" · {terms['joint_reduction']:.1%}")
+        lines.append(tr("NNLS score adjustment") + f" · {data.score-before:+.2f}")
+    if gain and "gain_order" in terms:
+        lines.append(tr("Ranking also checks the residual profile. The order can differ from the Gain score."))
+    lines.append(tr("The score measures agreement. It does not give a phase fraction or a probability."))
+    return "\n".join(fill(line, width=64, break_long_words=False) for line in lines)

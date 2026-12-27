@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
-from itertools import chain
 import json
 import shutil
 import sys
@@ -18,8 +17,7 @@ from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.macos_runtime import native_python_command
 from vibrational_finder.runtime_compat import satisfies
 from runtime_candidates import (
-    RuntimePolicy, compatible_seed, environment_info, managed_runtime,
-    legacy_packages, manager_environments, policy, project_config, runtime_profile, shared_envs,
+    RuntimePolicy, compatible_seed, environment_info, policy, project_config, runtime_profile, shared_python, runtime_choices,
 )
 
 
@@ -28,8 +26,6 @@ _PROBE_TIMEOUT = 90
 _PROBE = """
 import importlib, importlib.metadata, json, sys, sysconfig
 from importlib.util import find_spec
-if sys.argv[5]:
-    sys.path.insert(0, sys.argv[5])
 sys.path.insert(0, sys.argv[4])
 from vibrational_finder.runtime_compat import package_version, satisfies
 if not satisfies(sys.version.split()[0], sys.argv[3]):
@@ -122,7 +118,7 @@ def _requirements(app_root: Path, frontend: str, features: set[str] | None = Non
     return _policy(app_root, frontend, features).packages
 
 
-def _probe(python: Path, requirements: list[str], frontend: str, *, python_range=None, stop=None, log_path=None, packages=None) -> bool:
+def _probe(python: Path, requirements: list[str], frontend: str, *, python_range=None, stop=None, log_path=None) -> bool:
 
     def diagnostic(detail):
         if log_path is not None:
@@ -145,7 +141,7 @@ def _probe(python: Path, requirements: list[str], frontend: str, *, python_range
     try:
         process = subprocess.Popen(
             native_python_command(python, "-IB", "-c", _PROBE, json.dumps(requirements), frontend, python_range,
-                                  str(Path(__file__).resolve().parents[1] / "Vibrational_Finder"), str(packages or "")),
+                                  str(Path(__file__).resolve().parents[1] / "Vibrational_Finder")),
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
     except OSError as exc:
@@ -175,12 +171,6 @@ def _probe(python: Path, requirements: list[str], frontend: str, *, python_range
         return True
 
 
-def _candidate_roots(sci_root: Path) -> list[Path]:
-    return [root for root in shared_envs(sci_root) if _python(root).is_file()]
-
-
-# Bootstrap selects one verified library set for the final desktop process.
-selected_libraries: dict[Path, Path] = {}
 cached_checks: dict[Path, tuple[Path, RuntimePolicy]] = {}
 
 
@@ -245,27 +235,11 @@ def _checked_candidate(python, frontend, rules, stop, log_path, reuse):
     return True
 
 
-def _find_ready(sci_root: Path, frontend: str, rules: RuntimePolicy, *, profile: str | None = None,
-                stop=None, log_path=None, reuse=False) -> Path | None:
-    def preferred():
-        if os.name == "nt":
-            yield from (_python(folder) for folder in shared_envs(sci_root) if folder == sci_root / "env")
-        yield managed_runtime(sci_root, profile or runtime_profile(frontend, rules))
-    seen = set()
-    candidates = chain(preferred(), map(_python, manager_environments(sci_root)),
-                       map(_python, _candidate_roots(sci_root)))
-    for python in candidates:
-        if python is None or python in seen or not python.is_file():
-            continue
-        seen.add(python)
-        selected_libraries.pop(python, None)
+def _find_ready(sci_root: Path, frontend: str, rules: RuntimePolicy, *,
+                stop=None, log_path=None, reuse=False, profile=None) -> Path | None:
+    for python in runtime_choices(sci_root, profile or runtime_profile(frontend, rules)):
         if _checked_candidate(python, frontend, rules, stop, log_path, reuse):
             return python
-        if rules.packages and (libraries := legacy_packages(sci_root, python)):
-            if _probe(python, rules.packages, frontend, python_range=rules.python,
-                      stop=stop, log_path=log_path, packages=libraries):
-                selected_libraries[python] = libraries
-                return python
     return None
 
 
@@ -277,7 +251,7 @@ def find_ready_runtime(app_root: Path, sci_root: Path, frontend: str, *, feature
         return ready
     # On a normal launch, try all complete environments first. Preserve the
     # user's saved components so the next run can use restored readers again.
-    optional = {"ramanchada2", "pyarrow"}
+    optional = {"ramanchada2", "pyarrow", "ijson", "rdata"}
     if frontend == "qt":
         optional.add("pybaselines")  # Qt preprocessing has a SciPy fallback.
     optional -= rules.plugin_requirements
@@ -376,21 +350,22 @@ def _setup_lock(pool: Path):
 
 
 def _create_shared_env(seed: Path, sci_root: Path, rules: RuntimePolicy, log_path: Path, stop) -> Path:
-    base = compatible_seed(seed, sci_root, rules)
-    info = environment_info(base)
-    python_version = info.get("python", "")
-    if not satisfies(python_version, rules.python):
-        raise ValueError("Could not determine the base Python version for the shared Sci environment.")
     root = sci_root / "env"
     if root.exists() or root.is_symlink():
-        if sys.platform in ("win32", "darwin"):
-            raise ValueError("Sci/env is unavailable or incompatible. Select a compatible runtime in Sci Manager.")
-        root = sci_root / ("env-" + "".join(python_version.split(".")[:2]))
+        raise ValueError("Sci/env is unavailable or incompatible. Check the shared environment in Sci Manager.")
+    base = compatible_seed(seed, sci_root, rules)
+    if not satisfies(environment_info(base).get("python", ""), rules.python):
+        raise ValueError("Could not determine the base Python version for the shared Sci environment.")
     root.mkdir()
     marker = root / ".installing"
     marker.touch()
     try:
-        _run([str(base), "-m", "venv", str(root)], log_path, stop=stop)
+        if (os.name == "nt" and base == Path(sys.executable)
+                and base == Path(os.environ.get("RAMAN_STAGED_PYTHON", ""))):
+            # A venv based on the temporary installer directory would break on cleanup.
+            shutil.copytree(base.parent, root, dirs_exist_ok=True)
+        else:
+            _run([str(base), "-m", "venv", str(root)], log_path, stop=stop)
     except BaseException:
         _discard_new_env(root, sci_root)
         raise
@@ -495,35 +470,34 @@ def _install_missing(python: Path, packages: list[str], *, app_root: Path, sci_r
 def prepare_runtime(
     seed: Path, *, app_root: Path, sci_root: Path, frontend: str,
     log_path: Path, wheelhouse: Path | None = None,
-    features: set[str] | None = None, report=lambda step: None, stop=None, prefer_manager: bool = False,
+    features: set[str] | None = None, report=lambda step: None, stop=None, interactive: bool = False,
 ) -> Path:
     """Reuse a complete Sci environment or install only its missing packages."""
     rules = _policy(app_root, frontend, features)
     if frontend == "tkinter" and features is None and not rules.plugins:
         rules = replace(rules, packages=[])
-    profile = runtime_profile(frontend, rules)
-    ready = _find_ready(sci_root, frontend, rules, profile=profile, stop=stop, log_path=log_path,
-                        reuse=not prefer_manager and frontend != "core")
+    ready = _find_ready(sci_root, frontend, rules, stop=stop, log_path=log_path,
+                        reuse=not interactive and frontend != "core")
     if ready:
         return ready
-    if frontend == "tkinter" and not rules.packages:
-        return compatible_seed(seed, sci_root, rules)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     sci_root.mkdir(parents=True, exist_ok=True)
     try:
-        with _setup_lock(log_path.parent if sys.platform in ("win32", "darwin") else sci_root):
+        with _setup_lock(log_path.parent):
             created = None
             try:
-                # Other shared environments can be reused, but are never pip targets on macOS.
-                candidates = (_python(root) for root in _candidate_roots(sci_root)
-                              if sys.platform not in ("win32", "darwin") or root == sci_root / "env")
-                python = next((path for path in candidates
-                               if satisfies(environment_info(path).get("python", ""), rules.python)), None)
+                python = shared_python(sci_root)
                 if python is None:
                     created = _create_shared_env(seed, sci_root, rules, log_path, stop)
                     python = _python(created)
+                elif not satisfies(environment_info(python).get("python", ""), rules.python):
+                    raise ValueError(f"Sci/env requires a compatible Python ({rules.python}). "
+                                     "The existing environment was left unchanged.")
                 if not _probe(python, rules.packages, frontend, python_range=rules.python,
                               stop=stop, log_path=log_path):
+                    if not rules.packages or not _probe(python, [], "tkinter" if frontend == "tkinter" else "core",
+                                                         python_range=rules.python, stop=stop, log_path=log_path):
+                        raise ValueError(f"Sci/env cannot run {frontend}. Check Python and Tk in Sci Manager.")
                     _install_missing(python, rules.packages, app_root=app_root, sci_root=sci_root,
                                      log_path=log_path, wheelhouse=wheelhouse,
                                      report=report, stop=stop)

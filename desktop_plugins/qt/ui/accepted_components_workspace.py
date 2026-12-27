@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QLabel, QMenu, QTableWidget, QTableWidgetItem, QVB
 from vibrational_finder.ui.language import caption, header_tips, headers, tr
 from vibrational_finder.apps.accepted_phases import accepted_table
 from vibrational_finder.interface_model.panels import ACCEPTED
+from vibrational_finder.interface_model.result_help import score_tip
 from vibrational_finder.models import VibrationalMatchResult
 from vibrational_finder.ui.managed_table import ManagedColumnTable, context_row_keys
 from vibrational_finder.ui.phase_color_delegate import PhaseColorDelegate
@@ -34,7 +35,7 @@ class AcceptedComponentsWorkspace(QWidget):
         self.title_label = caption(QLabel(), self._table_spec.label_key)
         self.title_label.setProperty("uiRole", "sectionTitle")
         layout.addWidget(self.title_label)
-        self.table = ManagedColumnTable(0, len(self._table_spec.columns), default_proportions=(0.13, 0.67, 0.20))
+        self.table = ManagedColumnTable(0, len(self._table_spec.columns), default_proportions=(0.17, 0.61, 0.22))
         self.table.setObjectName("acceptedComponentsTable")
         self.table.setHorizontalHeaderLabels([column.label for column in self._table_spec.columns])
         headers(self.table, tuple(c.label_key for c in self._table_spec.columns))
@@ -88,6 +89,7 @@ class AcceptedComponentsWorkspace(QWidget):
                 font.setItalic(True)
                 name.setFont(font)
             score = QTableWidgetItem(f"{match:.1f}" if match is not None else "—")
+            score.setToolTip(score_tip(entry, 2))
             for column, item in enumerate((color, name, score)):
                 item.setData(Qt.ItemDataRole.UserRole, key)
                 self.table.setItem(row, column, item)

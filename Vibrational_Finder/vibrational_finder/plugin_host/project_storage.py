@@ -40,6 +40,7 @@ class StorageSession:
             return
         self.guard()
         from vibrational_finder.models import ObservedSpectrum, SignalKind
+        from vibrational_finder.plugin_api.project_storage import result_group
         from vibrational_finder.project_model import append_observed_spectrum
         from vibrational_finder.services.project_maps import MAX_MAPS
 
@@ -53,7 +54,7 @@ class StorageSession:
                 raise ValueError("Too many Raman maps.")
             traces = []
             for result in self.results:
-                if isinstance(result.payload, SpectrumResult):
+                if isinstance(result.payload, SpectrumResult) and result_group(result) is None:
                     view = result.payload.spectrum
                     trace = ObservedSpectrum(x=list(view.x), y=list(view.y), name=result.title,
                                              kind=SignalKind.RAMAN, x_unit=view.x_unit, y_unit=view.y_unit)

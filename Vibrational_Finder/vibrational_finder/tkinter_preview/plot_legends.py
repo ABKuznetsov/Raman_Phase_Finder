@@ -103,7 +103,8 @@ class CanvasLegends:
         line_height = self._fonts[normal].metrics("linespace") + 2
         rows = []
         if legend.title:
-            rows.append((("text", legend.title, legend.color, bold),))
+            rows.append((("text", legend.title, legend.color, bold),
+                         *(("text", "●", pen, normal) for pen, _ in legend.symbols)))
         for phase in legend.phases:
             parts = tuple(("text" if sample.text else sample.kind, sample.text, phase.color, normal)
                           for sample in phase.samples)
@@ -129,6 +130,15 @@ class CanvasLegends:
                 pieces.append((kind, text, pen, style, width))
             if pieces:
                 measured.append((used, tuple(pieces)))
+        if not legend.title:
+            packed = []
+            for used, pieces in measured:
+                if packed and packed[-1][0] + used <= max_width:
+                    previous, row = packed.pop()
+                    packed.append((previous + used, row + pieces))
+                else:
+                    packed.append((used, pieces))
+            measured = packed
         width = max((used for used, _ in measured), default=0) + 10
         return (width, len(measured) * line_height + 6), line_height, tuple(pieces for _, pieces in measured)
 

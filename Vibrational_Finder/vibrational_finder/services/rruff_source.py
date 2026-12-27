@@ -13,9 +13,10 @@ from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
 from vibrational_finder.core.spectral_metadata import spectrum_geometry_metadata
 from vibrational_finder.models import CompoundCandidate, ReferenceBandSet, ReferenceSpectrum, SpectralBand
+from vibrational_finder.services.library_index import IndexedLibrary
 from vibrational_finder.services.reference_cache import ReferenceSpectrumCache
-from vibrational_finder.services.source_packages import staged_download
-from vibrational_finder.cancellation import JobCancelled, checkpoint
+from vibrational_finder.services.source_packages import same_archive, staged_download
+from vibrational_finder.cancellation import checkpoint
 
 
 RRUFF_RAMAN_ARCHIVES = {
@@ -48,7 +49,7 @@ class RruffArchiveInfo:
         return self.path.exists()
 
 
-class RruffSource:
+class RruffSource(IndexedLibrary):
     band_recipe_version = RRUFF_BAND_RECIPE_VERSION
     name = "RRUFF"
 
@@ -57,7 +58,7 @@ class RruffSource:
             raise ValueError("A cache path is required for read-only access.")
         self.cache_root = Path(cache_root) if cache_root is not None else app_cache_dir() / "rruff"
         self._read_only = read_only
-        self.reference_cache = ReferenceSpectrumCache(self.cache_root, read_only=read_only)
+        self.reference_cache = ReferenceSpectrumCache(self.cache_root, read_only=read_only, native=True)
         self._records: list[CandidateRecord] = []
         self._archive_by_record_key: dict[str, Path] = {}
         if not read_only:
@@ -139,6 +140,8 @@ class RruffSource:
             except zipfile.BadZipFile as exc:
                 raise ValueError(invalid) from exc
             checkpoint()
+            if self._records and same_archive(staged, target):
+                return target
             previous = Path(folder) / "previous.zip"
             if target.exists():
                 target.replace(previous)
@@ -352,87 +355,6 @@ class RruffSource:
     def build_raman_band_index(self) -> tuple[int, int]:
         return self.build_band_index(kind=SignalKind.RAMAN)
 
-    def build_band_index(self, *, kind: SignalKind | None = None) -> tuple[int, int]:
-        self._require_writable_cache()
-        from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
-        from vibrational_finder.preprocessing import PreprocessingOptions, preprocess_spectrum
-
-        indexed_keys = self.reference_cache.indexed_band_keys(self.name, RRUFF_BAND_RECIPE_VERSION)
-        indexed = 0
-        skipped = 0
-        pending = []
-        records_by_archive: dict[Path, list[CandidateRecord]] = {}
-        for record in self._records:
-            if kind is not None and record.kind != kind:
-                continue
-            if record.key not in indexed_keys and record.key in self._archive_by_record_key:
-                records_by_archive.setdefault(self._archive_by_record_key[record.key], []).append(record)
-        preprocessing_options = PreprocessingOptions(
-            baseline_method="arpls",
-            smoothing_window=7,
-            smoothing_method="savgol",
-            despike=True,
-            normalize="max",
-        )
-        detection_options = BandDetectionOptions(
-            min_prominence=0.04,
-            min_distance_cm1=8.0,
-            max_bands=80,
-            backend="auto",
-            fit_peaks=False,
-        )
-        for archive_path, records in records_by_archive.items():
-            try:
-                archive = zipfile.ZipFile(archive_path)
-            except zipfile.BadZipFile:
-                skipped += len(records)
-                continue
-            with archive:
-                for record in records:
-                    checkpoint()
-                    try:
-                        member = record.metadata.get("member", "")
-                        text = archive.read(member).decode("utf-8", errors="ignore")
-                        x, y = self._parse_xy_text(text)
-                        reference = ReferenceSpectrum(x=x, y=y, kind=record.kind, name=record.name, record=record)
-                        processed = preprocess_spectrum(reference, preprocessing_options)
-                        band_set = extract_reference_band_set(
-                            processed,
-                            detection_options,
-                            origin="experimental",
-                        )
-                        band_set.processing_recipe.update(
-                            {
-                                "baseline_method": "arpls",
-                                "smoothing_method": "savgol",
-                                "smoothing_window": 7,
-                                "despike": True,
-                                "normalization": "max",
-                            }
-                        )
-                        if not band_set.bands:
-                            skipped += 1
-                            continue
-                        pending.append((record.key, band_set))
-                        if len(pending) >= 100:
-                            self.reference_cache.upsert_band_sets(pending, RRUFF_BAND_RECIPE_VERSION)
-                            pending.clear()
-                        indexed += 1
-                    except JobCancelled:
-                        raise
-                    except Exception:
-                        skipped += 1
-        if pending:
-            self.reference_cache.upsert_band_sets(pending, RRUFF_BAND_RECIPE_VERSION)
-        return indexed, skipped
-
-    def indexed_band_count(self) -> int:
-        return self.reference_cache.indexed_band_reference_count(self.name, RRUFF_BAND_RECIPE_VERSION)
-
-    def clear_band_index(self) -> None:
-        self._require_writable_cache()
-        self.reference_cache.clear_band_index(self.name)
-
     def load_candidates(
         self,
         query: SourceQuery | None = None,
@@ -506,41 +428,11 @@ class RruffSource:
     def profile_archive(self, record):
         return self._record_archive(record)
 
-    def load_shortlist_profiles(self, records: list[CandidateRecord]) -> dict[str, ReferenceSpectrum]:
-        band_sets = self.reference_cache.load_band_sets(
-            [record.key for record in records],
-            RRUFF_BAND_RECIPE_VERSION,
-        )
-        records_by_archive: dict[Path, list[CandidateRecord]] = {}
-        for record in records:
-            archive_path = self._record_archive(record)
-            if archive_path is not None:
-                records_by_archive.setdefault(archive_path, []).append(record)
-        loaded: dict[str, ReferenceSpectrum] = {}
-        for archive_path, archive_records in records_by_archive.items():
-            try:
-                archive = zipfile.ZipFile(archive_path)
-            except (OSError, zipfile.BadZipFile):
-                continue
-            with archive:
-                for record in archive_records:
-                    checkpoint()
-                    try:
-                        member = record.metadata.get("member", "")
-                        text = archive.read(member).decode("utf-8", errors="ignore")
-                        x, y = self._parse_xy_text(text)
-                    except Exception:
-                        continue
-                    loaded[record.key] = ReferenceSpectrum(
-                        x=x,
-                        y=y,
-                        kind=record.kind,
-                        name=record.name,
-                        source_path=f"{archive_path}:{member}",
-                        record=record,
-                        band_set=band_sets.get(record.key),
-                    )
-        return loaded
+    def _decode_member(self, archive, record, *, arrays):
+        member = record.metadata.get("member", "")
+        text = archive.read(member).decode("utf-8", errors="ignore")
+        x, y = self._profile_xy(text) if arrays else self._parse_xy_text(text)
+        return member, x, y
 
     def _band_prefilter_score(
         self,
@@ -570,6 +462,10 @@ class RruffSource:
         coverage = weighted_match / max(total_weight, 1.0e-9)
         precision = matched / max(len(reference_band_set.bands), 1)
         return 0.8 * coverage + 0.2 * precision
+
+    def _profile_xy(self, text):
+        from .rruff_block import regular_xy
+        return regular_xy(text) or self._parse_xy_text(text)
 
     def _parse_xy_text(self, text: str) -> tuple[list[float], list[float]]:
         rows: list[tuple[float, float]] = []

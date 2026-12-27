@@ -283,7 +283,7 @@ def _author_dialog(parent, review):
     return answer
 
 
-def open_manager(parent):
+def open_manager(parent, *, libraries=None):
     window = tk.Toplevel(parent)
     watch(window, "title", lambda w: w.title(tr("Plugin center") + " · Raman"))
     window.minsize(760, 380)
@@ -296,6 +296,11 @@ def open_manager(parent):
     lang = ttk.Combobox(top, state="readonly", values=("English", "Русский"), width=13)
     lang.pack(side="right")
     caption(ttk.Label(top), "Language").pack(side="right", padx=8)
+    if libraries:
+        line = ttk.Frame(pane)
+        line.pack(fill="x", pady=(0, 8))
+        caption(ttk.Button(line, command=libraries), "Additional Raman databases").pack(side="left")
+        ttk.Label(line, text="WURM · Oulu CRD · OpenSpecy").pack(side="left", padx=8)
     entries = {}
     listing = ttk.Frame(pane)
     listing.pack(fill="both", expand=True)

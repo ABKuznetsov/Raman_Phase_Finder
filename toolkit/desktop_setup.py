@@ -5,7 +5,7 @@ import re
 import sys
 from time import monotonic
 
-from setup_runtime import _python, packaged_wheels
+from setup_runtime import packaged_wheels
 from vibrational_finder.apps.distribution import offline
 from vibrational_finder.apps.frontend_startup import read_worker_limit
 from vibrational_finder.metadata import HOST_VERSION
@@ -97,25 +97,18 @@ def selection(options: set[str], removed: str = "") -> set[str]:
 
 
 def inventory(root: Path, sci: Path):
-    """Keep environments separate when checking whether a download is needed."""
-    from setup_runtime import _candidate_roots
-    from runtime_candidates import environment_info, legacy_packages, managed_runtime, manager_environments
-
-    common = [Path(sys.executable)]
-    cache = {}
-    result = {}
+    """Show only Manager-selected packages and the canonical shared environment."""
+    from runtime_candidates import environment_info, runtime_choices, runtime_profile
+    from setup_runtime import _policy
+    result, info = {}, {}
     for frontend in ("qt", "tkinter"):
-        paths = [_python(home) for home in _candidate_roots(sci)]
-        if os.name == "nt":
-            paths.extend(_python(home) for home in manager_environments(sci))
-        if sys.platform == "darwin" and (bound := managed_runtime(sci, frontend)):
-            paths.insert(0, bound)
+        profile = runtime_profile(frontend, _policy(root, frontend))
         result[frontend] = []
-        for path in paths or common:
-            if path not in cache:
-                cache[path] = environment_info(path, legacy_packages(sci, path))
-            if cache[path].get("python"):
-                result[frontend].append(cache[path])
+        for python in runtime_choices(sci, profile):
+            if python not in info:
+                info[python] = environment_info(python)
+            if info[python].get("python"):
+                result[frontend].append(info[python])
     return result
 
 

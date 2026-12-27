@@ -8,13 +8,14 @@
 
 ## Download
 
-**[Shell 1.1.1](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.1)** includes G4 for sequential phase search. Both macOS installers include 1.1.1. On an existing 1.1.0 installation, open Updates, select Raman Shell, install the update and restart Raman.
+**[Shell 1.1.2](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.2)** adds project notes, 2D and 3D maps and faster reference indexing. Back up your projects. Install Scientific Core 0.2.1b7 or later before the shell update. Restart after each update.
 
-- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/Raman_Phase_Finder_macOS_1.1.1_Full.pkg) · 342 MiB · macOS 14+ · offline Qt and scientific packages
-- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.1/Raman_Phase_Finder_macOS_1.1.1_Light.pkg) · 28 MiB · offline Tk and optional online downloads
+- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Full.pkg) · 345 MiB · macOS 14+ · offline Qt and scientific packages
+- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.2/Raman_Phase_Finder_macOS_1.1.2_Light.pkg) · 30 MiB · offline Tk and optional online downloads
 - [Windows x64 · 1.1.0 Full · offline setup (297 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe)
 - [Windows x64 · 1.1.0 Light · offline Tk (29 MB)](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe)
 - [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Included in both Windows installers.
+- [Deconvolution 0.1.1 (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-deconvolution/plugin.zip) · Requires NumPy and SciPy.
 - Linux: [run from source](#run-from-source) with Python 3.11 or 3.12.
 
 See [all releases and release notes](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases).
@@ -94,14 +95,14 @@ On Windows 10 version 1809 or later or Windows 11, run the x64 installer and app
 
 **Updating an existing installation**
 
-- **1.0.6 or later** — Save your project, choose **Help → Check for updates**, install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
+- **1.0.6 or later** — Save your project, choose **Help → Check for updates**, update Scientific Core to 0.2.1b7 or later, restart, then install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
 - **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) directly or use the existing updater to reach 1.0.6, then check for updates again. Version 1.0.0 requires a manual installation.
 - **DFT → Raman** — After a shell update, open the Plugin Center and check for plugin updates. You can also install [plugin.zip](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) from a file. Enable the plugin and review its permissions. In the DFT → Raman tab, open published results to view the modes, compare a profile with a measurement and save a reference to your library or an RREF file. Bond-model intensities are estimates.
-- **Compatibility** — If your workflow requires OpenSpecy, Oulu CRD, WURM or measured phase subtraction, keep [version 1.0.2](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.0.2).
+- **Additional libraries** — WURM, Oulu CRD and OpenSpecy are available through the additional libraries plugin.
 
 ### macOS
 
-Both unsigned packages include Python 3.12, Tk, Scientific Core 0.2.1b6, Russian translations, the Qt interface and DFT → Raman 0.1.4. Enable DFT → Raman in the Plugin Center and review its permissions.
+Both unsigned packages include Python 3.12, Tk, Scientific Core 0.2.1b7, Russian translations, the Qt interface and DFT → Raman 0.1.4. Deconvolution 0.1.1 is also included as a separate ZIP. Enable optional plugins in the Plugin Center and review their permissions.
 
 Close Raman, run the PKG and open Raman Phase Finder from Applications. Full includes offline libraries for the bundled Python 3.12. For other Python versions, missing libraries may need a download. With Light, select Tk and clear optional downloads for offline use.
 
@@ -134,7 +135,7 @@ Raman 1.0.6 writes RPFF v3 as one SQLite file through Scientific Core. Open the 
 
 ### Scientific Core files
 
-Choose **Save project as…** and enter a filename ending in `.scp` to store a Raman project in Scientific Core 0.2.1b6. Use `.rpff` for standard spectra in Raman 1.0.5. Keep a separate 1.0.6 copy with maps and plugin data. Both formats support saved versions. Undo and redo operate on the selected spectrum during editing. A new edit replaces the redo branch.
+Choose **Save project as…** and enter a filename ending in `.scp` to store a Raman project in Scientific Core. Use `.rpff` for standard spectra in Raman 1.0.5. Keep a separate 1.0.6 copy with maps and plugin data. Both formats support saved versions. Undo and redo operate on the selected spectrum during editing. A new edit replaces the redo branch.
 
 For a calibrated volume, run `raman-finder volume cube.npy axes.npz --roi 0 0 2 0 2 --export-scp cube.scp`. The axes archive contains `z_um`, `y_um`, `x_um` and `shift_cm1`. Reopen a slice with `raman-finder volume cube.scp --roi 0 0 2 0 2`. These standalone volumes use the volume command or the host SDK. The desktop opens Raman project files.
 
@@ -161,7 +162,7 @@ On Windows, Tk exports all four formats offline with the base Python and Tk runt
 
 In Tk and Qt, **View → Plot settings** controls the four axes, title, grid, colors and layer visibility. The project stores these settings and figure exports use them. **Save as default** applies the current settings to new projects in either shell. For a Raman spectrum in cm⁻¹, wavelength labels use the measured laser wavelength saved with the spectrum.
 
-In both shells, the wheel zooms around the pointer on both axes. Hold the left mouse button and drag to pan. A horizontal scroll moves the X axis. Double-click the plot or choose **View → Fit plot** to show the full spectrum.
+In both shells, the wheel zooms around the pointer on both axes. Drag with the left button to zoom into a rectangle. A narrow horizontal or vertical strip zooms just that axis. Shift-drag to pan. On macOS use two-finger scrolling or pinch in Qt. A horizontal scroll moves the X axis. Double-click the plot or choose **View → Fit plot** to show the full spectrum.
 
 Hold **Shift** and move over the active spectrum to measure between two samples. The dotted line marks the first sample. The readout shows the signed differences Δx and ΔI using the displayed trace before screen downsampling. On a wavelength axis, Δx is in nm. Move without Shift to clear the measurement. The guides are excluded from figure export.
 
@@ -191,7 +192,15 @@ raman-finder project input.rpff --workflow processing.json --output processed.rp
 
 Map numbers start at 1. Omit the pixel coordinates to average the whole map. In a source checkout on Windows, use `run_finder.bat --core-only -- project input.rpff --output summary.rpff`.
 
-### Working with Scientific Core 0.2.1b6
+### Project notes and processing history
+
+Select a project, series or spectrum to edit its note below the tree in Qt or Tk. The editor follows the selection. Notes stay attached when you rename an item or move a spectrum between series. Changes enter the project history automatically. Save the RPFF before sharing it. The CLI action `raman.project.note` accepts one tree target and a `text` parameter. An empty string clears the note.
+
+New processing steps retain their output in the RPFF. Undo and redo can restore the associated band labels and phase results after reopening. Applying a different step after undo replaces the redo branch.
+
+### Working with Scientific Core 0.2.1b7
+
+Source version 1.1.2 uses Core 0.2.1b7. Keep a copy of b6 projects before editing. A b7 journal with linked action history may be unreadable by b6. Do not compact it with an older Core.
 
 Use **Edit → Undo** and **Redo** for project changes. A map preview leaves the document unchanged until you apply it. After an abrupt exit, launch without a file to open the last completed unsaved snapshot as a separate project in the Raman data folder under `Recovered`. An unfinished calculation is not a saved edit.
 
@@ -236,6 +245,10 @@ Open **Plugin center → Save plugin SDK (.txt)…** to export the full API refe
 ### Instrument integrations
 
 Trusted host code can use `vibrational_finder.plugin_host.scientific_sdk.instrument_project` with a dedicated local directory. Use `create=True` once. The session provides `action_catalog()`, `subscribe()`, `preview_queue()` and `command_receipt()`. Poll a task returned by `start()` and commit only a ready result. Call `confirm()` after the user accepts a preview. On reopening, `recover_confirmed()` reconciles saved confirmations. Ordinary desktop previews are temporary.
+
+For trusted host integrations, `receipt(command_id)` returns a journal receipt and an optional run ID. A plain edit may have no run. Use `frame_pool(frame_bytes, count=2)` as a context manager for acquisition buffers. Release snapshots before reusing a slot. Check `resources.memory_status()` for available memory.
+
+Use `run_external(argv, memory_bytes=..., timeout=...)` for a trusted local executable with file-based input in the instrument directory. Supply an open file for stdout if needed. Validate outputs before publishing them with `session.publish_result()` using the original journal position, revision and an authorization callback. This is not a sandbox and is unavailable to ordinary plugin workers.
 
 Use `recording()` for instrument packets and `plan()` for a resumable adaptive workflow. The module also provides `export_grid()`, `read_grid()` and `trace_value()`. A grid window includes coordinate vectors and optional missing and uncertainty masks. Value tracing follows declared dependencies and requires an authorization callback. External plugin workers continue to use the scoped plugin API.
 

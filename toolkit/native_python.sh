@@ -17,18 +17,14 @@ if [ "$platform" = Darwin ]; then
         native=(/usr/bin/arch -arm64)
     fi
 else
-    sci_root="${IR_RAMAN_SCI_ROOT:-$HOME/.local/share/Sci}"
+    sci_root="${IR_RAMAN_SCI_ROOT:-${SCI_MANAGER_ROOT:-$HOME/.local/share/Sci}}"
 fi
 
 fallback=""
-native_sci=""
-if [ "$platform" = Darwin ]; then
-    native_sci="$sci_root/env-x86_64/bin/python"
-    if [ "${#native[@]}" -ne 0 ]; then native_sci="$sci_root/env-arm64/bin/python"; fi
-fi
+shared="$sci_root/env/bin/python"
+if [ -L "$sci_root/env" ] || [ ! -f "$sci_root/env/pyvenv.cfg" ]; then shared=""; fi
 for candidate in \
-    "${RAMAN_BOOTSTRAP_PYTHON:-}" "$sci_root/env/bin/python" "$native_sci" \
-    "$sci_root"/env3[0-9][0-9]/bin/python "$sci_root/python/bin/python3" \
+    "$shared" "${RAMAN_BOOTSTRAP_PYTHON:-}" "$sci_root/python/bin/python3" \
     "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3" \
     "/opt/homebrew/bin/python3.14" "$(command -v python3.14 || true)" \
     "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3" \

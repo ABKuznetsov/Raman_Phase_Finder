@@ -86,6 +86,9 @@ class PlotSettingsDialog(tk.Toplevel):
                                           increment=step, command=lambda: self._edit(field, variable.get()))
                 else:
                     control = ttk.Entry(group, textvariable=variable)
+                    if not field.color:
+                        from .label_input import enable_indices
+                        enable_indices(control)
                 control.bind("<Return>", lambda _: self._edit(field, variable.get()))
                 control.bind("<FocusOut>", lambda _: self._edit(field, variable.get()))
         if field.color:

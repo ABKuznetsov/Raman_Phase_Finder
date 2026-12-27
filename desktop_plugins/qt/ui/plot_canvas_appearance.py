@@ -62,7 +62,8 @@ def apply_spectrum_appearance(
     plot, settings: PlotViewSettings, *, title: str, x_label: str, y_label: str, y_unit: str, all_black: bool,
     wavelength_context: tuple[SignalKind, float] | None = None, x_unit: str = "cm⁻¹",
 ) -> None:
-    plot.setBackground(_color(settings.plot_background, "#ffffff"))
+    plot.label_settings = settings
+    plot.setBackground("#ffffff")
     plot.plotItem.layout.setContentsMargins(6, 6, 6, 6)
     view = plot.getViewBox()
     border = pg.mkPen(_color(settings.plot_border_color, "#111111"), width=settings.plot_border_width)

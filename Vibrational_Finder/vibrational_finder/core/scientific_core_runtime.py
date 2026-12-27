@@ -8,22 +8,18 @@ import sys
 import os
 import json
 
+from ..metadata import PACKAGED_CORE, PACKAGED_DIGEST
 from .app_paths import host_root
 
 
-CORE_VERSION = "0.2.1b6"
+BUNDLED_CORE, BUNDLED_DIGEST = (json.loads(os.environ["RAMAN_BUNDLED_CORE"])
+                                if os.environ.get("RAMAN_BUNDLED_CORE")
+                                else (PACKAGED_CORE, PACKAGED_DIGEST))
+CORE_VERSION, _WHEEL_SHA256 = BUNDLED_CORE, BUNDLED_DIGEST
 _WHEEL_NAME = f"scientific_core-{CORE_VERSION}-py3-none-any.whl"
-_WHEEL_SHA256 = "2c7e4cf8ad3963659ead198f84469a64f5200ad1f9a84c87fc27f17a71e84138"
-
-
-if os.environ.get("RAMAN_BUNDLED_CORE"):
-    CORE_VERSION, _WHEEL_SHA256 = json.loads(os.environ["RAMAN_BUNDLED_CORE"])
-    _WHEEL_NAME = f"scientific_core-{CORE_VERSION}-py3-none-any.whl"
-BUNDLED_CORE = CORE_VERSION
-BUNDLED_DIGEST = _WHEEL_SHA256
-_WHEEL = host_root() / "Vibrational_Finder/vibrational_finder/resources" / _WHEEL_NAME
-if not os.environ.get("RAMAN_HOST_ROOT"):
-    _WHEEL = Path(__file__).resolve().parents[1] / "resources" / _WHEEL_NAME
+_PACKAGE = (host_root() / "Vibrational_Finder/vibrational_finder"
+            if os.environ.get("RAMAN_HOST_ROOT") else Path(__file__).resolve().parents[1])
+_WHEEL = _PACKAGE / "resources" / _WHEEL_NAME
 if os.environ.get("RAMAN_CORE_PIN"):
     _path, CORE_VERSION, _WHEEL_SHA256 = json.loads(os.environ["RAMAN_CORE_PIN"])
     _WHEEL = Path(_path)

@@ -37,7 +37,7 @@ def editor_parameters(spec, values):
     parsed = {}
     for field in spec.parameters:
         text = values[field.id]
-        if field.kind in ("choice", "file"):
+        if field.kind in ("choice", "file", "text"):
             parsed[field.id] = text
             continue
         try:

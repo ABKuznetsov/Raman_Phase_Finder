@@ -96,7 +96,7 @@ STEPS = {
     "normalize": Step("normalize", "compare", "normalize", "normalized", "Display normalization", "Enable normalization below the plot and compare curve shapes.", "Only the displayed intensity scale changes. Original samples are preserved."),
     "offset": Step("offset", "compare", "offset", "offset", "Vertical offset", "Separate traces with the offset slider.", "Offset improves readability. Read heights relative to each curve’s local baseline."),
     "black": Step("black", "compare", "black", "black", "Black lines", "Enable black lines and check that traces remain distinguishable.", "A monochrome view helps prepare figures for printing."),
-    "plot": Step("plot", "figure", "plot", "", "Spectrum plot", "Zoom with the wheel and drag to pan.", "Navigation changes the viewing range without shifting measured data."),
+    "plot": Step("plot", "figure", "plot", "", "Spectrum plot", "Drag to zoom, Shift-drag to pan. Double-click to fit the full spectrum.", "Navigation changes the viewing range without shifting measured data."),
     "fit": Step("fit", "figure", "fit", "", "Fit plot", "Use Fit plot or double-click empty plot space.", "Fitting restores the full visible range after zooming."),
     "aspect": Step("aspect", "figure", "aspect", "", "Aspect ratio", "Choose an aspect ratio under the graph and check the axis labels.", "The ratio controls the shape of the plotting area."),
     "grid": Step("grid", "figure", "settings", "grid", "Grid", "Enable the grid in Graphs and save.", "Grid lines help compare peak positions across measurements."),

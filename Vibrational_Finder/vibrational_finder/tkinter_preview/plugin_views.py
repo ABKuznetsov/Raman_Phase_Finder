@@ -85,6 +85,9 @@ class ParameterForm(ttk.Frame):
                 self.options[field.id] = field.choices
                 editor = choices(ttk.Combobox(self, state="readonly", width=13), field.choices)
                 editor.current(field.choices.index(field.default))
+            elif field.kind == "text":
+                editor = ttk.Entry(self, width=16)
+                editor.insert(0,field.default)
             else:
                 editor = ttk.Spinbox(self, from_=field.minimum, to=field.maximum, increment=field.step, width=12)
                 editor.insert(0, str(field.default))

@@ -6,7 +6,7 @@ from .commands import Command
 from .desktop_commands import PLUGIN_MENUS
 from .panels import RIGHT_TABS
 from .standard import DesktopInterfaceSpec
-from .workspace_actions import APPEARANCE, VISIBILITY
+from .workspace_actions import APPEARANCE, VISIBILITY, SET_PROJECT_NOTE
 
 
 def build_plan(app, spec: DesktopInterfaceSpec, schemas):
@@ -56,7 +56,7 @@ def build_plan(app, spec: DesktopInterfaceSpec, schemas):
         *(b.command for b in (*spec.toolbar.buttons, *spec.toolbar.attached_buttons)), Command.PLUGIN_TOOL,
     ))
     tree = ports(
-        VISIBILITY, spec.project_add_series.command, *(b.command for b in spec.project_order_buttons),
+        VISIBILITY, SET_PROJECT_NOTE, spec.project_add_series.command, *(b.command for b in spec.project_order_buttons),
         Command.RENAME_ITEM, Command.DELETE_ITEM, Command.MOVE_TO_SERIES,
         Command.CANCEL_OPEN, Command.CANCEL_IMPORT, Command.PROJECT_PLUGINS,
     )

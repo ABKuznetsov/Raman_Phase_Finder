@@ -8,6 +8,8 @@ from vibrational_finder.plugin_api.frontend import FrontendCapabilities, MapCont
 MAP_SCREEN = MapScreenSpec(rows=(
     (MapControl("load", "button", "Import NPY…", "idle"),
      MapControl("maps", "choice", when="idle", expand=True),
+     MapControl("depth", "choice"), MapControl("plane", "button", "Hide section"),
+     MapControl("volume", "button", "3D section"),
      MapControl("remove", "button", "Remove map")),
     (MapControl("interval", "label", "Band (cm⁻¹)"),
      MapControl("low", "entry", submit="band"), MapControl("high", "entry", submit="band"),
@@ -34,6 +36,8 @@ def adapt_maps(spec: MapScreenSpec, capabilities: FrontendCapabilities) -> MapSc
                     item.id == "coordinates" and not capabilities.text_prompt):
                 continue
             if not capabilities.canvas:
+                if item.id in ("volume", "plane"):
+                    continue
                 if item.kind == "canvas":
                     item = MapControl("summary", "label", expand=True)
                 elif item.id == "hint":

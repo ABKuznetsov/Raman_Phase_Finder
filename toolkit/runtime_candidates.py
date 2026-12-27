@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
 from hashlib import sha256
+from functools import lru_cache
+from vibrational_finder.metadata import HOST_VERSION as APP_VERSION
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,8 @@ import subprocess
 import sys
 import tomllib
 
-from vibrational_finder.core.app_paths import app_data_root, raman_profile_root
-from vibrational_finder.macos_runtime import apple_silicon_available, native_python_command
-from vibrational_finder.metadata import HOST_VERSION as APP_VERSION
+from vibrational_finder.core.app_paths import app_data_root
+from vibrational_finder.macos_runtime import native_python_command
 from vibrational_finder.runtime_compat import intersection, plugin_constraints, satisfies
 
 
@@ -101,45 +101,17 @@ def policy(config: dict, frontend: str, requirements: list[str]) -> RuntimePolic
                          frozenset(plugin_requirements))
 
 
-def legacy_packages(sci: Path, python: Path) -> Path | None:
-    """Read the existing 1.0.4 macOS library set only for its original shared ABI."""
-    if sys.platform != "darwin" or python != sci / "env/bin/python":
+def shared_python(sci: Path) -> Path | None:
+    """The only location that Raman itself can create or extend."""
+    root = sci / "env"
+    if root.is_symlink() or (root / ".installing").exists():
         return None
-    base = raman_profile_root(sci) / "packages"
-    if not base.is_dir() or base.is_symlink():
-        return None
-    try:
-        script = "import sys,platform;print(sys.implementation.cache_tag+'-'+platform.machine())"
-        key = subprocess.check_output(native_python_command(python, "-IB", "-c", script),
-                                      text=True, timeout=5).strip()
-        if not re.fullmatch(r"cpython-3[0-9]{2}-(arm64|x86_64)", key):
-            return None
-        pool = base / key
-        if pool.is_symlink() or (pool / "active").is_symlink():
-            return None
-        name = (pool / "active").read_text(encoding="ascii").strip()
-        if re.fullmatch(r"lib-[0-9a-f]{32}", name) and not (pool / name).is_symlink() and (pool / name).is_dir():
-            return pool / name
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
+    if os.name == "nt" and (root / "python.exe").is_file() and not (root / "Scripts/python.exe").is_file():
+        return root / "python.exe"
+    python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if (root / "pyvenv.cfg").is_file() and python.is_file():
+        return python
     return None
-
-
-def shared_envs(sci: Path):
-    """Only public Sci environments; never probe recovery copies or unfinished installs."""
-    if (not (sci / "env").is_symlink() and not (sci / "env/.installing").exists()
-            and (sys.platform != "darwin" or (sci / "env/pyvenv.cfg").is_file())):
-        yield sci / "env"
-    if not sci.is_dir():
-        return
-    native = None
-    if sys.platform == "darwin" and ((sci / "env-arm64").is_dir() or (sci / "env-x86_64").is_dir()):
-        native = "env-arm64" if apple_silicon_available() else "env-x86_64"
-    for folder in sorted(sci.glob("env*")):
-        if ((folder.name == native or re.fullmatch(r"env[-_]?3\.?\d{2}", folder.name))
-                and not folder.is_symlink() and (folder / "pyvenv.cfg").is_file()
-                and not (folder / ".installing").exists()):
-            yield folder
 
 
 def _manager_executable(sci: Path) -> Path | None:
@@ -156,7 +128,7 @@ def _manager_executable(sci: Path) -> Path | None:
         candidates = [prefix / "Sci Manager.app/Contents/MacOS/SciManager"
                       for prefix in (Path("/Applications"), Path.home() / "Applications")]
     else:
-        return None
+        candidates = [sci / "bin" / "SciManager"]
     return next((path for path in candidates if path.is_file()), None)
 
 
@@ -197,6 +169,9 @@ def _sci_interpreter(sci: Path, value) -> Path | None:
         path = Path(value)
         if os.name == "nt" and (path.name.lower() != "python.exe" or path.is_symlink()):
             return None
+        root = path.parent.parent if path.parent.name.lower() in {"bin", "scripts"} else path.parent
+        if root.is_symlink() or (root / ".installing").exists():
+            return None
         if path.is_absolute() and path.is_file() and path.parent.resolve().is_relative_to(sci.resolve()):
             return path
     return None
@@ -210,7 +185,7 @@ def _runtime_interpreter(sci: Path, output: bytes, profile: str, release: str = 
         "raman", release, profile,
     ):
         return None
-    if sys.platform == "darwin":
+    if os.name != "nt":
         if (response.get("schema"), response.get("application"), response.get("release")) != (1, "raman", APP_VERSION):
             return None
         environment = response.get("environment")
@@ -257,9 +232,6 @@ def _inherit_windows_profile(sci: Path, profile: str) -> Path | None:
 
 def managed_runtime(sci: Path, profile: str) -> Path | None:
     """Use the matching release and profile returned by Sci Manager."""
-    if os.name == "nt" and not any((sci / pool / "raman").is_dir()
-                                  for pool in ("runtime-bindings", "app-packages")):
-        return None
     try:
         result = _resolve_runtime(sci, profile)
         if result is None:
@@ -286,21 +258,14 @@ def managed_runtime(sci: Path, profile: str) -> Path | None:
     return None
 
 
-def manager_environments(sci: Path):
-    """Manager-created environments already present on disk are read-only candidates."""
-    if sys.platform == "darwin":
-        # macOS bindings are release-specific and resolved by the native manager.
-        return
-    if _manager_executable(sci) is None:
-        return
-    for name, stamp in (("managed-envs", "sci-profile.json"), ("env-packages", "sciapp-environment.json")):
-        root = sci / name
-        if root.is_symlink() or not root.is_dir():
-            continue
-        for folder in sorted(root.iterdir()):
-            if (folder.is_dir() and not folder.is_symlink() and (folder / stamp).is_file()
-                    and (folder / "pyvenv.cfg").is_file() and not (folder / ".installing").exists()):
-                yield folder
+def runtime_choices(sci: Path, profile: str):
+    """Manager bindings are read-only. Never scan arbitrary neighbouring environments."""
+    bound = managed_runtime(sci, profile)
+    if bound is not None:
+        yield bound
+    shared = shared_python(sci)
+    if shared is not None and shared != bound:
+        yield shared
 
 
 def managed_pythons(sci: Path):
@@ -322,8 +287,6 @@ def discovered_pythons():
 
 _METADATA = """
 import importlib.metadata as m, json, re, sys
-if len(sys.argv) > 1:
-    sys.path.insert(0, sys.argv[1])
 info = {}
 for dist in m.distributions():
     name = dist.metadata.get('Name')
@@ -339,10 +302,10 @@ print(json.dumps(info))
 """
 
 
-def environment_info(python: Path, packages=None) -> dict:
+def environment_info(python: Path) -> dict:
     """Cheap preference hint. The selected interpreter still has to pass full imports."""
     try:
-        raw = subprocess.check_output(native_python_command(python, "-IB", "-c", _METADATA, *([str(packages)] if packages else [])),
+        raw = subprocess.check_output(native_python_command(python, "-IB", "-c", _METADATA),
                                       stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         data = json.loads(raw)
         return data if isinstance(data, dict) else {}
@@ -368,8 +331,6 @@ def compatible_seed(seed: Path, sci: Path, rules: RuntimePolicy) -> Path:
     """If a plugin narrows Python, select a suitable local interpreter."""
     def options():
         yield seed
-        for path in shared_envs(sci):
-            yield path / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         yield from managed_pythons(sci)
         yield from discovered_pythons()
 

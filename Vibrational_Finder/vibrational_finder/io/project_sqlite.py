@@ -174,6 +174,20 @@ def map_reader(path):
             yield lambda key, limit: _read_object(reader.tx, key, limit)
 
 
+def map_entry(layer, image):
+    entry = [layer.data.revision, layer.band, layer.box, image]
+    if layer.data.depths:
+        entry.append(layer.data.plane)
+    if layer.markers or layer.series:
+        entry.append({"rgb": layer.markers, "series": layer.series})
+    return entry
+
+
+def map_options(extra):
+    options = extra.pop() if extra and isinstance(extra[-1], dict) else {}
+    return extra, tuple(map(tuple, options.get("rgb", ()))), options.get("series", "")
+
+
 def _store_maps(writer, layers):
     from vibrational_finder.services.project_maps import MAX_MAPS
 
@@ -190,7 +204,7 @@ def _store_maps(writer, layers):
             writer.put(data.encode())
         if isinstance(image, bytes):
             image = writer.put(image)
-        index.append([data.revision, layer.band, layer.box, image])
+        index.append(map_entry(layer, image))
     return index
 
 
@@ -201,15 +215,20 @@ def _load_maps(reader, index, path):
         raise ValueError("Invalid Raman map index.")
     layers = []
     try:
-        for revision, band, box, image in index:
-            version, uid, name, shape, dtype, axis, pitch, keys = json.loads(reader.get(revision))
-            if version != 1:
+        for revision, band, box, image, *plane in index:
+            plane, markers, series = map_options(plane)
+            version, uid, name, shape, dtype, axis, pitch, keys, *depths = json.loads(reader.get(revision))
+            if (version, len(depths), len(plane)) not in ((1, 0, 0), (2, 1, 1), (3, 1, 0)):
                 raise ValueError("Unsupported Raman map format.")
+            section = ()
+            if version == 3:
+                source, origin, du, dv, spans = depths[0]
+                section = (source, tuple(origin), tuple(du), tuple(dv), tuple(map(tuple, spans)))
             data = MapData(uid, name, tuple(shape), dtype, tuple(axis), None if pitch is None else tuple(pitch),
-                           tuple(keys), path)
+                           tuple(keys), path, tuple(depths[0]) if version == 2 else (), plane[0] if plane else 0, section)
             if data.revision != revision or any(other.data.uid == uid for other in layers):
                 raise ValueError("Invalid Raman map index.")
-            layers.append(MapLayer(data, tuple(band), tuple(box), _check_key(image)))
+            layers.append(MapLayer(data, tuple(band), tuple(box), _check_key(image), markers, series))
     except (TypeError, OverflowError) as exc:
         raise ValueError("Invalid Raman map index.") from exc
     return tuple(layers)
@@ -319,7 +338,7 @@ class _Writer:
         return _store_maps(self, layers)
 
     def map_blocks(self, data):
-        for _, _, _, _, raw in data.blocks(data.extent):
+        for _, _, _, _, raw in data.all_blocks():
             self.put(raw)
 
     def axis(self, values):

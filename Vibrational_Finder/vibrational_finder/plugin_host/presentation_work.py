@@ -18,7 +18,7 @@ from vibrational_finder.plugin_host.project_storage import StorageSession
 from vibrational_finder.plugin_host.data_access import DataAccessSession
 from vibrational_finder.plugin_host.presentation_dispatch import PresentationAuthorization, PresentationDispatcher
 from vibrational_finder.plugin_host.runtime_invoke import InvocationSession, PendingInvocation
-from vibrational_finder.plugins.permissions import ARTIFACT_REFERENCES_READ, SELECTED_BANDS_READ, SELECTED_SPECTRUM_READ
+from vibrational_finder.plugins.permissions import PHASE_FIT_READ, ARTIFACT_REFERENCES_READ, SELECTED_BANDS_READ, SELECTED_SPECTRUM_READ
 
 
 MAX_TRACE_POINTS = 500_000
@@ -52,9 +52,18 @@ def capture_action_context(document, spectrum, authorization):
     artifacts = ()
     if document is not None and authorization.allows(ARTIFACT_REFERENCES_READ):
         artifacts = tuple(artifact.ref for artifact in document.state.artifacts)
+    phase_bands = ()
+    if document is not None and spectrum is not None and authorization.allows(PHASE_FIT_READ):
+        from vibrational_finder.plugin_api.ui import PhaseBandView
+        profile = document.state.profile_states.get(spectrum.id)
+        fit = profile.phase_fit.fit if profile and profile.phase_fit else None
+        if fit is not None:
+            names = {r.candidate.key:r.candidate.name or r.candidate.entry_id for r in profile.selected_results}
+            phase_bands = tuple(PhaseBandView(float(b.position),b.phase_key or "",
+                                              names.get(b.phase_key,""),bool(b.ambiguous)) for b in fit.bands)
     identified = spectrum is not None and authorization.allows(SELECTED_SPECTRUM_READ)
     return UIContext(document is not None, trace, bands, artifacts,
-                     spectrum.id if identified else "", spectrum.name if identified else "")
+                     spectrum.id if identified else "", spectrum.name if identified else "", phase_bands)
 
 
 def prepare_action(dispatcher, route, document, spectrum, values, releases):

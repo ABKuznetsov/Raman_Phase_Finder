@@ -21,6 +21,7 @@ _LAYERS = {
     CanvasLayer.REFERENCE_BANDS: "reference",
     CanvasLayer.REFERENCE_TICKS: "reference-ticks",
     CanvasLayer.ASSIGNED_BANDS: "reference-marker",
+    CanvasLayer.PEAK_LABELS: "reference-positions",
     CanvasLayer.MODE_LABELS: "reference-modes",
     CanvasLayer.ASSIGNMENT_LABELS: "reference-assignments",
     CanvasLayer.UNASSIGNED_BANDS: "unassigned-bands",
@@ -100,6 +101,7 @@ def _offline_layers(spectrum, results, visible, colors, units, options, observed
     tolerance = MatchingOptions().tolerance_cm1
     for lane, result in enumerate(r for r in results if r.candidate.key in visible):
         candidate = result.candidate
+        visual_key = f"{spectrum.id}-{candidate.key}" if spectrum is not None else candidate.key
         raw_color = colors.get(candidate.key, "#1a73e8")
         color = _rgb(raw_color)
         name = candidate.name or candidate.entry_id
@@ -138,6 +140,7 @@ def _offline_layers(spectrum, results, visible, colors, units, options, observed
                 record_legend_samples(samples, candidate.key, LegendSample("marker"))
             annotations, swatches = build_band_annotations(
                 band, x, y + (.055 * span if xs else 0.), raw_color, candidate.key, str(index),
+                label_key=f"reference/{visual_key}/{index}", phase_name=name, position=options["show_positions"],
                 mode=options["show_mode_labels"], assignment=options["show_assignment_labels"],
             )
             for item in annotations:

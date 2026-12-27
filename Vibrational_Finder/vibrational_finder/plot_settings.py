@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import ceil, isclose, isfinite, log10
+from collections.abc import Iterator
+from math import ceil, floor, isclose, isfinite, log10
 
 from vibrational_finder.core.models import SignalKind
 
@@ -60,7 +61,13 @@ class PlotViewSettings:
     legend_visible: bool = True
     legend_font_size: int = 10
     legend_color: str = "#111111"
-    multi_phase_legend_mode: str = "individual"
+    multi_phase_legend_mode: str = "common"
+    phase_names_visible: bool = True
+    legend_examples: bool = False
+    mode_legend_visible: bool = False
+    label_density: str = "auto"
+    label_offsets: dict = field(default_factory=dict)
+    label_symmetry: bool = True
     cursor_vertical_line_visible: bool = False
     hkl_labels_visible: bool = False
     layer_observed_visible: bool = True
@@ -168,6 +175,36 @@ def plot_axis_tick_spacing(settings: PlotViewSettings, axis: str) -> list[tuple[
                     else (settings.y_major_tick_spacing, settings.y_minor_tick_spacing))
     steps = sorted({step for step in (major, minor) if isfinite(step) and step > 0}, reverse=True)
     return [(step, 0) for step in steps] if steps else None
+
+
+def _ticks(lo: float, hi: float, target: int) -> Iterator[float]:
+    raw = (hi - lo) / max(1, target)
+    if raw <= 0 or not isfinite(raw):
+        return
+    decade = 10.0 ** floor(log10(raw))
+    if decade == 0:
+        return
+    interval = next(factor * decade for factor in (1, 2, 2.5, 5, 10) if factor * decade >= raw)
+    for i in range(ceil(lo / interval), floor(hi / interval) + 1):
+        yield i * interval
+
+
+def plot_tick_levels(settings, axis, low, high, pixels):
+    steps = plot_axis_tick_spacing(settings, axis)
+    if not steps:
+        yield from ((value, True) for value in _ticks(low, high, pixels // 76))
+        return
+    used = set()
+    for index, (step, _) in enumerate(steps):
+        # Drawing ticks denser than physical pixels can dominate panning time.
+        if high - low > step * max(2, pixels // 2):
+            continue
+        for n in range(ceil(low / step), floor(high / step) + 1):
+            value = n * step
+            key = round(value, 10)
+            if key not in used:
+                used.add(key)
+                yield value, index == 0
 
 
 def is_wavenumber_unit(unit: str) -> bool:

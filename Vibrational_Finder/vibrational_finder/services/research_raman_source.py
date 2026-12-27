@@ -16,9 +16,10 @@ import numpy as np
 from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
-from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
+from vibrational_finder.services.library_index import _extractor
+from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.models import ReferenceSpectrum
-from vibrational_finder.preprocessing import preprocess_spectrum
+
 from vibrational_finder.services.reference_cache import ReferenceSpectrumCache
 
 
@@ -114,8 +115,8 @@ class ResearchRamanSource:
             state, text = "External", "Not downloaded; use Download / update"
         return [self.name, state, f"{text} • {self.license_notice}", str(count), "", str(self.cache_root)]
 
-    def search(self, query: SourceQuery) -> list[CandidateRecord]:
-        return self.reference_cache.search(query, sources=[self.name]) if self.reference_cache else []
+    def search(self, query: SourceQuery, *, limit=-1) -> list[CandidateRecord]:
+        return self.reference_cache.search(query, sources=[self.name], limit=limit) if self.reference_cache else []
 
     def load_spectrum(self, candidate: CandidateRecord) -> ReferenceSpectrum:
         cache = self.reference_cache
@@ -128,8 +129,11 @@ class ResearchRamanSource:
             ).fetchone()
         if row is None:
             raise KeyError(candidate.key)
+        x = np.frombuffer(row[0], dtype="<f8")
+        y = np.frombuffer(row[1], dtype="<f4")
+        valid = np.isfinite(y)
         return ReferenceSpectrum(
-            x=np.frombuffer(row[0], dtype="<f8").tolist(), y=np.frombuffer(row[1], dtype="<f4").tolist(),
+            x=x[valid].tolist(), y=y[valid].tolist(),
             kind=SignalKind.RAMAN, name=candidate.name, record=candidate,
             band_set=cache.load_band_set(candidate.key, self.band_recipe_version),
         )
@@ -158,23 +162,25 @@ class ResearchRamanSource:
                 profiles.clear()
                 band_sets.clear()
 
+            extract = _extractor(self.name)
             for record, x, y in self._spectra(package.path):
-                values = np.asarray(y, dtype="<f4")
-                if values.shape != (len(x),) or not np.all(np.isfinite(values)) or np.ptp(values) <= 0:
+                checkpoint()
+                values = np.where(np.isfinite(y), y, np.nan).astype("<f4")
+                valid = np.isfinite(values)
+                if values.shape != (len(x),) or valid.sum() < 7 or np.ptp(values[valid]) <= 0:
                     skipped += 1
                     continue
                 if points is None:
                     points = x
                     with closing(sqlite3.connect(cache.index_path)) as db, db:
                         db.execute("insert into research_axis values (?)", (np.asarray(x, dtype="<f8").tobytes(),))
-                reference = ReferenceSpectrum(x=x, y=values.tolist(), kind=SignalKind.RAMAN)
-                bands = extract_reference_band_set(
-                    preprocess_spectrum(reference), BandDetectionOptions(backend="scipy"), origin="experimental",
-                )
+                reference = ReferenceSpectrum(x=np.asarray(x)[valid].tolist(), y=values[valid].tolist(),
+                                              kind=SignalKind.RAMAN, record=record)
+                result = extract(reference)
                 records.append(record)
                 profiles.append((record.key, values.tobytes()))
-                if bands.bands:
-                    band_sets.append((record.key, bands))
+                if result:
+                    band_sets.append(result)
                     indexed += 1
                 else:
                     skipped += 1
@@ -182,7 +188,8 @@ class ResearchRamanSource:
                     flush()
             if records:
                 flush()
-            if points is None:
+            checkpoint()
+            if not indexed:
                 raise ValueError(f"{self.name} contains no usable single-component Raman references.")
             cache.index_path.replace(self.index_path)
         self.refresh_index()

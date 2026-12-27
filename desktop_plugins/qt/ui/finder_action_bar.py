@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from vibrational_finder.ui.wrapping_layout import WrappingLayout
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from vibrational_finder.ui.language import caption
 from vibrational_finder.interface_model import STANDARD_INTERFACE
@@ -36,15 +37,18 @@ class FinderActionBar(QWidget):
         self.processing_availability_label = QLabel()
         self.processing_availability_label.setObjectName("processingAvailabilityLabel")
         self.processing_availability_label.setWordWrap(True)
-        history_row = QHBoxLayout()
+        history_row = WrappingLayout()
         history_bindings = {
             Command.UNDO_PROCESSING: ("undo_processing_button", "undoProcessingButton", self.undoProcessingRequested),
             Command.REDO_PROCESSING: ("redo_processing_button", "redoProcessingButton", self.redoProcessingRequested),
             Command.RESET_PROCESSING: ("reset_processing_button", "resetProcessingButton", self.resetProcessingRequested),
         }
+        short = {Command.UNDO_PROCESSING: "Undo", Command.REDO_PROCESSING: "Redo",
+                 Command.RESET_PROCESSING: "Reset"}
         for spec in interface.processing_history_buttons:
             attribute, object_name, signal = history_bindings[spec.command]
-            button = caption(QPushButton(), spec.label_key)
+            button = caption(QPushButton(), short[spec.command])
+            caption(button, spec.label_key, "setToolTip")
             button.setObjectName(object_name)
             button.clicked.connect(signal)
             setattr(self, attribute, button)

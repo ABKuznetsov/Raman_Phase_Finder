@@ -79,7 +79,7 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
         self.composition_panel.reference_source.currentIndexChanged.connect(self._invalidate_reference_browse)
         self.source_settings_panel.sourcesChanged.connect(self._analysis_sources_changed)
         self.source_settings_panel.installZipRequested.connect(
-            lambda name, key, path: self._start_source_operation(name, "install_zip", (key, path))
+            lambda name, key, path: self._start_source_operation(name, "install_rds" if name == "OpenSpecy" else "install_zip", (key, path))
         )
         self.source_settings_panel.updateRequested.connect(
             lambda name, package: self._start_source_operation(name, "update", package or None)
@@ -227,6 +227,7 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
         self._clear_candidate_preview()
 
     def start_match(self, query_text: str | None = None, *, auto_match: bool | None = None) -> None:
+        self.map_tabs.setCurrentIndex(0)
         self._cancel_analysis_jobs()
         self._clear_candidate_preview()
         spectrum = self.active_spectrum()
@@ -457,7 +458,10 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
         self._refresh_accepted_components_workspace()
         self._redraw_active_spectrum(preserve_view=True)
 
-    def _show_source_settings(self) -> None:
+    def _show_source_settings(self, *, plugins=False) -> None:
+        selector = self.source_settings_panel.source_filter
+        if plugins or selector.currentData() == "plugin":
+            selector.setCurrentIndex(selector.findData("plugin" if plugins else "main"))
         self.source_settings_panel.ensure_populated()
         self.source_settings_dialog.show()
         self.source_settings_dialog.raise_()

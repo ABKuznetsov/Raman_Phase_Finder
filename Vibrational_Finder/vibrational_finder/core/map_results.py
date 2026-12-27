@@ -18,7 +18,7 @@ _BLOCK = 1 << 20
 def _signature(data):
     source = data.source
     stat = source.stat() if isinstance(source, Path) else os.fstat(source.file.fileno())
-    return data.revision, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+    return data.revision, data.plane, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
 def _release(entries):

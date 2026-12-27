@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QProgressDialog,
     QScrollArea,
     QTableWidget,
     QTableWidgetItem,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.interface_model import database_guide as db
 from vibrational_finder.interface_model.data_sources import overview_details, package_label, source_name
+from vibrational_finder.interface_model.data_sources import source_visible
 from vibrational_finder.services.source_settings import SourceSettings, source_category
 from vibrational_finder.plugin_api.data import SourceConnection
 from vibrational_finder.services.editable_reference import USER_LIBRARY_NAME, user_reference_root
@@ -160,6 +162,7 @@ class SourceSettingsPanel(QWidget):
         self.manager = self.source_settings
         self.document = document
         self.settings = settings
+        self._progress = None
         self._populated = False
         self._operation_running = False
         self._reference_lane = reference_lane
@@ -172,7 +175,7 @@ class SourceSettingsPanel(QWidget):
         filters = QHBoxLayout()
         self.source_filter = QComboBox()
         self.source_filter.setObjectName("sourceGroupFilter")
-        i18n.choice(self.source_filter, "All sources", "all")
+        i18n.choice(self.source_filter, "Main databases", "main")
         i18n.choice(self.source_filter, "Built-in", "builtin")
         i18n.choice(self.source_filter, "Plugins", "plugin")
         i18n.choice(self.source_filter, "My sources", "user")
@@ -269,7 +272,8 @@ class SourceSettingsPanel(QWidget):
     def _visible_source_names(self) -> list[str]:
         mode = self.source_filter.currentData()
 
-        return [name for name in self.catalog.names() if mode == "all" or mode == source_category(self.catalog.descriptor(name))]
+        return [name for name in self.catalog.names()
+                if source_visible(source_category(self.catalog.descriptor(name)), mode)]
 
     def refresh(self) -> None:
         try:
@@ -372,7 +376,11 @@ class SourceSettingsPanel(QWidget):
         self._place_source_cards()
 
     def _place_source_cards(self, *, force: bool = False) -> None:
-        cards = [self._connections_card, *self.source_action_cards.values()]
+        cards = list(self.source_action_cards.values())
+        show_connections = self.source_filter.currentData() != "plugin"
+        self._connections_card.setVisible(show_connections)
+        if show_connections:
+            cards.insert(0, self._connections_card)
         count = min(len(cards), max(1, min(5, (self.width() - 20) // 255)))
         if not force and self._card_column_count == count:
             return
@@ -460,14 +468,17 @@ class SourceSettingsPanel(QWidget):
         if row.packages:
             card.packages.setCurrentIndex(max(0, card.packages.findData(selected_package)))
             card.packages.show()
-        def install_zip():
-            path, _ = QFileDialog.getOpenFileName(self, i18n.tr("Install from ZIP…"), "", "ZIP (*.zip)")
+        def install_file():
+            rds = name == "OpenSpecy"
+            title = i18n.tr("Install from RDS…" if rds else "Install from ZIP…")
+            path, _ = QFileDialog.getOpenFileName(self, title, "", "RDS (*.rds *.RDS)" if rds else "ZIP (*.zip)")
             if path:
                 self.installZipRequested.emit(name, card.packages.currentData(), path)
 
         callbacks = {
-            "browser_zip": lambda: QDesktopServices.openUrl(QUrl(db.rruff_url(card.packages.currentData()))),
-            "install_zip": install_zip,
+            "browser_zip": lambda: QDesktopServices.openUrl(QUrl(db.archive_url(name, card.packages.currentData()))),
+            "install_zip": install_file,
+            "install_rds": install_file,
             "update": lambda: self.updateRequested.emit(name, str(card.packages.currentData() or "")),
             "build_index": lambda: self.buildIndexRequested.emit(name),
             "clear": lambda: self._request_clear_cache(name),
@@ -514,10 +525,30 @@ class SourceSettingsPanel(QWidget):
         if self._confirm(i18n.tr("Clear line index"), i18n.tr("Delete the derived line index for {name}?").format(name=source_name(name))):
             self.clearIndexRequested.emit(name)
 
+    def _end_progress(self, message=""):
+        if self._progress is not None:
+            dialog, self._progress = self._progress, None
+            dialog.reset()
+            dialog.deleteLater()
+        warning = db.download_warning(message)
+        if db.manual_download_needed(message):
+            card = self.source_action_cards.get("RRUFF")
+            package = card.packages.currentData() if card else None
+            url = db.rruff_url(package or db.SOURCES[0].package)
+            box = QMessageBox(QMessageBox.Icon.Warning, i18n.tr("Spectroscopy databases"), warning, parent=self.window())
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            download = box.addButton(i18n.tr("Download in browser"), QMessageBox.ButtonRole.ActionRole)
+            download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(url)))
+            box.addButton(QMessageBox.StandardButton.Close)
+            box.open()
+        elif warning:
+            QMessageBox.warning(self, i18n.tr("Spectroscopy databases"), warning)
+
     def set_operation_pending(self, name: str, operation: str) -> None:
         labels = {
             "update": "Updating",
             "install_zip": "Checking and installing archive",
+            "install_rds": "Reading RDS",
             "clear": "Clearing cache",
             "build_index": "Building line index",
             "clear_index": "Clearing line index",
@@ -525,11 +556,23 @@ class SourceSettingsPanel(QWidget):
         self._operation_running = True
         text = (i18n.tr(db.DOWNLOADING).format(name=name) if operation == db.OPERATION
                 else f"{i18n.tr(labels.get(operation, operation))} · {source_name(name)}…")
+        if operation == "progress":
+            text = name
+        if operation in ("update", "install_zip", "install_rds", "build_index", db.OPERATION, "progress"):
+            if self._progress is None:
+                self._progress = QProgressDialog(text, i18n.tr("Cancel"), 0, 0, self.window())
+                self._progress.setWindowTitle(i18n.tr("Spectroscopy databases"))
+                self._progress.setMinimumWidth(420)
+                self._progress.setWindowModality(Qt.WindowModality.WindowModal)
+                self._progress.canceled.connect(self.cancelOperationRequested.emit)
+                self._progress.show()
+            self._progress.setLabelText(text)
         i18n.value_label(self.operation_status, text, "")
         self._apply_operation_state()
 
     def set_operation_succeeded(self, name: str, operation: str, message: str = "") -> None:
         self._operation_running = False
+        self._end_progress(message)
         self.refresh()
         if operation == db.OPERATION:
             self.sourcesChanged.emit()
@@ -537,14 +580,16 @@ class SourceSettingsPanel(QWidget):
 
     def set_operation_failed(self, name: str, operation: str, message: str) -> None:
         self._operation_running = False
-        if operation == "update" and any(item.name == name for item in db.SOURCES):
+        if operation == "update" and (name in db.EXTRA or any(item.name == name for item in db.SOURCES)):
             message = db.retry_message(name)
         elif operation != db.OPERATION:
             message = f"{source_name(name)} · {i18n.tr(message)}"
         i18n.value_label(self.operation_status, message, "")
         self._apply_operation_state()
+        self._end_progress(message)
 
     def set_operation_cancelled(self, name: str, operation: str) -> None:
+        self._end_progress()
         self._operation_running = False
         if operation == db.OPERATION:
             i18n.value_label(self.operation_status, "", "Download cancelled")

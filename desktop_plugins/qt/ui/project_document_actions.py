@@ -53,11 +53,14 @@ class ProjectDocumentActionsMixin:
             return False
         return self._request_document_replacement("create a new project", self.new_project)
 
-    def request_raman_maps(self):
+    def request_raman_maps(self, index=None):
         from vibrational_finder.apps.map_workspace import document_maps
         from vibrational_finder.ui.map_dialog import MapDialog
 
         if self._project_file_busy() or self._folder_import_job is not None:
+            return
+        if self.project.maps:
+            self.map_tabs.show_map(index)
             return
         editor = document_maps(self.document)
         try:
@@ -65,8 +68,10 @@ class ProjectDocumentActionsMixin:
             if dialog.exec():
                 self._refresh_project_tree()
                 if dialog.added:
-                    self.set_active_spectrum(self.project.active_spectrum_key)
-                self.statusBar().showMessage(i18n.tr("Maps in project · {n}   |   File → Raman maps (2D)…")
+                    self.map_tabs.activate_extracted(dialog.added)
+                elif self.project.maps:
+                    self.map_tabs.show_map(editor.index)
+                self.statusBar().showMessage(i18n.tr("Maps in project · {n}   |   File → Raman maps (2D/3D)…")
                                              .replace("{n}", str(len(self.project.maps))), 8000)
             dialog.deleteLater()
         finally:
@@ -137,6 +142,7 @@ class ProjectDocumentActionsMixin:
         self._start_project_file_job("Open", source, lambda: load_project(source, revision=saved_version, lazy=True), apply)
 
     def request_save_project(self, *, after_save=None, on_abort=None, before_save=None, save_as=False) -> bool:
+        self.project_notes.flush()
         if self._project_file_busy():
             return False
         target = None if save_as else self.document.path
@@ -254,7 +260,7 @@ class ProjectDocumentActionsMixin:
         message = (i18n.tr("Project opened. Saved results are available; some plugins are needed to repeat the calculation.")
                    if not self._project_plugin_notice.isHidden() else i18n.tr("Project opened: {path}").replace("{path}", str(source)))
         if restored.maps:
-            message += "   ·   " + i18n.tr("Maps in project · {n}   |   File → Raman maps (2D)…").replace(
+            message += "   ·   " + i18n.tr("Maps in project · {n}   |   File → Raman maps (2D/3D)…").replace(
                 "{n}", str(len(restored.maps)))
         self.statusBar().showMessage(message, 8000)
 
@@ -392,7 +398,7 @@ class ProjectDocumentActionsMixin:
         return saved
 
     def collect_project_state(self) -> VibrationalProjectState:
-        # Commands already committed plot settings and selection. Only expansion is local.
+        self.project_notes.flush()
         self.project.ui.tree_expansion_state = dict(self.project_tree.expansion_state())
         return self.project
 
@@ -412,6 +418,7 @@ class ProjectDocumentActionsMixin:
         self._display_document()
 
     def navigate_project(self, direction):
+        self.project_notes.flush()
         if not self.document.workbench.history.available(direction):
             return
         self._cancel_folder_import(announce=False)
@@ -425,6 +432,7 @@ class ProjectDocumentActionsMixin:
         self._display_document()
 
     def _display_document(self):
+        self.map_tabs.reset()
         self.project = self.document.state
         if hasattr(self, "_analysis_project_replaced"):
             self._analysis_project_replaced()
@@ -446,6 +454,7 @@ class ProjectDocumentActionsMixin:
         self._refresh_project_plugin_notice()
 
     def _request_document_replacement(self, action: str, proceed, *, on_abort=None, before_save=None) -> bool:
+        self.project_notes.flush()
         if not self.document.dirty:
             proceed()
             return True
@@ -470,6 +479,7 @@ class ProjectDocumentActionsMixin:
         return False
 
     def _prepare_project_close(self) -> bool:
+        self.project_notes.flush()
         if self._project_file_operation == "Save":
             self._project_file_busy()
             return False

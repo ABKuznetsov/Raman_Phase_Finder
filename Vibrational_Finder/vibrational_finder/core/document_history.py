@@ -130,7 +130,7 @@ class _Blocks(codec._Writer):
             image = layer.image
             if isinstance(image, bytes) or image not in self.history.known:
                 image = self.put(layer.pixels())
-            index.append([data.revision, layer.band, layer.box, image])
+            index.append(codec.map_entry(layer, image))
         return index
 
 
@@ -271,7 +271,9 @@ class DocumentHistory:
         # Workspace-only edits leave the trace objects unchanged.
         self._revision_axes[root] = self._revision_axes[previous]
         self._schedule(entry, added)
-        from vibrational_finder.interface_model.workspace_actions import VISIBILITY, UI_FIELDS
+        from vibrational_finder.interface_model.workspace_actions import VISIBILITY, UI_FIELDS, SET_PROJECT_NOTE
+        if key == SET_PROJECT_NOTE:
+            return json.loads(reader.get(sections["tree_notes"]))
         if key == VISIBILITY:
             return set(json.loads(reader.get(sections["visible_observed_keys"])))
         return json.loads(reader.get(sections["ui"]))[UI_FIELDS[key]]
@@ -482,8 +484,14 @@ class DocumentHistory:
         sections = json.loads(reader.get((entry or self.entry())["root"]))
         restored = codec.decode_sections(reader, sections)
         restored.plugin_data = self._assets(sections)
-        restored.maps = tuple(MapLayer(self.cubes[key], tuple(band), tuple(box), reader.get(image))
-                              for key, band, box, image in self._maps(reader, sections))
+        layers = []
+        for key, band, box, image, *extra in self._maps(reader, sections):
+            plane, markers, series = codec.map_options(extra)
+            data = self.cubes[key]
+            if plane and data.plane != plane[0]:
+                data = replace(data, plane=plane[0])
+            layers.append(MapLayer(data, tuple(band), tuple(box), reader.get(image), markers, series))
+        restored.maps = tuple(layers)
         return restored
 
     def move(self, direction):

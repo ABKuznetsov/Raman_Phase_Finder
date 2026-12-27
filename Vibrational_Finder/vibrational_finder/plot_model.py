@@ -94,6 +94,12 @@ class PlotLabel:
     anchor_y: float
     tag: CanvasItemTag
     selected: bool = False
+    key: str = ""
+    strength: float = 0.
+    details: str = ""
+    mode: str = ""
+    symmetry: str = ""
+    assignment: str = ""
 
 
 PlotItem = PlotCurve | PlotMarkers | PlotLabel
@@ -127,8 +133,13 @@ class ObservedPlot:
 def build_band_annotations(
     band: SpectralBand, x: float, y: float, color: str, owner_id: str, object_id: str, *,
     mode: bool = False, assignment: bool = False, position: bool = False, below: bool = False,
-    exportable: bool = True,
+    exportable: bool = True, label_key: str = "", phase_name: str = "",
 ) -> tuple[tuple[PlotLabel, ...], tuple[LegendSample, ...]]:
+    mode_text = getattr(band, "mode", "") or ""
+    symmetry = getattr(band, "symmetry", "") or ""
+    details = " · ".join(dict.fromkeys(str(t) for t in
+                          (phase_name, f"{band.position:.1f}", mode_text, symmetry, getattr(band, "assignment", "")) if t))
+    key = f"{label_key or (owner_id + '/' + object_id)}/{band.position:.12g}"
     entries = (
         (CanvasLayer.PEAK_LABELS, "position", f"{band.position:.1f}" if position else ""),
         (CanvasLayer.MODE_LABELS, "mode", reference_peak_label(band) if mode else ""),
@@ -143,7 +154,9 @@ def build_band_annotations(
         row = len(labels)
         anchor_y = -0.2 - row if below else 1.2 + row
         tag = CanvasItemTag(layer, owner_id, f"{object_id}-{layer.value}", exportable)
-        labels.append(PlotLabel(float(x), float(y), text, color, anchor_y, tag))
+        labels.append(PlotLabel(float(x), float(y), text, color, anchor_y, tag, key=key,
+                                strength=abs(float(band.intensity or 0)), details=details,
+                                mode=mode_text, symmetry=symmetry, assignment=getattr(band, "assignment", "") or ""))
         samples.append(LegendSample(kind, text))
     return tuple(labels), tuple(samples)
 

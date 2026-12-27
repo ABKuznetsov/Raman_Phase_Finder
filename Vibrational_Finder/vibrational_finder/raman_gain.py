@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from math import isfinite, sqrt
 from statistics import quantiles
-from typing import Sequence
+from typing import NamedTuple, Sequence
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -52,10 +52,12 @@ def _width_agreement(observed, reference):
 
 def compare_raman_bands(observed, reference, *, window, **options) -> GainMatch:
     """Rescore the positional alignment using scale-independent band evidence."""
+    if options.get("prepared") is None:
+        options["prepared"] = prepare_bands(observed, window, options.get("use_evidence_confidence", False))
     fit = compare_gain_bands(observed, reference, window=window, **options)
     if not fit.pairs:
         return fit
-    measured = {i: _height(b) for i, b in enumerate(observed) if window.includes(b.position)}
+    measured = options["prepared"].heights
     expected = {j: _height(b) for j, b in enumerate(reference) if window.includes(b.position + fit.shift)}
     # Missing heights or placeholder sticks carry no relative intensity evidence.
     if not all(measured.values()) or not all(expected.values()) or len(set(expected.values())) < 2:
@@ -87,29 +89,30 @@ def compare_raman_bands(observed, reference, *, window, **options) -> GainMatch:
     return replace(fit, quality=fit.quality * factor, profile_factor=factor)
 
 
-def compare_gain_bands(
-    observed: Sequence[SpectralBand], reference: Sequence[SpectralBand], *,
-    window: GainWindow = GainWindow(), max_shift: float = 8.0, shift_step: float = 1.0,
-    use_evidence_confidence: bool = False,
-) -> GainMatch:
-    """Soft two-sided positional coverage with a bounded tolerance per observed band."""
-    # A Raman Gain mask lives in measured coordinates. A reference band can
-    # enter or leave it as the whole reference is translated.
-    refs = [(i, band.position) for i, band in enumerate(reference) if isfinite(band.position)]
-    query = [(i, band) for i, band in enumerate(observed) if window.includes(band.position)]
-    nominal_ref_count = sum(window.includes(p) for _, p in refs)
-    best = GainMatch(0.0, 0.0, (), nominal_ref_count)
-    if not refs or not query:
-        return best
+class PreparedBands(NamedTuple):
+    query: list
+    sigma: np.ndarray
+    weak: np.ndarray | None
+    weighted: bool
+    strong_target: int
+    weights: np.ndarray | None
+    tolerances: np.ndarray | None
+    observed_mass: float
+    positions: np.ndarray
+    central_range: tuple
+    heights: dict
 
+
+def prepare_bands(observed, window, use_evidence_confidence):
+    """Prepare once per search, never retain a mutable observation across commands."""
+    weights = tolerances = None
+    query = [(i, band) for i, band in enumerate(observed) if window.includes(band.position)]
     # Width is only a proxy for positional uncertainty, never an unlimited tolerance.
     widths = np.array([band.width if isfinite(band.width) and band.width > 0 else 0.0 for _, band in query])
     sigma = np.clip(.32 * widths, 1.7, 3.2)
     weak = np.array([not gain_band_is_strong(band) for _, band in query]) if use_evidence_confidence else None
     weighted = weak is not None and bool(weak.any())
     strong_target = min(3, len(query) - int(np.count_nonzero(weak))) if weak is not None else 0
-    if strong_target:
-        best = GainMatch(0.0, 0.0, (), nominal_ref_count, strong_target)
     if weighted:
         weights = np.where(weak, _WEAK_WEIGHT, 1.)
         tolerances = np.where(weak, np.minimum(2.45 * sigma, 3.0), 2.45 * sigma)
@@ -123,9 +126,73 @@ def compare_gain_bands(
         span_limits = quantiles(positions.tolist(), n=10, method="inclusive")
         if span_limits[-1] > span_limits[0]:
             central_range = (span_limits[0], span_limits[-1])
+    return PreparedBands(query, sigma, weak, weighted, strong_target, weights, tolerances,
+                         observed_mass, positions, central_range, {i: _height(b) for i, b in query})
+
+
+def feasible_offsets(prepared, cards, window, offsets):
+    """Bound possible pair counts over a block. Only discard provably impossible shifts."""
+    lengths = [len(card.bands) for card in cards]
+    cells = sum(lengths) * len(prepared.query) * len(offsets)
+    if not cells or min(lengths) == 0 or cells > 131072:
+        return [None] * len(cards)
+    refs = np.fromiter((b.position for card in cards for b in card.bands), dtype=float)
+    if not np.isfinite(refs).all():
+        return [None] * len(cards)
+    shifts = np.asarray(offsets)
+    aligned = refs[None, :] + shifts[:, None]
+    valid = np.ones(aligned.shape, dtype=bool)
+    if window.measured is not None:
+        low, high = window.measured
+        valid &= (aligned >= low) & (aligned <= high)
+    for low, high in window.masked:
+        valid &= (aligned < low) | (aligned > high)
+    distance = np.abs((prepared.positions[:, None] - refs)[None, :, :] - shifts[:, None, None])
+    possible = distance / prepared.sigma[None, :, None] <= 2.45
+    if prepared.weighted:
+        possible &= distance <= prepared.tolerances[None, :, None]
+    possible &= valid[:, None, :]
+    # Two distinct reference columns and two distinct query rows are necessary
+    # for any nonzero offset. The exact assignment still decides all ties.
+    starts = np.cumsum([0, *lengths[:-1]])
+    columns = np.add.reduceat(possible.any(axis=1), starts, axis=1)
+    rows = np.logical_or.reduceat(possible, starts, axis=2).sum(axis=1)
+    keep = np.minimum(rows, columns) >= np.where(shifts[:, None] == 0., 1, 2)
+    return [tuple(offsets[j] for j in np.flatnonzero(mask)) for mask in keep.T]
+
+
+def compare_gain_bands(
+    observed: Sequence[SpectralBand], reference: Sequence[SpectralBand], *,
+    window: GainWindow = GainWindow(), max_shift: float = 8.0, shift_step: float = 1.0,
+    use_evidence_confidence: bool = False, prepared=None, offsets=None,
+) -> GainMatch:
+    """Soft two-sided positional coverage with a bounded tolerance per observed band."""
+    # A Raman Gain mask lives in measured coordinates. A reference band can
+    # enter or leave it as the whole reference is translated.
+    refs = [(i, band.position) for i, band in enumerate(reference) if isfinite(band.position)]
+    prepared = prepared or prepare_bands(observed, window, use_evidence_confidence)
+    query, sigma, weak, weighted, strong_target, weights, tolerances, observed_mass, positions, central_range, _ = prepared
+    nominal_ref_count = sum(window.includes(p) for _, p in refs)
+    best = GainMatch(0.0, 0.0, (), nominal_ref_count)
+    if not refs or not query:
+        return best
+
+    if strong_target:
+        best = GainMatch(0.0, 0.0, (), nominal_ref_count, strong_target)
+    if offsets == ():
+        return best
     ref_positions = np.array([p for _, p in refs])
     differences = positions[:, None] - ref_positions[None, :]
-    shifts = shift_grid(max_shift, shift_step) if min(len(query), len(refs)) >= 2 else (0.0,)
+    shifts = offsets if offsets is not None else (
+        shift_grid(max_shift, shift_step) if min(len(query), len(refs)) >= 2 else (0.0,))
+    # Reject offsets that cannot yield the required number of pairs before
+    # constructing assignment matrices. Bound the scratch array for long lists.
+    if offsets is None and len(shifts) > 1 and differences.size * len(shifts) <= 32768:
+        distance = np.abs(differences[None, :, :] - np.asarray(shifts)[:, None, None])
+        counts = np.count_nonzero(distance / sigma[None, :, None] <= 2.45, axis=(1, 2))
+        shifts = tuple(s for s, n in zip(shifts, counts) if n >= (2 if s else 1))
+        if not shifts:
+            return best
     eligible_by_shift = None
     crosses_edge = window.measured is not None and (
         ref_positions.min() - max_shift < window.measured[0]

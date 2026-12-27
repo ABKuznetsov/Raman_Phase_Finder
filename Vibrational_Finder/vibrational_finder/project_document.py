@@ -14,7 +14,7 @@ from vibrational_finder.core.incremental_processing import ProcessingSession
 from vibrational_finder.core.map_results import MapResults
 from vibrational_finder.core.models import SignalTrace
 from vibrational_finder.interface_model.commands import Command
-from vibrational_finder.interface_model.workspace_actions import UI_FIELDS, VISIBILITY
+from vibrational_finder.interface_model.workspace_actions import UI_FIELDS, VISIBILITY, SET_PROJECT_NOTE
 from vibrational_finder.models import ObservedSpectrum, SpectralBand
 from vibrational_finder.project_model import append_observed_spectrum
 from vibrational_finder.project_state import VibrationalProjectState
@@ -118,7 +118,9 @@ class ProjectDocument:
 
     def workspace_edit(self, command: str, value):
         committed = self._workbench.edit(command, value)
-        if command == VISIBILITY:
+        if command == SET_PROJECT_NOTE:
+            self.state.tree_notes = committed
+        elif command == VISIBILITY:
             self.state.visible_observed_keys = committed
         else:
             setattr(self.state.ui, UI_FIELDS[command], committed)
@@ -331,8 +333,8 @@ class ProjectDocument:
             for layer in self.state.maps:
                 saved_layer = stored.get(layer.data.revision)
                 if saved_layer is not None:
-                    layer = replace(layer, data=saved_layer.data,
-                                    image=saved_layer.image if layer.band == saved_layer.band else layer.image)
+                    layer = replace(layer, data=replace(layer.data, source=saved_layer.data.source),
+                                    image=saved_layer.image if (layer.band == saved_layer.band and layer.data.plane == saved_layer.data.plane) else layer.image)
                 current.append(layer)
             self.state.maps = tuple(current)
         self.state._legacy_archive = False

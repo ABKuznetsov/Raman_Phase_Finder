@@ -11,12 +11,16 @@ class ProcessingForm:
     def __init__(self, section, *, slider=None, sliders=(), defaults=None):
         self.section = section
         self.layout = QFormLayout()
+        self.layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.widgets = {}
         self._defaults = defaults or {}
         self._scale = {}
         for f in section.fields:
             if f.choices:
                 widget = QComboBox()
+                widget.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                widget.setMinimumContentsLength(12)
                 for value, label in f.choices:
                     i18n.choice(widget, label, value)
             elif isinstance(f.default, bool):
@@ -36,7 +40,9 @@ class ProcessingForm:
             if isinstance(widget, QCheckBox):
                 self.layout.addRow(widget)
             else:
-                self.layout.addRow(i18n.label(f.label), widget)
+                label = i18n.label(f.label)
+                label.setWordWrap(True)
+                self.layout.addRow(label, widget)
         self.reset()
         if "method" in self.widgets:
             self.widgets["method"].currentIndexChanged.connect(self.update_enabled)

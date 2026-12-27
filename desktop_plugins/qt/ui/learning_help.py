@@ -63,6 +63,16 @@ def open_help(controller, page):
         controller.coach.raise_()
         controller.coach.activateWindow()
     elif page == "demo":
+        from vibrational_finder.apps.learning_demo import map_demo
+        def show_maps():
+            from .plot_display_actions import saved_finder_plot_settings
+            demo = map_demo()
+            demo.ui.plot_view_settings.update(saved_finder_plot_settings())
+            w.apply_project_state(demo, path=None, take_ownership=True)
+            w.map_tabs.show_map()
+        if not w._project_file_busy():
+            w._request_document_replacement("open another project", show_maps)
+    elif page == "training_demo":
         from vibrational_finder.apps.learning_demo import launch_demo
         if not learn.demo_mode():
             try:
@@ -225,7 +235,7 @@ class LearningDialog(QDialog):
             actions.addWidget(caption(QLabel(), learn.DEMO_LABEL), 2, 1, 1, 2)
         else:
             demo = caption(QPushButton(), learn.DEMO_BUTTON)
-            demo.clicked.connect(lambda: window._context_help.open("demo"))
+            demo.clicked.connect(lambda: window._context_help.open("training_demo"))
             actions.addWidget(demo, 2, 1, 1, 2)
         watch(self, "lesson", lambda obj: obj.model.refresh() if obj.isVisible() else None, initial=False)
         self.timer = QTimer(self)

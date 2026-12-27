@@ -54,6 +54,25 @@ class HelpTopic:
 
 
 @dataclass(frozen=True, slots=True)
+class TextParameter:
+    """Short single-line input for named results and structured lists."""
+    id: str
+    label: str
+    default: str = ""
+    kind: Literal["text"] = field(default="text", init=False)
+
+    def __post_init__(self):
+        if not self.id or not self.label:
+            raise ValueError("Invalid text parameter.")
+        self.normalize(self.default)
+
+    def normalize(self, value):
+        if not isinstance(value, str) or len(value)>256 or not value.isprintable():
+            raise ValueError(self.label)
+        return value.strip()
+
+
+@dataclass(frozen=True, slots=True)
 class ChoiceParameter:
     id: str
     label: str
@@ -106,7 +125,7 @@ class ActionDescriptor:
     id: str
     label: str
     availability: ActionAvailability = ActionAvailability()
-    parameters: tuple[ParameterSpec | ChoiceParameter | FileParameter, ...] = ()
+    parameters: tuple[ParameterSpec | ChoiceParameter | FileParameter | TextParameter, ...] = ()
     description: str = ""
     help_en: HelpTopic | None = None
     help_ru: HelpTopic | None = None
@@ -175,6 +194,14 @@ class WorkspaceDescriptor:
 
 
 @dataclass(frozen=True, slots=True)
+class PhaseBandView:
+    position: float
+    phase_id: str
+    name: str
+    ambiguous: bool
+
+
+@dataclass(frozen=True, slots=True)
 class UIContext:
     """Host-selected snapshots only. Missing bands differ from an empty list.
 
@@ -188,6 +215,7 @@ class UIContext:
     artifacts: tuple[ArtifactRef, ...] = ()
     spectrum_id: str = ""
     spectrum_name: str = ""
+    phase_bands: tuple[PhaseBandView, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

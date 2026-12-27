@@ -212,6 +212,14 @@ class ContextHelpController:
             self.coach.deiconify()
             self.coach.lift()
         elif page == "demo":
+            if w.project_notes.flush():
+                try:
+                    w.host.open_map_demo(v.revision)
+                    w.refresh()
+                    w.map_tabs.show_map()
+                except (ValueError,OSError) as exc:
+                    messagebox.showwarning(tr("Help"),tr(str(exc)),parent=self.root)
+        elif page == "training_demo":
             from vibrational_finder.apps.learning_demo import launch_demo
             if not learn.demo_mode():
                 try:
@@ -339,7 +347,7 @@ class LearningDialog(tk.Toplevel):
             buttons.columnconfigure(i%3, weight=1, uniform="action", minsize=140)
             button.grid(row=i//3, column=i%3, sticky="ew", padx=2, pady=2)
         demo = (caption(ttk.Label(buttons), learn.DEMO_LABEL) if learn.demo_mode() else
-                caption(ttk.Button(buttons, command=lambda: controller.open("demo")), learn.DEMO_BUTTON))
+                caption(ttk.Button(buttons, command=lambda: controller.open("training_demo")), learn.DEMO_BUTTON))
         demo.grid(row=2, column=1, columnspan=2, sticky="ew", padx=2)
         watch(self, "lesson", lambda obj: obj.model.refresh())
         self.timer = self.after(learn.INTERVAL_MS, self.tick)

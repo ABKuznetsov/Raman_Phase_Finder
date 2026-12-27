@@ -15,7 +15,7 @@ from vibrational_finder.plugin_api.ui import (
     UI_ACTION_SLOT, UI_MENU_SLOT, UI_PANEL_SLOT, UI_PLOT_LAYER_SLOT, UI_WORKSPACE_SLOT,
     ActionAvailability, ActionBinding, ActionDescriptor, ActionRequest, ActionResult, ColorRGB, MenuDescriptor, OpenPanel,
     PanelDescriptor, PlotCurve, PlotLabel, PlotLayerData, PlotLayerDescriptor, PlotMarker, ShowArtifact, ShowPlotLayer,
-    UIContext, WorkspaceDescriptor, WorkspaceView, FileParameter, ChoiceParameter, ShowPanelTable, PlotRowPoint,
+    UIContext, WorkspaceDescriptor, WorkspaceView, FileParameter, ChoiceParameter, TextParameter, ShowPanelTable, PlotRowPoint,
 )
 from vibrational_finder.plugin_host.compute_context import HostComputeContext
 from vibrational_finder.plugins import PluginRegistry, RegisteredContribution, get_registry
@@ -23,7 +23,7 @@ from vibrational_finder.plugins.installed_loader import require_active_contribut
 from vibrational_finder.plugins.package_store import PluginStore
 from vibrational_finder.plugins.permissions import (
     ARTIFACT_PAYLOAD_READ_SCOPES, ARTIFACT_REFERENCES_READ, PLACEMENT_PERMISSIONS,
-    SELECTED_BANDS_READ, SELECTED_SPECTRUM_READ,
+    SELECTED_BANDS_READ, SELECTED_SPECTRUM_READ, PHASE_FIT_READ,
     UI_ACTION_INVOKE, UI_PLOT_LAYER_ADD, UI_WORKSPACE_ADD, PermissionStore,
 )
 
@@ -189,7 +189,7 @@ class PresentationDispatcher:
             raise ValueError("Invalid presentation action descriptor or handler.")
         if isinstance(implementation, ActionBinding) and (
             not isinstance(descriptor.parameters, tuple) or len(descriptor.parameters) > 16
-            or any(not isinstance(field, (ParameterSpec, ChoiceParameter, FileParameter)) or not isinstance(field.id, str)
+            or any(not isinstance(field, (ParameterSpec, ChoiceParameter, FileParameter, TextParameter)) or not isinstance(field.id, str)
                    for field in descriptor.parameters)
             or len({field.id for field in descriptor.parameters}) != len(descriptor.parameters)
             or not isinstance(descriptor.advanced_parameters, tuple)
@@ -354,6 +354,7 @@ class PresentationDispatcher:
             spectrum=context.spectrum if authorization.allows(SELECTED_SPECTRUM_READ) else None,
             spectrum_id=context.spectrum_id if authorization.allows(SELECTED_SPECTRUM_READ) else "",
             spectrum_name=context.spectrum_name if authorization.allows(SELECTED_SPECTRUM_READ) else "",
+            phase_bands=context.phase_bands if authorization.allows(PHASE_FIT_READ) else (),
             bands=tuple(context.bands) if context.bands is not None and authorization.allows(SELECTED_BANDS_READ) else None,
             artifacts=tuple(context.artifacts) if authorization.allows(ARTIFACT_REFERENCES_READ) else (),
         )

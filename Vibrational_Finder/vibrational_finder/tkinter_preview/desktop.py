@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from importlib.util import find_spec
+from .label_input import ask_caption
+from vibrational_finder.interface_model.label_input import spectrum_caption
 from os.path import lexists
 import tkinter as tk
 from pathlib import Path
@@ -191,6 +193,8 @@ class RamanDesktop:
         root.bind("<Escape>", self._escape)
         watch(root, "desktop", lambda _: self._language_changed(), initial=False)
         root.protocol("WM_DELETE_WINDOW", self.close)
+        from vibrational_finder.apps.frontend_phases import warm_search
+        root.after_idle(warm_search)
 
     def update_controller(self):
         from .updates import UpdateWindow
@@ -337,14 +341,17 @@ class RamanDesktop:
             pane.bind("<ButtonPress-1>", lambda _: None if self._editing else "break")
         self.workspace.bind("<ButtonRelease-1>", self._remember_panels)
         self._build_tree(left)
-        center = ttk.Frame(self.center)
-        lower = ttk.Frame(self.center)
-        self.center.add(center, weight=3)
+        from .map_dialog import MapTabs
+        self.map_tabs = MapTabs(self.center, self)
+        center = self.map_tabs.spectrum
+        self.lower = lower = ttk.Frame(self.center)
+        self.center.add(self.map_tabs, weight=3)
         self.center.add(lower, weight=1)
         center.columnconfigure(0, weight=1)
         center.rowconfigure(0, weight=1)
         self.plot = SpectrumPlot(center, on_cursor=self.cursor.set, on_legend_move=self._move_legend,
                                  on_band_select=self._pick_plot_band, on_band_edit=self._edit_plot_band)
+        self.plot.on_label_edit = self.edit_plot_appearance
         self.band_information_card = BandInformationCard(self.plot)
         self._legend_menu = tk.Menu(self.plot, tearoff=False)
         self._phase_legend_menu = tk.Menu(self._legend_menu, tearoff=False)
@@ -373,6 +380,8 @@ class RamanDesktop:
         results = ttk.Frame(lower)
         results.pack(fill="both", expand=True)
         self.candidates = ttk.Treeview(results, columns=columns, show="headings", height=5)
+        from .score_tips import ScoreTips
+        self.score_tips = ScoreTips(self.candidates, self._rows)
         for column, width in zip(columns, (110, 108, 198, 102, 70, 65)):
             heading_text(self.candidates, column, column)
             self.candidates.column(column, width=width, minwidth=42, stretch=column == columns[2])
@@ -409,8 +418,9 @@ class RamanDesktop:
         left = max(142, min(left, width // 5))
         right = max(300, min(right, width - left - 466))
         self.workspace.sashpos(0, left)
-        self.workspace.sashpos(1, width - right - 6)
-        if first:
+        if len(self.workspace.panes())==3:
+            self.workspace.sashpos(1, width - right - 6)
+        if first and len(self.center.panes())==2:
             self.center.sashpos(0, round(self.center.winfo_height() * .72))
         available = width * 100 / self.interface_scale.text
         pad = 3 if available < 950 else 6 if available < 1110 else 12
@@ -418,7 +428,7 @@ class RamanDesktop:
         self.root.after_idle(self._arrange_menu)
 
     def _remember_panels(self, _event):
-        if self._editing:
+        if self._editing and len(self.workspace.panes())==3:
             self._panel_sizes = (self.workspace.sashpos(0), self.workspace.winfo_width() - self.workspace.sashpos(1) - 6)
 
     def toggle_layout(self):
@@ -440,11 +450,15 @@ class RamanDesktop:
         order.bind("<Configure>", lambda event: self._arrange_order(event.width))
         watch(order, "order", lambda frame: self._arrange_order(frame.winfo_width()), initial=False)
         caption(ttk.Label(left, style="Prototype.TLabel"), "Data").pack(fill="x", ipady=5)
-        self.tree = ttk.Treeview(left, show="tree", selectmode="browse")
+        from .project_notes import ProjectNotes
+        self.project_notes = ProjectNotes(left, self)
+        self.tree = self.project_notes.tree
         self.tree.column("#0", width=145, minwidth=90)
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self._tree_selected)
         self.tree.bind("<Button-1>", self._check_spectrum)
+        self.tree.bind("<ButtonRelease-1>", self._open_tree_map, add="+")
+        self.tree.bind("<Double-1>", self._open_tree_result)
         self.tree.bind("<Button-3>", self._tree_menu_at)
         self.tree.bind("<F2>", lambda _: self._tree_key(Command.RENAME_ITEM))
         self.tree.bind("<Delete>", lambda _: self._tree_key(Command.DELETE_ITEM))
@@ -465,6 +479,9 @@ class RamanDesktop:
             else:
                 icon.put("#251017", to=(2, 2, 14, 14))
             self._checks.append(icon)
+        partial = self._checks[0].copy()
+        partial.put("#ffffff", to=(4, 7, 12, 9))
+        self._checks.append(partial)
 
     def _arrange_order(self, width):
         compact = width < 152 * max(self.interface_scale.text, self.interface_scale.buttons) / 100
@@ -480,7 +497,7 @@ class RamanDesktop:
             self.refresh()
 
     def _add_series(self):
-        name = simpledialog.askstring(tr("Add series"), tr("Add series"), parent=self.root)
+        name = ask_caption(tr("Add series"), tr("Add series"), parent=self.root)
         if name and name.strip():
             self.edit(Command.ADD_SERIES, name=name.strip())
 
@@ -540,7 +557,7 @@ class RamanDesktop:
             if not messagebox.askyesno(title, detail, parent=self.root, default="no"):
                 return
         else:
-            name = simpledialog.askstring(tr("Rename"), tr("Name:"), initialvalue=item.name, parent=self.root)
+            name = ask_caption(tr("Rename"), tr("Name:"), initialvalue=item.name, parent=self.root)
             if not name or not name.strip() or name.strip() == item.name:
                 return
             parameters["name"] = name
@@ -560,9 +577,27 @@ class RamanDesktop:
             return self._toggle(self.tree.identify_row(event.y))
 
     def _toggle(self, iid):
+        if iid in self._series_refs and self.view.workspace:
+            series = self._series_refs[iid]
+            members = next((s.members for s in self.view.workspace.series if s.id == series.id), ())
+            if members:
+                self.edit(VISIBILITY, series, visible=not set(members).issubset(self.view.workspace.checked))
+            return "break"
         target = self._targets.get(iid)
         if target and self.view.workspace:
             self.edit(VISIBILITY, target, visible=target.id not in self.view.workspace.checked)
+            return "break"
+
+    def _open_tree_result(self, event):
+        ref = self._tree_results.get(self.tree.identify_row(event.y))
+        if ref:
+            self.plugin_views._show_result((ref,), tr("Plugin result"), self.root)
+            return "break"
+
+    def _open_tree_map(self, event):
+        iid = self.tree.identify_row(event.y)
+        if iid.startswith("map:"):
+            self.raman_maps(self._map_indices[iid])
             return "break"
 
     def _render_tree(self, title, spectra):
@@ -571,14 +606,25 @@ class RamanDesktop:
         checked = workspace.checked if workspace else frozenset()
         nodes = {item.target: item for item in self.view.project_tree}
         project = next((node for node in self.view.project_tree if node.target.kind == "project"), None)
-        key = title, spectra, groups, checked, self.view.project_tree, tr("No series")
+        from vibrational_finder.interface_model.scientific_results import spectrum_result_groups
+        results = spectrum_result_groups(self.view.scientific_results)
+        key = title, spectra, groups, results, self.view.map_series, checked, tuple((n.target, n.name) for n in nodes.values()), tr("No series")
         if key == self._rendered_tree:
+            for iid, old in self._tree_items.items():
+                node = nodes[old.target]
+                if node.note != old.note:
+                    self._tree_items[iid] = node
+                    self.tree.item(iid, text=("✎ " if node.note else "") + self._row_labels[iid])
             return
         self._rendered_tree = key
         previous = self._tree_items.get("project")
         same_project = project is not None and previous is not None and previous.target == project.target
         current = self.tree.focus() if same_project else ""
-        expanded = {iid: self.tree.item(iid, "open") for iid in self._tree_items if iid not in self._targets} if same_project else {}
+        expanded = {iid: self.tree.item(iid, "open") for iid in self._tree_items} if same_project else {}
+        if same_project:
+            for branch in ("2D map series", "3D map series"):
+                if self.tree.exists(branch):
+                    expanded[branch] = self.tree.item(branch, "open")
         if same_project and self.tree.exists("no-series"):
             expanded["no-series"] = self.tree.item("no-series", "open")
         self.tree.delete(*self.tree.get_children())
@@ -591,13 +637,17 @@ class RamanDesktop:
         parents = {}
         for item in groups:
             iid = f"series:{item.id}"
-            self.tree.insert(group, "end", text=item.name, open=expanded.get(iid, True), iid=iid)
+            count = len(set(item.members).intersection(checked))
+            state = 0 if not count else 1 if count == len(item.members) else 2
+            self.tree.insert(group, "end", text=f"{item.name}  ({count}/{len(item.members)})",
+                             image=self._checks[state], open=expanded.get(iid, True), iid=iid)
             target = self._series_refs[iid] = ArtifactRef("series", item.id)
             if target in nodes:
                 self._tree_items[iid] = nodes[target]
             parents.update(dict.fromkeys(item.members, iid))
         unassigned = None
-        for index, row in enumerate(spectra.rows if spectra else (), start=1):
+        number = 0
+        for row in spectra.rows if spectra else ():
             if row.target is None:
                 continue
             parent = parents.get(row.target.id)
@@ -606,11 +656,32 @@ class RamanDesktop:
                     unassigned = self.tree.insert(group, "end", text=tr("No series"), iid="no-series",
                                                   open=expanded.get("no-series", True))
                 parent = unassigned
-            iid = self.tree.insert(parent, "end", text=f"{index:02}  {row.cells[0] or 'Spectrum'}",
-                                   image=self._checks[row.target.id in checked], iid=f"spectrum:{row.target.id}")
+            visible = row.target.id in checked
+            number += visible
+            iid = self.tree.insert(parent, "end", text=spectrum_caption(number if visible else 0, row.cells[0] or "Spectrum"),
+                                   image=self._checks[row.target.id in checked], iid=f"spectrum:{row.target.id}",
+                                   open=expanded.get(f"spectrum:{row.target.id}", False))
             self._targets[iid] = row.target
             if row.target in nodes:
                 self._tree_items[iid] = nodes[row.target]
+        from vibrational_finder.services.project_maps import map_groups
+        self._tree_results = {}
+        for source, name, entries in results:
+            parent = "spectrum:" + source
+            if self.tree.exists(parent):
+                branch = self.tree.insert(parent, "end", text=name, open=True)
+                for label, ref in entries:
+                    self._tree_results[self.tree.insert(branch, "end", text=label)] = ref
+        self._map_indices = {}
+        for label, children in map_groups(self.view.map_series):
+            branch = self.tree.insert(group, "end", text=tr(label), iid=label, open=expanded.get(label, True))
+            for index, uid, name in children:
+                iid = self.tree.insert(branch, "end", text=name, iid="map:" + uid)
+                self._map_indices[iid] = index
+        self._row_labels = {iid: self.tree.item(iid, "text") for iid in self._tree_items}
+        for iid, node in self._tree_items.items():
+            if node.note:
+                self.tree.item(iid, text="✎ " + self._row_labels[iid])
         if current and self.tree.exists(current):
             self._select_tree_row(current)
 
@@ -705,7 +776,7 @@ class RamanDesktop:
             else:
                 library.search()
 
-    def databases(self, *, download=None):
+    def databases(self, *, download=None, plugins=False):
         from .source_settings import SourceSettingsWindow
 
         if self._sources is not None and self._sources.winfo_exists():
@@ -713,6 +784,7 @@ class RamanDesktop:
             self._sources.refresh()
         else:
             self._sources = SourceSettingsWindow(self)
+        self._sources.show_group(plugins)
         if download is not None:
             self._sources.request_download(download)
 
@@ -729,6 +801,9 @@ class RamanDesktop:
         self._help_controller().open(page)
 
     def submit(self, action):
+        if action in (Command.UNDO_PROJECT, Command.REDO_PROJECT, Command.PROJECT_NEW):
+            if not self.project_notes.flush():
+                return False
         return self._submit(action)
 
     def refresh(self) -> None:
@@ -774,6 +849,7 @@ class RamanDesktop:
 
     def _apply(self, view: FrontendView, patch=None) -> None:
         self.view = view
+        self.map_tabs.sync(view)
         self._active_actions = frozenset(action.id for action in view.actions)
         for action, button in self.buttons.items():
             button.state(["!disabled" if self.presentation.enabled(action) else "disabled"])
@@ -781,7 +857,7 @@ class RamanDesktop:
             menu.entryconfigure(index, state="normal" if self.presentation.enabled(action) else "disabled")
         spectra = next((table for table in view.tables if table.id == "raman.spectra"), None)
         title = view.project_title or "Raman Phase Finder Project"
-        tree_changed = patch is None or patch.affects("tables", "project_title", "project_tree", "workspace", "active_spectrum")
+        tree_changed = patch is None or patch.affects("tables", "project_title", "scientific_results", "project_tree", "map_series", "workspace", "active_spectrum")
         if tree_changed:
             self._render_tree(title, spectra)
         for command, button in ((Command.ADD_SERIES, self.add_series), *self.order_buttons.items()):
@@ -789,6 +865,7 @@ class RamanDesktop:
         self.controls.refresh()
         if tree_changed:
             self._sync_selection()
+        self.project_notes.sync()
         if patch is None or patch.affects("context", "workspace", "active_spectrum", "layers", "phase_editor",
                                           "processing_preview"):
             stored = view.workspace.appearance if view.workspace else default_plot_appearance()
@@ -852,7 +929,7 @@ class RamanDesktop:
         if view.map_count and view.context.spectrum is None and (
             not view.jobs or (view.jobs[-1].status == "finished" and not view.jobs[-1].message)
         ):
-            self.status.set(tr("Maps in project · {n}   |   File → Raman maps (2D)…").replace("{n}", str(view.map_count)))
+            self.status.set(tr("Maps in project · {n}   |   File → Raman maps (2D/3D)…").replace("{n}", str(view.map_count)))
         elif view.jobs:
             job = view.jobs[-1]
             state = status_text(job.message or job.status.capitalize())
@@ -874,7 +951,7 @@ class RamanDesktop:
         if self._manager and self._manager.winfo_exists():
             self._manager.lift()
         else:
-            self._manager = open_manager(self.root)
+            self._manager = open_manager(self.root, libraries=lambda: self.databases(plugins=True))
         if browse:
             self._manager.check_updates()
 
@@ -962,6 +1039,8 @@ class RamanDesktop:
         poll()
 
     def save_project(self, *, save_as=False):
+        if not self.project_notes.flush():
+            return False
         if SAVE_PROJECT not in self._active_actions:
             return False
         if not save_as and self.view.project_has_path:
@@ -1106,8 +1185,13 @@ class RamanDesktop:
         mode, names = self._legend_mode, self._legend_names
         mode.set(multi_legend_mode(settings))
         names.set(settings.get("legend_visible", True))
-        menu.add_checkbutton(label=tr("Spectrum names" if workspace.stacked else "Legend"), variable=names,
+        menu.add_checkbutton(label=tr("Spectrum names"), variable=names,
                              command=lambda: self.edit_plot_appearance({"legend_visible": names.get()}))
+        phase_names = tk.BooleanVar(menu, value=settings.get("phase_names_visible", True))
+        menu.add_checkbutton(label=tr("Phase names"), variable=phase_names,
+                             command=lambda: self.edit_plot_appearance({"phase_names_visible": phase_names.get()}))
+        if settings.get("label_offsets"):
+            menu.add_command(label=tr("Unpin all labels"), command=lambda: self.edit_plot_appearance({"label_offsets": {}}))
         if workspace.stacked:
             phases = self._phase_legend_menu
             phases.delete(0, "end")
@@ -1159,6 +1243,7 @@ class RamanDesktop:
             self.plot.restore_view(preview_range)
 
     def phase_search(self, action):
+        self.map_tabs.spectrum_view()
         if self._submit(action, reference_query=self._phase_query(self.sidebar.query.get())):
             self._catalog = None
 
@@ -1310,6 +1395,7 @@ class RamanDesktop:
                 button.pack_forget()
         if current is self._rendered_candidates:
             return
+        self.score_tips.hide()
         self._rendered_candidates = current
         self.candidates.delete(*self.candidates.get_children())
         self._cards.clear()
@@ -1334,8 +1420,6 @@ class RamanDesktop:
                 heading_text(self.candidates, self.candidates["columns"][4], table.columns[4])
             for row in table.rows:
                 source, formula, compound, laser, score, gain = row.cells
-                if row.evidence and row.evidence.combination:
-                    compound = " + ".join(row.evidence.combination)
                 iid = self.candidates.insert("", "end", values=(
                     source, formula, compound, f"{laser:g}" if laser is not None else "—",
                     f"{score:.1f}" if score is not None else tr("Inactive"), gain or "—",
@@ -1377,19 +1461,25 @@ class RamanDesktop:
         self._selection = active
 
     def _tree_selected(self, _event) -> None:
+        self.project_notes.sync()
         items = self.tree.selection()
         if self._tree_programmatic is not None or not items:
             return
         ref = self._targets.get(items[0])
+        if ref is not None:
+            self.map_tabs.spectrum_view()
         if ref is not None and ref != self._selection:
             if self._submit(SELECT, targets=(ref,)):
                 self.refresh()
             else:
                 self._sync_selection()
 
-    def raman_maps(self):
+    def raman_maps(self, index=None):
         from .map_dialog import MapDialog
 
+        if self.view.map_count:
+            self.map_tabs.show_map(index)
+            return
         try:
             editor = self.host.begin_map_workspace(self.view.revision)
         except ValueError as exc:
@@ -1401,11 +1491,17 @@ class RamanDesktop:
         finally:
             editor.close()
         self.refresh()
+        if window.added=="identify":
+            self.phase_search(Command.IDENTIFY)
+        elif self.view.map_count and not window.added:
+            self.map_tabs.show_map()
 
     def open_project_version(self):
         self.open_project(history=True)
 
     def open_project(self, *, history=False) -> None:
+        if not self.project_notes.flush():
+            return False
         if OPEN in self._active_actions:
             path = filedialog.askopenfilename(parent=self.root, title=tr("Open project version…" if history else "Open Raman project"),
                                                filetypes=((tr("Raman project"), "*.rpff *.scp"),))
@@ -1472,6 +1568,8 @@ class RamanDesktop:
         return export_filename(path, filters, kind.get())
 
     def close(self) -> None:
+        if not self.project_notes.flush():
+            return False
         self.refresh()
         needs_save = self.view and (self.view.project_modified or self.view.needs_save_on_close)
         if needs_save and SAVE_PROJECT not in self._active_actions:
@@ -1494,6 +1592,7 @@ class RamanDesktop:
             self._finish_close()
 
     def _finish_close(self):
+        self.map_tabs.reset()
         if self._poll_id is not None:
             self.root.after_cancel(self._poll_id)
             self._poll_id = None

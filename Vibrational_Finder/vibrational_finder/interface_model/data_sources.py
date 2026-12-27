@@ -26,6 +26,10 @@ CONNECTION_TYPES = (
 )
 
 
+def source_visible(category, group):
+    return category != "plugin" if group == "main" else category == group
+
+
 def source_name(name: str) -> str:
     """Translate host captions without changing source IDs or user-supplied names."""
     if name in ("User Library", "Project references"):
@@ -42,6 +46,13 @@ def package_label(package) -> str:
 
 def source_detail(name: str, detail: str) -> str:
     """Localize the built-in adapters' status rows at display time only."""
+    if name == "Oulu CRD":
+        return tr("Calculated Raman lines") + " · CC BY 4.0"
+    if name == "OpenSpecy":
+        count = re.match(r"([0-9,]+) line-indexed", detail)
+        return ("OpenSpecy · OSF 8f3sg" + (" · " + tr("Indexed") + " " + count[1] if count else ""))
+    if name == "WURM":
+        return tr("Calculated mineral modes") + " · CC BY-NC-SA 3.0"
     if name == "ROD":
         match = re.fullmatch(r"(\d+) experimental, (\d+) theoretical Raman; (\d+) line-indexed; CC0", detail)
         if match:

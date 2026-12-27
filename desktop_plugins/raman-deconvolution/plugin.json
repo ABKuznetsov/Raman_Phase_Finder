@@ -1,0 +1,45 @@
+{
+  "id": "raman-deconvolution",
+  "version": "0.1.1",
+  "name": "Raman \u00b7 Deconvolution",
+  "api_version": 1,
+  "activation": "refresh_presentation",
+  "author": "Raman Phase Finder",
+  "runtime": "trusted_python",
+  "permissions": [
+    "runtime.python.trusted"
+  ],
+  "files": {
+    "payload/__init__.py": "6f497167e4523167dbdb91956d196fd2bc3e68a5454114809b583480d19f9875",
+    "payload/model.py": "e51699bfabb5173c931f4ddb31beb9327dad22c8495ef1f28590b13e92c7b521"
+  },
+  "contributions": [
+    {
+      "slot": "ui.panel",
+      "id": "raman-deconvolution.panel",
+      "label": "Deconvolution",
+      "access": [
+        "ui.panel.add"
+      ]
+    },
+    {
+      "slot": "ui.plot_layer",
+      "id": "raman-deconvolution.layer",
+      "label": "Deconvolution",
+      "access": [
+        "ui.plot_layer.add"
+      ]
+    },
+    {
+      "slot": "ui.action",
+      "id": "raman-deconvolution.fit",
+      "label": "Fit spectrum",
+      "access": [
+        "ui.action.invoke",
+        "data.spectrum.selected.read",
+        "data.phase_fit.selected.read",
+        "data.project.results.publish"
+      ]
+    }
+  ]
+}

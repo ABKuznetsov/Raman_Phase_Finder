@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from functools import cache
+from itertools import groupby, islice
 from threading import Lock
+from hashlib import sha256
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
@@ -11,6 +14,7 @@ from scipy.optimize import nnls
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.axis_units import require_shift
 from vibrational_finder.services.mixture_fit import _ordered
+from vibrational_finder.services.profile_cache import read_profiles, save_profiles
 
 
 def highpass(a, step):
@@ -66,10 +70,51 @@ def interpolate(trace, x):
     points = _ordered(trace)
     if points is None:
         return None
-    u, v = points
-    if min(u[-1], x[-1]) - max(u[0], x[0]) < .5 * np.ptp(x):
-        return None
-    return np.interp(x, u, v, left=0., right=0.)
+    from .rruff_block import resample
+    return resample(points, x)
+
+
+@cache
+def _filter_cache():
+    """Only derived library blocks, with eviction under the shared b7 memory budget."""
+    import atexit
+    from vibrational_finder.core.task_runtime import resource_host
+    host = resource_host()
+    from scientific_core.sdk import Application
+    app = Application()
+    group = app.resources(host)
+    atexit.register(app.close)
+    return group.prepared_cache(min(64 << 20, group.limits.memory_bytes),
+                                authorize=lambda key: key.access == "native-library")
+
+
+def _filter_block(block, step):
+    store = _filter_cache()
+    from scientific_core.resources import PreparedKey, ResourceBusy
+    key = PreparedKey(sha256(block).hexdigest(), "v1", "highpass", "v1",
+                      sha256(repr((block.shape, float(step))).encode()).hexdigest(),
+                      "scipy", "float64", "native-library")
+    try:
+        with store.acquire(key, block.nbytes, lambda: highpass(block, step).tobytes()) as data:
+            block[:] = np.frombuffer(data, dtype=np.float64).reshape(block.shape)
+    except ResourceBusy:
+        block[:] = highpass(block, step)
+
+
+def _resampled(rows, axis):
+    """Check each shared grid once. Keep NumPy's platform-specific rounding."""
+    from vibrational_finder.models import ReferenceSpectrum
+    coverage = .5 * np.ptp(axis)
+    for grid, group in groupby(rows, key=lambda row: row[1][0].tobytes()):
+        u = np.frombuffer(grid, dtype="<f8")
+        regular = len(u) >= 15 and np.isfinite(u).all() and np.all(np.diff(u) > 0)
+        covered = min(u[-1], axis[-1]) - max(u[0], axis[0]) >= coverage
+        for key, (x, y) in group:
+            checkpoint()
+            if regular:
+                yield key, np.interp(axis, u, y, left=0., right=0.) if covered and np.isfinite(y).all() else None
+            else:
+                yield key, interpolate(ReferenceSpectrum(x, y), axis)
 
 
 class ProfilePool:
@@ -102,9 +147,15 @@ class ProfilePool:
         step = self.x[1] - self.x[0]
         keys = list(self.rows)
         a = np.stack([row[-1] for row in self.rows.values()])
+        from .library_index import IndexedLibrary
+        native = len(a) >= 256 and all(isinstance(row[0], IndexedLibrary) for row in self.rows.values())
         for start in range(0, len(a), 256):
             checkpoint()
-            a[start:start+256] = highpass(a[start:start+256], step)
+            block = a[start:start+256]
+            if native:
+                _filter_block(block, step)
+            else:
+                block[:] = highpass(block, step)
         weights = _weights(a, highpass(self.y, step), highpass(self.fixed, step))
         ordered = _top(weights)
         # Normalize over the whole solution, not just the five automatic cards.
@@ -123,9 +174,12 @@ _cache_bytes = 0
 
 def archive_profiles(pool, source, rows):
     global _cache_bytes
-    axis = (pool.x[0], pool.x[-1], len(pool.x))
+    from .library_index import IndexedLibrary, indexed_profiles, profile_id
+    identities = {}
+    axis = sha256(pool.x.astype("<f8", copy=False).tobytes()).digest()
     stamps = {}
     pending = {}
+    cached = {}
     for _, record, bands, ref in rows:
         checkpoint()
         if ref is not None:
@@ -134,24 +188,56 @@ def archive_profiles(pool, source, rows):
         archive = source.profile_archive(record)
         if archive is None:
             continue
-        if archive not in stamps:
-            stat = archive.stat()
-            stamps[archive] = (archive, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-        key = (stamps[archive], record.key, record.metadata.get("member"), axis)
+        identity = identities[record.key] = profile_id(record, archive, stamps)
+        key = sha256(identity + axis).digest()
         with _cache_lock:
             values = _cache.get(key)
             if values is not None:
                 _cache.move_to_end(key)
         if values is not None:
-            pool.store(source, record, bands, values)
-        else:
-            pending[record.key] = (record, bands, key)
+            cached[key] = values
+        pending[record.key] = (record, bands, key)
     if not pending:
         return
-    loaded = source.load_shortlist_profiles([r for r, _, _ in pending.values()])
+    loader = getattr(source, "load_profile_arrays", source.load_shortlist_profiles)
+    # Keep catalogue order even when only some rows are cached.
+    keys = [key for _, _, key in pending.values() if key not in cached]
+    for start in range(0, len(keys), 400):
+        cached.update(read_profiles(keys[start:start+400], len(pool.x)))
+    missing = [r for r, _, key in pending.values() if key not in cached]
+    prepared = {}
+    if missing and isinstance(source, IndexedLibrary):
+        profiles = indexed_profiles(source, missing, identities)
+        for key, values in _resampled(profiles, pool.x):
+            prepared[key] = values
+            if len(prepared) * pool.x.nbytes > 96 << 20:
+                raise ArithmeticError("Elastic Net profile budget exceeded")
+        missing = [r for r in missing if r.key not in prepared]
+    if len(missing) >= 1600 and len(missing) * pool.x.nbytes <= 96 << 20:
+        from .rruff_source import RruffSource
+        if type(source) is RruffSource:
+            prepared.update(_prepare_blocks(missing, source, pool.x))
+    missing = [r for r in missing if r.key not in prepared]
+    loaded = {}
+    unread = iter(missing)
+    batch_keys = set()
+    updates = []
     for record, bands, key in pending.values():
         checkpoint()
-        values = interpolate(loaded.get(record.key), pool.x)
+        if key in cached:
+            values = cached[key]
+        else:
+            if record.key in prepared:
+                values = prepared.pop(record.key)
+            else:
+                if record.key not in batch_keys:
+                    batch = list(islice(unread, 400))
+                    batch_keys = {r.key for r in batch}
+                    loaded = dict(loader(batch))
+                if record.key not in loaded:
+                    continue
+                values = interpolate(loaded.pop(record.key), pool.x)
+            updates.append((key, values.astype("<f8", copy=False).tobytes() if values is not None else b""))
         if values is None:
             continue
         pool.store(source, record, bands, values)
@@ -161,3 +247,46 @@ def archive_profiles(pool, source, rows):
                 _cache_bytes += values.nbytes
                 while _cache_bytes > 96 << 20:
                     _cache_bytes -= _cache.popitem(last=False)[1].nbytes
+        if len(updates) >= 400:
+            save_profiles(updates)
+            updates.clear()
+    save_profiles(updates)
+
+
+def _prepare_blocks(records, source, x):
+    """Core schedules independent ZIP readers. Only the owner commits the cache."""
+    import json
+    import sys
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from vibrational_finder.cancellation import JobCancelled
+    from vibrational_finder.core.task_runtime import map_calculations, run_core_task
+    if getattr(sys, "frozen", False):
+        return {}
+    worker = Path(__file__).with_name("rruff_block.py")
+    rows = []
+    for record in records:
+        checkpoint()
+        rows.append((str(source.profile_archive(record)), record.metadata.get("member")))
+    size = min(1600, (16 << 20) // x.nbytes)
+    starts = list(range(0, len(rows), size))
+
+    def read(start):
+        from scientific_core.runtime.context import current_execution
+        with TemporaryDirectory() as folder:
+            request, output = Path(folder)/"input.json", Path(folder)/"out.npy"
+            request.write_text(json.dumps((x.tolist(), rows[start:start+size])), encoding="utf8")
+            current_execution().run_external([sys.executable, "-IB", str(worker), str(request), str(output)])
+            return np.load(output, allow_pickle=False)
+
+    try:
+        blocks = run_core_task(lambda: map_calculations(
+            read, starts, block_size=1, memory_bytes=96 << 20, external=True))
+    except JobCancelled:
+        raise
+    except Exception:
+        # Embedded runtimes may not expose an independent Python executable.
+        checkpoint()
+        return {}
+    return {records[start+i].key: row.copy() for start, block in zip(starts, blocks)
+            for i, row in enumerate(block) if np.isfinite(row).all()}

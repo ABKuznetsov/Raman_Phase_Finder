@@ -3,6 +3,7 @@
 import json
 
 from vibrational_finder.plot_view_commands import valid_plot_patch
+from vibrational_finder.plugin_api.frontend import SET_PROJECT_NOTE
 from .commands import Command
 from .plot_controls import valid_display_value
 
@@ -18,7 +19,17 @@ UI_FIELDS = {
 }
 
 
+def valid_notes(notes):
+    return isinstance(notes, dict) and all(
+        isinstance(key, str) and key.partition(":")[0] in {"project", "series", "spectrum"}
+        and key.partition(":")[2] and isinstance(note, str) and "\0" not in note
+        for key, note in notes.items()
+    )
+
+
 def update_section(key, value, ui):
+    if key == SET_PROJECT_NOTE:
+        return "tree_notes", value
     if key == VISIBILITY:
         return "visible_observed_keys", value
     field = UI_FIELDS[key]
@@ -42,6 +53,7 @@ def register_edits(app, spectrum_refs, project_id, prepare):
 
     rules = {
         VISIBILITY: ("Visible spectra", visible),
+        SET_PROJECT_NOTE: ("Project notes", valid_notes),
         APPEARANCE: ("Plot settings", lambda patch: type(patch) is dict and bool(patch) and valid_plot_patch(patch)),
     }
     for command, title in (

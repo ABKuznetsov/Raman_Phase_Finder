@@ -6,11 +6,11 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 from vibrational_finder.models import ObservedSpectrum
-from vibrational_finder.core.recipe_history import RecipeHistory, cursor_for, history
+from vibrational_finder.core.recipe_history import cursor_for, history
 from vibrational_finder.plugin_api.background import SpectrumView
 from vibrational_finder.plugin_host.background_history import background_input_digest, spectrum_view_for_background
 from vibrational_finder.processing_state import (
-    MAX_PROCESSING_OPERATIONS, ProcessingOperation, SpectrumProcessingState, recipe_checkpoint,
+    MAX_PLUGIN_CHECKPOINTS, ProcessingOperation, SpectrumProcessingState, recipe_checkpoint,
 )
 from vibrational_finder.profile_state import SpectrumProfileState
 from vibrational_finder.project_document import ProjectDocument
@@ -77,9 +77,9 @@ class SpectrumProcessingController:
         profile = self._profile(spectrum_id)
         current_state = profile.processing if profile is not None else SpectrumProcessingState()
         operations = [*current_state.operations, operation]
-        if len(operations) > MAX_PROCESSING_OPERATIONS and any(item.materialized is not None for item in operations):
-            raise ValueError(f"Materialized history is limited to {MAX_PROCESSING_OPERATIONS} operations. Undo or reset first.")
-        return SpectrumProcessingState(operations[-MAX_PROCESSING_OPERATIONS:], revision=current_state.revision + 1)
+        if operation.materialized and sum(item.materialized is not None for item in operations) > MAX_PLUGIN_CHECKPOINTS:
+            raise ValueError(f"Too many plugin checkpoints (maximum {MAX_PLUGIN_CHECKPOINTS}).")
+        return SpectrumProcessingState(operations, revision=current_state.revision + 1)
 
     def _display_result(
         self,
@@ -119,17 +119,16 @@ class SpectrumProcessingController:
             raise ValueError("A saved result must be applied through its preview.")
         generation, revision = self.document._generation, self.document.revision
         state = self._state_with_operation(spectrum_id, operation)
-        profile = self._profile(spectrum_id)
-        if operation.kind == "axis_offset" and (
-            profile is None or len(profile.processing.operations) < MAX_PROCESSING_OPERATIONS
-        ):
+        if operation.output is not None:
+            raise ValueError("Cannot submit a saved checkpoint as a new transform.")
+        if operation.kind == "axis_offset":
             current = self._current(spectrum_id)
             original, needs_embed = self._original(spectrum_id)
             x = _shift_axis(current.x, operation)
-            SpectrumView(tuple(x), tuple(current.y), current.x_unit, current.y_unit)
             result = replace(current, x=x, y=list(current.y))
         else:
             result, original, needs_embed = self._display_result(spectrum_id, state)
+        state.operations[-1] = replace(operation, output=spectrum_view_for_background(result))
         change = cursor_for(self.document, spectrum_id).validate(operation)
         return PreparedTransform(generation, revision, result, state, original, needs_embed, change)
 
@@ -172,6 +171,7 @@ class SpectrumProcessingController:
         self.project.spectrum_order_ids.append(identity)
         self.project.visible_observed_keys.add(identity)
         self.project.original_observed[identity] = original
+        operation = replace(operation, output=spectrum_view_for_background(residual))
         self.project.profile_states[identity] = SpectrumProfileState(
             spectrum=residual, processing=SpectrumProcessingState([operation], revision=1),
         )
@@ -353,17 +353,16 @@ class SpectrumProcessingController:
         return bool(profile is not None and profile.processing.operations)
 
     def can_redo(self, spectrum_id):
-        cursor = self.document._recipes.get(spectrum_id)
         profile = self._profile(spectrum_id)
-        return bool(cursor and profile and cursor.revision == profile.processing.revision
-                    and cursor.session.status()["redo"] is not None)
+        return bool(profile and profile.processing.redo)
 
     def redo(self, spectrum_id):
         if not self.can_redo(spectrum_id):
             raise ValueError("No processing step to redo.")
         profile = self._profile(spectrum_id)
         cursor = history(self.document, spectrum_id, profile.processing)
-        state = SpectrumProcessingState(list(cursor.target("redo")), profile.processing.revision + 1)
+        state = SpectrumProcessingState(list(cursor.target("redo")), profile.processing.revision + 1,
+                                        redo=profile.processing.redo[1:])
         result, original, needs_embed = self._display_result(spectrum_id, state)
         return self._commit_result(spectrum_id, result, state, original, needs_embed, move="redo")
 
@@ -375,6 +374,7 @@ class SpectrumProcessingController:
         state = SpectrumProcessingState(
             operations=list(history(self.document, spectrum_id, profile.processing).target("undo")),
             revision=profile.processing.revision + 1,
+            redo=(profile.processing.operations[-1], *profile.processing.redo),
         )
         samples = profile.processing.operations[-1].materialized_samples
         if samples is None:
@@ -416,31 +416,20 @@ class SpectrumProcessingController:
             if move:
                 cursor.move(move, state.operations)
             else:
-                # A rolled recipe no longer has the same first step. Rebase before navigating.
-                if len(cursor.current) == MAX_PROCESSING_OPERATIONS:
-                    rebased = RecipeHistory(state)
-                    self.document._recipes[spectrum_id] = rebased
-                    cursor.close()
-                    cursor = rebased
-                else:
-                    cursor.record(state.operations, preview=preview, change=change)
+                cursor.record(state.operations, preview=preview, change=change)
             cursor.revision = state.revision
         elif spectrum_id in self.document._recipes:
             self.document._recipes.pop(spectrum_id).close()
+        profile, bands = profile.at_step(
+            result, state, self.project.sample_bands.pop(spectrum_id, []), restoring=bool(move) or not state.operations
+        )
         self.project.profile_states[spectrum_id] = profile
+        if bands:
+            self.project.sample_bands[spectrum_id] = bands
+        if self.document.band_selection and self.document.band_selection[0] == spectrum_id:
+            self.document.band_selection = None
         spectra[index] = result
         if needs_embed:
             self.project.original_observed[spectrum_id] = deepcopy(original)
-        self.project.sample_bands.pop(spectrum_id, None)
-        profile.spectrum = result
-        profile.processing = state
-        profile.results.clear()
-        profile.residual_results.clear()
-        profile.saved_gain = None
-        profile.phase_fit = None
-        profile.browse_records.clear()
-        profile.selected_results.clear()
-        profile.visible_selected_candidate_keys.clear()
-        profile.cumulative_unassigned_bands.clear()
         self.document.mark_changed()
         return result

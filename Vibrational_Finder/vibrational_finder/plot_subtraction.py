@@ -135,9 +135,11 @@ def build_subtraction_plot(
         if level is None:
             level = float(np.interp(label_x, x, profiles[key]))
         annotations, samples = build_band_annotations(
-            SpectralBand(position=band.position, intensity=1, mode=band.mode, assignment=band.assignment),
+            SpectralBand(position=band.position, intensity=max(map(abs, band.curve_y), default=0.),
+                         mode=band.mode, assignment=band.assignment),
             label_x, level, color, spectrum.id, f"subtraction-label-{i}",
             mode=mode, assignment=assignment, position=position, exportable=exportable,
+            phase_name=phases.get(key, ("", ""))[0],
         )
         items.extend(annotations)
         record_legend_samples(samples_by_phase, key, *samples)

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from vibrational_finder.ui.wrapping_layout import WrappingLayout
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QCheckBox, QComboBox, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
@@ -37,7 +38,7 @@ class PhaseDeconvolutionPanel(QWidget):
         )
         description.setWordWrap(True)
         layout.addWidget(description)
-        shape_row = QHBoxLayout()
+        shape_row = WrappingLayout()
         shape_label = i18n.label("Peak shape")
         self.peak_shape_combo = QComboBox()
         i18n.caption(self.peak_shape_combo, "Fit each measured band with the selected peak model.", "setToolTip")
@@ -45,20 +46,20 @@ class PhaseDeconvolutionPanel(QWidget):
         self.refresh_peak_shapes(peak_shape)
         self.peak_shape_combo.currentIndexChanged.connect(lambda _: self.peakShapeChanged.emit(*self.peak_shape()))
         shape_row.addWidget(shape_label)
-        shape_row.addWidget(self.peak_shape_combo, 1)
+        shape_row.addWidget(self.peak_shape_combo)
         layout.addLayout(shape_row)
         self.DISPLAY_COLUMNS = display_spec.columns
-        display = QGridLayout()
+        display = WrappingLayout()
         self.traces = display_spec.traces
         self.trace_boxes = {}
-        for i, toggle in enumerate(trace_controls(settings or {}, self.traces)):
+        for toggle in trace_controls(settings or {}, self.traces):
             key = toggle.field
             box = i18n.caption(QCheckBox(), toggle.label)
             self.trace_boxes[key] = box
             box.setChecked(toggle.checked)
             box.toggled.connect(lambda checked, field=key: self.displayChanged.emit(
                 {"field": field, "visible": checked}))
-            display.addWidget(box, i // 2, i % 2)
+            display.addWidget(box)
         layout.addLayout(display)
         table = QTableWidget(0, len(self.DISPLAY_COLUMNS) + 1, self)
         table.setObjectName("deconvolutionPhaseTable")
@@ -77,8 +78,7 @@ class PhaseDeconvolutionPanel(QWidget):
         header.geometriesChanged.connect(self._fit_table_height)
         table.horizontalScrollBar().rangeChanged.connect(self._fit_table_height)
         layout.addWidget(table)
-        row = QHBoxLayout()
-        row.addStretch()
+        row = WrappingLayout()
         self.save_button = i18n.caption(QPushButton(), "Save spectrum")
         self.save_button.setEnabled(False)
         self.save_button.clicked.connect(self.saveRequested)

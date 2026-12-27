@@ -12,7 +12,7 @@ from vibrational_finder.plugin_host.smoothing_history import MaterializedSmoothi
 
 MATERIALIZED_BACKGROUND_OPERATION = "materialized_background"
 MATERIALIZED_SMOOTHING_OPERATION = "materialized_smoothing"
-MAX_PROCESSING_OPERATIONS = 50
+MAX_PLUGIN_CHECKPOINTS = 50
 
 
 def _frozen_value(value: object) -> object:
@@ -38,6 +38,7 @@ class ProcessingOperation:
     parameters: Mapping[str, object] = field(default_factory=dict)
     materialized_background: MaterializedBackground | None = None
     materialized_smoothing: MaterializedSmoothing | None = None
+    output: SpectrumView | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         kind = str(self.kind).strip().lower()
@@ -60,6 +61,8 @@ class ProcessingOperation:
             parameters = dict(smoothing.parameters)
         elif smoothing is not None:
             raise ValueError("Only a materialized smoothing operation can carry a saved result.")
+        if self.output is not None and (not isinstance(self.output, SpectrumView) or self.materialized is not None):
+            raise ValueError("Invalid processing output.")
         object.__setattr__(self, "kind", kind)
         object.__setattr__(self, "parameters", _frozen_value(parameters))
 
@@ -77,6 +80,12 @@ class ProcessingOperation:
             return self.materialized_smoothing.input, self.materialized_smoothing.result.y
         return None
 
+    @property
+    def saved_samples(self):
+        if self.output is not None:
+            return self.output, self.output.y
+        return self.materialized_samples
+
     def __deepcopy__(self, _memo: dict[int, object]) -> "ProcessingOperation":
         return self
 
@@ -85,9 +94,12 @@ class ProcessingOperation:
 class SpectrumProcessingState:
     operations: list[ProcessingOperation] = field(default_factory=list)
     revision: int = 0
+    # Forward order, starting with the next step that Redo will restore.
+    redo: tuple[ProcessingOperation, ...] = ()
 
     def __post_init__(self) -> None:
         self.operations = list(self.operations)
+        self.redo = tuple(self.redo)
         self.revision = int(self.revision)
         if self.revision < 0:
             raise ValueError("Processing revision cannot be negative.")
@@ -96,6 +108,6 @@ class SpectrumProcessingState:
 def recipe_checkpoint(operations):
     """Return the last saved trace and the operations still to replay."""
     for index in range(len(operations) - 1, -1, -1):
-        if (samples := operations[index].materialized_samples) is not None:
+        if (samples := operations[index].saved_samples) is not None:
             return samples, operations[index + 1:]
     return None, operations

@@ -85,6 +85,7 @@ class PlotDisplayActionsMixin:
         self._ruler = SpectrumRuler()
         self._plot_axis_spectra = ()
         self.spectrum_plot.on_band_edit = self._edit_plot_band
+        self.spectrum_plot.on_label_edit = self._store_live_plot_settings
         self.spectrum_plot.scene().sigMouseMoved.connect(self._move_plot_cursor)
         controls.normalizeSpectraChanged.connect(
             lambda enabled: self._apply_plot_display_command(Command.NORMALIZE_DISPLAY, enabled)
@@ -140,10 +141,16 @@ class PlotDisplayActionsMixin:
         menu.addSeparator()
         settings = self.project.ui.plot_view_settings
         multi = self._in_multi_spectra_mode()
-        legend = menu.addAction(i18n.tr("Spectrum names" if multi else "Legend"))
+        legend = menu.addAction(i18n.tr("Spectrum names"))
         legend.setCheckable(True)
         legend.setChecked(bool(settings.get("legend_visible", True)))
         legend.toggled.connect(lambda visible: self._set_plot_layer_visible("legend_visible", visible))
+        phases = menu.addAction(i18n.tr("Phase names"))
+        phases.setCheckable(True)
+        phases.setChecked(bool(settings.get("phase_names_visible", True)))
+        phases.toggled.connect(lambda visible: self._set_plot_layer_visible("phase_names_visible", visible))
+        if settings.get("label_offsets"):
+            menu.addAction(i18n.tr("Unpin all labels"), lambda: self._store_live_plot_settings({"label_offsets": {}}))
         if multi:
             self._phase_legend_actions[multi_legend_mode(settings)].setChecked(True)
             menu.addMenu(self._phase_legend_menu)

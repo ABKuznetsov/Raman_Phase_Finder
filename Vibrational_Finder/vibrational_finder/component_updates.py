@@ -24,6 +24,7 @@ from .apps.distribution import Asset, offline
 from .core.app_paths import host_root, raman_profile_root, sci_runtime_root
 from .interface_model.language import tr
 from .metadata import GITHUB_REPOSITORY, GITHUB_URL, HOST_VERSION, MIN_SHELL_HOST, MIN_MAC_HOST, MIN_CORE, UPDATE_MANIFEST_URL
+from .metadata import PACKAGED_CORE, PACKAGED_DIGEST, PACKAGED_SIZE
 from .runtime_compat import satisfies
 
 SHELL_INDEX = f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/main/toolkit/updates/layers.json"
@@ -32,10 +33,10 @@ PARTS = (*store.PARTS, "plugins")
 DELAY_MS = 5000
 POLL_MS = 120
 TIMEOUT = 45
-# Reviewed PyPI wheel also distributed in the official Raman source tree.
-_MIRROR = store.Pin("core", "0.2.1b6", "2c7e4cf8ad3963659ead198f84469a64f5200ad1f9a84c87fc27f17a71e84138")
-_MIRROR_URL = (f"https://raw.githubusercontent.com/{GITHUB_REPOSITORY}/"
-               f"73ea4a7d5ba8f89730e103acccfa724860830a26/Vibrational_Finder/vibrational_finder/resources/{_MIRROR.name}")
+# The offline wheel and fallback download share the same verified release.
+_MIRROR = store.Pin("core", PACKAGED_CORE, PACKAGED_DIGEST)
+_MIRROR_URL = (f"https://github.com/ABKuznetsov/Scientific-Core/releases/download/"
+               f"v{PACKAGED_CORE}/{_MIRROR.name}")
 _NETWORK = (OSError, IncompleteRead)
 
 
@@ -244,9 +245,9 @@ def lookup(part):
     except _NETWORK:
         if current >= store.version_key(_MIRROR.version):
             raise
-        return Release(_MIRROR, _MIRROR_URL, 558486,
-                       text("PyPI unavailable. Verified Core from Raman on GitHub.",
-                            "PyPI недоступен. Проверенная копия ядра из репозитория Raman на GitHub."))
+        return Release(_MIRROR, _MIRROR_URL, PACKAGED_SIZE,
+                       text("PyPI unavailable. Verified Core from Scientific Core on GitHub.",
+                            "PyPI недоступен. Проверенная копия ядра из репозитория Scientific Core на GitHub."))
     if catalog["info"]["name"].lower().replace("_", "-") != "scientific-core":
         raise ValueError("Unexpected PyPI project")
     best = None

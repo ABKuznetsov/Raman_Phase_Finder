@@ -179,10 +179,13 @@ def pin(data, part, field="selected"):
 
 def launch_pin(data, part):
     item = pin(data, part)
+    # An installed upgrade may share a profile with an older downloaded pair.
+    if item and version_key(item.version) < version_key(BASE[part]):
+        return None
     # Older 1.0.6 preview shells override only some Qt modules. Pairing these
     # with a new renderer breaks import of the shared panel API on startup.
     if (item and part == "shell" and version_key(HOST_VERSION) >= version_key("1.0.6") and
-            version_key(item.version) < max(version_key("1.0.6.post8"), version_key(BASE["shell"])) and
+            version_key(item.version) < version_key("1.0.6.post8") and
             (host_root() / "toolkit/installer.ini").is_file()):
         return None
     return item
@@ -292,6 +295,8 @@ def change(part, action, item=None, payload=None, *, source=None, keep_previous=
             item = None
         else:
             raise ValueError("No previous version")
+        if item and version_key(item.version) < version_key(BASE[part]):
+            raise ValueError("This version predates the bundled component.")
         pins = {k: item if k == part else launch_pin(data, k) for k in PARTS}
         _probe(pins)
         data[part] = {"selected": asdict(item) if item else None,

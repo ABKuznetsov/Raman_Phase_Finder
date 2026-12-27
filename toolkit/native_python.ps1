@@ -5,25 +5,21 @@ if (-not [Environment]::Is64BitOperatingSystem -or [int]$build -lt 17763) {
     throw 'Raman needs Windows 10 version 1809 or later, or Windows 11 (x64).'
 }
 $root = Split-Path -Parent $PSScriptRoot
-$sci = if ($env:IR_RAMAN_SCI_ROOT) { $env:IR_RAMAN_SCI_ROOT } else { Join-Path $env:LOCALAPPDATA 'Sci' }
+$sci = if ($env:IR_RAMAN_SCI_ROOT) { $env:IR_RAMAN_SCI_ROOT } elseif ($env:SCI_MANAGER_ROOT) { $env:SCI_MANAGER_ROOT } else { Join-Path $env:LOCALAPPDATA 'Sci' }
 $profileRoot = Join-Path $sci 'apps\Raman Phase Finder'
 $cache = if ($env:IR_RAMAN_PHASE_FINDER_CACHE_DIR) { $env:IR_RAMAN_PHASE_FINDER_CACHE_DIR } else { Join-Path $profileRoot 'data\cache' }
 $env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory((Join-Path $cache 'temp')).FullName
 $bootstrap = Join-Path $PSScriptRoot 'raman_bootstrap.py'
 $probe = Join-Path $PSScriptRoot 'seed_probe.py'
-$choices = @($env:RAMAN_BOOTSTRAP_PYTHON)
-if (Test-Path -LiteralPath $sci -PathType Container) {
-    $shared = foreach ($folder in Get-ChildItem -LiteralPath $sci -Filter 'env*' -Directory | Sort-Object Name) {
-        $homeDir = $folder.FullName
-        if ($folder.Name -match '^env([-_]?3\.?1[1-5])?$' -and -not $folder.LinkType -and
-            ($folder.Name -eq 'env' -or (Test-Path -LiteralPath "$homeDir\pyvenv.cfg" -PathType Leaf)) -and
-            -not (Test-Path -LiteralPath "$homeDir\.installing")) {
-            "$homeDir\Scripts\python.exe"
-            if ($folder.Name -eq 'env') { "$homeDir\python.exe" }
-        }
+$choices = @()
+$shared = Join-Path $sci 'env'
+if (Test-Path -LiteralPath $shared -PathType Container) {
+    if ((Get-Item -LiteralPath $shared).LinkType -or (Test-Path -LiteralPath "$shared\.installing")) {
+        throw 'Sci/env is unavailable or still being installed.'
     }
-    $choices += @($shared)
+    $choices += "$shared\Scripts\python.exe", "$shared\python.exe"
 }
+$choices += $env:RAMAN_BOOTSTRAP_PYTHON
 $choices += "$sci\python\python.exe"
 foreach ($version in '314','313','312','311','315') {
     $choices += "$env:LOCALAPPDATA\Programs\Python\Python$version\python.exe"
@@ -52,12 +48,12 @@ $choices += @(Get-Command python.exe -All -ErrorAction SilentlyContinue |
 # A new full installation needs the exact ABI of its offline wheels. Never
 # replace an existing Sci environment or override an explicitly selected seed.
 $full = Test-Path -LiteralPath "$PSScriptRoot\offline-runtime.json" -PathType Leaf
-if ($env:RAMAN_USE_PACKAGED_PYTHON -eq '1' -or
+if (($env:RAMAN_USE_PACKAGED_PYTHON -eq '1' -and -not (Test-Path -LiteralPath $shared)) -or
     ($full -and -not $env:RAMAN_BOOTSTRAP_PYTHON -and -not (Test-Path -LiteralPath "$sci\env"))) {
     $choices = @()
 }
 # The bootstrap interpreter may have Tk but no Qt. Let Raman try the other
-# installed interpreters before preparing any private environment.
+# available seeds before creating Sci/env.
 $choices = @($choices | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -Unique)
 $env:RAMAN_DISCOVERED_PYTHONS = $choices -join [IO.Path]::PathSeparator
 $seed = $null
@@ -78,50 +74,37 @@ if (-not $seed) {
     if ($line -notmatch '^\S+ ([a-f0-9]{64}) (https://\S+|bundled)$') { throw 'Missing Windows Python pin.' }
     $sha = $Matches[1]
     $url = $Matches[2]
-    # A clean offline machine can use the shipped CPython directly as Sci/env.
-    # Never overlay an existing environment or replace another application's Python.
-    $target = Join-Path $sci 'env'
-    if ((Test-Path -LiteralPath $target) -and
-        -not (Test-Path -LiteralPath (Join-Path $target 'python.exe') -PathType Leaf)) {
-        $target = Join-Path $profileRoot "python\$sha"
-    }
-    $seed = Join-Path $target 'python.exe'
-    if (Test-Path -LiteralPath $target) {
-        try {
-            & $seed -IB $probe
-            if ($LASTEXITCODE -ne 0) { throw 'Python self-check failed.' }
-        } catch { throw "Damaged Python. Move $target aside and launch Raman again." }
-    } else {
-        $stage = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
-        $archive = Join-Path $stage 'seed.tar.gz'
-        [IO.Directory]::CreateDirectory($stage) | Out-Null
-        try {
-            if ($env:RAMAN_PYTHON_ARCHIVE) {
-                Copy-Item -LiteralPath $env:RAMAN_PYTHON_ARCHIVE -Destination $archive
-            } elseif ($url -eq 'bundled' -or $env:IR_RAMAN_OFFLINE -match '^\s*(1|yes|true|on)\s*$') {
-                throw 'Offline: supply RAMAN_PYTHON_ARCHIVE.'
-            } else {
-                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive -TimeoutSec 300
-            }
-            # Also works when a parent process supplies a different PSModulePath.
-            $hasher = [Security.Cryptography.SHA256]::Create()
-            $stream = [IO.File]::OpenRead($archive)
-            try { $actual = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '') }
-            finally { $stream.Dispose(); $hasher.Dispose() }
-            if ($actual -ne $sha) {
-                throw 'Python SHA-256 mismatch.'
-            }
-            & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $stage
-            if ($LASTEXITCODE) { throw 'Cannot unpack Python.' }
-            & "$stage\python\python.exe" -IB $probe
-            if ($LASTEXITCODE) { throw 'Python self-check failed.' }
-            [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
-            try { [IO.Directory]::Move("$stage\python", $target) }
-            catch { if (-not (Test-Path -LiteralPath $seed)) { throw } }
-        } finally {
-            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    # Stage only the bootstrap. Python resolves the Manager binding and Sci/env
+    # before committing the offline interpreter to a new shared environment.
+    $stage = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
+    $archive = Join-Path $stage 'seed.tar.gz'
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    try {
+        if ($env:RAMAN_PYTHON_ARCHIVE) {
+            Copy-Item -LiteralPath $env:RAMAN_PYTHON_ARCHIVE -Destination $archive
+        } elseif ($url -eq 'bundled' -or $env:IR_RAMAN_OFFLINE -match '^\s*(1|yes|true|on)\s*$') {
+            throw 'Offline: supply RAMAN_PYTHON_ARCHIVE.'
+        } else {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive -TimeoutSec 300
         }
+        # Also works when a parent process supplies a different PSModulePath.
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead($archive)
+        try { $actual = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '') }
+        finally { $stream.Dispose(); $hasher.Dispose() }
+        if ($actual -ne $sha) {
+            throw 'Python SHA-256 mismatch.'
+        }
+        & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $stage
+        if ($LASTEXITCODE) { throw 'Cannot unpack Python.' }
+        & "$stage\python\python.exe" -IB $probe
+        if ($LASTEXITCODE) { throw 'Python self-check failed.' }
+        $env:RAMAN_STAGED_PYTHON = "$stage\python\python.exe"
+        & $env:RAMAN_STAGED_PYTHON -B $bootstrap @args
+        exit $LASTEXITCODE
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 & $seed -B $bootstrap @args

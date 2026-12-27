@@ -248,14 +248,17 @@ class SourceSettings:
                 cached = any(p.cached for p in packages)
                 if capabilities.can_update:
                     actions.append(SourceOperationView("update", "Update…" if cached else "Download…"))
-                if name == "RRUFF" and packages:
+                if name in ("RRUFF", "OpenSpecy", "Oulu CRD") and packages:
                     from vibrational_finder.interface_model.database_guide import downloads_enabled
                     actions.append(SourceOperationView("browser_zip", "Download in browser", downloads_enabled()))
+                if name == "OpenSpecy" and packages:
+                    actions.append(SourceOperationView("install_rds", "Install from RDS…"))
+                if name in ("RRUFF", "ROD", "WURM", "Oulu CRD") and packages:
                     actions.append(SourceOperationView("install_zip", "Install from ZIP…"))
                 if capabilities.can_build_index:
                     installed = all(PathFinder.find_spec(lib) is not None for lib in ("numpy", "scipy", "pybaselines"))
                     actions.append(SourceOperationView("build_index", "Build index",
-                                                       installed and (not descriptor.remote_url or cached)))
+                                                       installed and (cached if name in ("Oulu CRD", "OpenSpecy") else not descriptor.remote_url or cached)))
                 if capabilities.can_clear:
                     actions.append(SourceOperationView("clear", "Clear cache…"))
                 if capabilities.can_clear_index:

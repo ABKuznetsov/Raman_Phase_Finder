@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from itertools import pairwise
-from math import ceil, floor, isfinite, log10
+from math import ceil, isfinite
 from tkinter import font as tkfont
 import tkinter as tk
 
 from vibrational_finder.band_plot import (
-    BAND_FILL, BAND_LINE, BAND_PREVIEW_FILL, BAND_PREVIEW_LINE, PlotBandDrag, band_plot_menu, label_priority,
-    measured_band_hit, measured_band_size, place_band_label, place_mode_label,
+    BAND_FILL, BAND_LINE, BAND_PREVIEW_FILL, BAND_PREVIEW_LINE, PlotBandDrag, band_plot_menu, label_patch, layout_labels,
+    measured_band_hit, measured_band_size, place_mode_label,
 )
 from vibrational_finder.core.display import WindowRefreshRate
 from vibrational_finder.core.plot_runtime import (
@@ -24,11 +24,11 @@ from vibrational_finder.plugin_api.frontend import MOVE_PLOT_BAND
 from vibrational_finder.interface_model.plugin_presentation import PlotTableSelection, ROW_HIGHLIGHT, plot_label_text
 from vibrational_finder.plot_projection import SPECTRUM_OVERLAY_COLORS, offset_intensities
 from vibrational_finder.plot_settings import (
-    plot_axis_label, plot_axis_tick_spacing, plot_axis_value, plot_style_from_view_settings, wavelength_tick_labels,
+    plot_axis_label, plot_tick_levels, plot_axis_value, plot_style_from_view_settings, wavelength_tick_labels,
 )
 from vibrational_finder.plot_view_commands import resolve_plot_view_settings
 from vibrational_finder.interface_model.plot_navigation import (
-    PanGesture, PlotNavigation, ViewRange, full_view, full_x_range, merge_limits, pointer_fraction,
+    PanGesture, PlotNavigation, ViewRange, ZoomGesture, full_view, full_x_range, merge_limits, pointer_fraction,
 )
 from tkinter import ttk
 from typing import TYPE_CHECKING, NamedTuple
@@ -55,6 +55,7 @@ _LAYER_VISIBILITY = {
     "reference": "layer_phase_ticks_visible",
     "reference-ticks": "layer_reference_bottom_ticks_visible",
     "reference-marker": "layer_coverage_markers_visible",
+    "reference-positions": "layer_peak_labels_visible",
     "reference-modes": "layer_reference_mode_labels_visible",
     "reference-assignments": "layer_reference_assignment_labels_visible",
     "unassigned-bands": "layer_unknown_peaks_visible",
@@ -128,42 +129,14 @@ class _Series:
 
 
 
-def _ticks(lo: float, hi: float, target: int) -> Iterator[float]:
-    raw = (hi - lo) / max(1, target)
-    if raw <= 0 or not isfinite(raw):
-        return
-    decade = 10.0 ** floor(log10(raw))
-    if decade == 0:
-        return
-    interval = next(factor * decade for factor in (1, 2, 2.5, 5, 10) if factor * decade >= raw)
-    for i in range(ceil(lo / interval), floor(hi / interval) + 1):
-        yield i * interval
-
-
-def _tick_levels(settings, axis, low, high, pixels):
-    steps = plot_axis_tick_spacing(settings, axis)
-    if not steps:
-        yield from ((value, True) for value in _ticks(low, high, pixels // 76))
-        return
-    used = set()
-    for index, (step, _) in enumerate(steps):
-        # Drawing ticks denser than physical pixels can dominate panning time.
-        if high - low > step * max(2, pixels // 2):
-            continue
-        for n in range(ceil(low / step), floor(high / step) + 1):
-            value = n * step
-            key = round(value, 10)
-            if key not in used:
-                used.add(key)
-                yield value, index == 0
-
-
-def _color(color: ColorRGB | None) -> str:
+def _color(color: ColorRGB | str | None) -> str:
+    if isinstance(color, str):
+        return color
     return _OVERLAY if color is None else f"#{color.red:02x}{color.green:02x}{color.blue:02x}"
 
 
 class SpectrumPlot(ttk.Frame):
-    """Tk-only spectrum view; wheel zooms, left-drag pans, double-click fits."""
+    """Tk-only spectrum view; drag zooms, Shift-drag pans, double-click fits."""
 
     def __init__(self, parent: tk.Misc, *, on_cursor: Callable[[str], None] | None = None,
                  on_legend_move=None, on_band_select=None, on_band_edit=None):
@@ -197,6 +170,9 @@ class SpectrumPlot(ttk.Frame):
         self._annotations: list[tuple[BandLabelView, str]] = []
         self._band_font = tkfont.Font(root=self, font=("TkDefaultFont", 9))
         self._band_label_widths = {}
+        self._label_hits = []
+        self._label_drag = None
+        self.on_label_edit = None
         self._series: list[_Series] = []
         self._workspace = None
         self.legends = CanvasLegends(self._canvas, self._queue_draw, on_legend_move)
@@ -204,7 +180,7 @@ class SpectrumPlot(ttk.Frame):
         self._navigation = PlotNavigation()
         self._view = self._navigation.full
         self._measurement_x = self._measurement_y = None
-        self._drag: PanGesture | None = None
+        self._drag: PanGesture | ZoomGesture | None = None
         self._trace_cache = None
         self.frame_rate = tk.StringVar(self)
         self._frames = FrameLoop(
@@ -272,7 +248,7 @@ class SpectrumPlot(ttk.Frame):
         return value
 
     def _set_plot_colors(self):
-        self._paper = self._setting_color("plot_background", _PAPER)
+        self._paper = _PAPER
         self._axis_color = self._setting_color("axis_color", _AXIS)
         self._title_color = self._setting_color("title_color", _AXIS)
         self._legend_color = self._setting_color("legend_color", _AXIS)
@@ -352,7 +328,7 @@ class SpectrumPlot(ttk.Frame):
             y = (y[0], y[1] + .09 * (y[1] - y[0]))
         navigation = PlotNavigation(full_view(x, y))
         if navigation != self._navigation or refit:
-            self._drag = None
+            self._cancel_navigation()
             self._navigation = navigation
         self._view = navigation.full if refit else navigation.retain(self._view, x_only=x_only)
         self._queue_draw()
@@ -522,8 +498,12 @@ class SpectrumPlot(ttk.Frame):
             return "processed-spectrum"
         return "plugin-curve"
 
-    def fit(self) -> None:
+    def _cancel_navigation(self):
         self._drag = None
+        self._canvas.delete("zoom-selection")
+
+    def fit(self) -> None:
+        self._cancel_navigation()
         self._navigate(self._navigation.full)
 
     @property
@@ -596,7 +576,15 @@ class SpectrumPlot(ttk.Frame):
                 x = left + (value - lo) * (right - left) / (hi - lo)
                 canvas.create_line(x, top, x, bottom, fill=self._axis_color, dash=dash, tags="plot-cursor")
 
+    def _label_at(self, event):
+        return next((hit for hit in reversed(self._label_hits)
+                     if hit[0][0] <= event.x <= hit[0][2] and hit[0][1] <= event.y <= hit[0][3]), None)
+
     def _motion(self, event: tk.Event) -> None:
+        hit = self._label_at(event)
+        if hit:
+            self._report_cursor(hit[2].replace("\n", " / "))
+            return
         fractions = self._fractions(event)
         if self._spectrum is None or fractions is None:
             self._leave(event)
@@ -687,9 +675,14 @@ class SpectrumPlot(ttk.Frame):
             self.fit()
 
     def _start_pan(self, event: tk.Event) -> None:
+        self._cancel_navigation()
         self._row_press = None
         self._band_pressed = None
         self._band_drag = self._band_drag_x = None
+        hit = self._label_at(event)
+        if hit and self.on_label_edit and not self._band_plot.preview:
+            self._label_drag = hit, event.x, event.y, self._appearance
+            return
         if self.legends.start(event.x, event.y):
             self._drag = None
             return
@@ -697,7 +690,8 @@ class SpectrumPlot(ttk.Frame):
         position = event.x, event.y
         if pointer_fraction(position, box) is not None:
             left, top, right, bottom = box
-            self._drag = PanGesture(self._view, position, (right - left, bottom - top))
+            self._drag = (PanGesture(self._view, position, (right - left, bottom - top))
+                          if event.state & 1 else ZoomGesture(self._view, position, box))
             target = measured_band_hit(self._band_hits, *position)
             if target is not None and self._on_band_select is not None:
                 self._band_pressed = target, self._band_revision, position
@@ -708,6 +702,16 @@ class SpectrumPlot(ttk.Frame):
                 self._row_press = position
 
     def _end_pan(self, event: tk.Event) -> None:
+        if self._label_drag:
+            ((a,b,c,d), key, _, item, (px,py)), x, y, settings = self._label_drag
+            self._label_drag = None
+            if settings is self._appearance and self._canvas.type(item):
+                dx, dy = event.x-x, event.y-y
+                offset = (((a+c)/2+dx-px)/(d-b), ((b+d)/2+dy-py)/(d-b))
+                if key in settings.label_offsets and abs(dx)+abs(dy) < 3:
+                    offset = None
+                self.on_label_edit(label_patch(settings, key, offset))
+            return
         if self.legends.end(event.x, event.y):
             return
         if self._band_pressed is not None:
@@ -740,10 +744,14 @@ class SpectrumPlot(ttk.Frame):
                         self._drag = None
                         return
         if self._drag is not None:
-            self._pan(event)
-        self._drag = None
+            self._navigate(self._drag.range_at((event.x, event.y), self._navigation.full))
+        self._cancel_navigation()
 
     def _pan(self, event: tk.Event) -> None:
+        if self._label_drag:
+            ((a,b,c,d), key, _, item, point), x, y, _ = self._label_drag
+            self._canvas.coords(item, (a+c)/2 + event.x-x, b+1 + event.y-y)
+            return
         if self.legends.move(event.x, event.y):
             return
         if self._row_press is not None:
@@ -760,7 +768,12 @@ class SpectrumPlot(ttk.Frame):
                 self._queue_draw()
                 return
             self._band_pressed = None
-        if self._drag is not None:
+        if isinstance(self._drag, ZoomGesture):
+            self._canvas.delete("zoom-selection")
+            rect = self._drag.rectangle((event.x, event.y))
+            if rect:
+                self._canvas.create_rectangle(*rect, outline="#2168bc", width=2, dash=(5, 2), tags="zoom-selection")
+        elif self._drag is not None:
             self._navigate(self._drag.range_at((event.x, event.y), self._navigation.full))
         self._motion(event)
 
@@ -940,8 +953,8 @@ class SpectrumPlot(ttk.Frame):
         def sy(value: float) -> float:
             return bottom - (value - ylo) / (yhi - ylo) * height
 
-        x_ticks = tuple(_tick_levels(settings, "bottom", xlo, xhi, width))
-        y_ticks = tuple(_tick_levels(settings, "left", ylo, yhi, height))
+        x_ticks = tuple(plot_tick_levels(settings, "bottom", xlo, xhi, width))
+        y_ticks = tuple(plot_tick_levels(settings, "left", ylo, yhi, height))
         if settings.grid_visible:
             for x, _ in x_ticks:
                 canvas.create_line(sx(x), top, sx(x), bottom, fill=self._grid_color, width=settings.grid_width, tags=("grid",))
@@ -1033,7 +1046,7 @@ class SpectrumPlot(ttk.Frame):
                                      self._paper, self._legend_color, live=not exporting,
                                      traces_visible=settings.layer_observed_visible)
         self._draw_band_labels(canvas, (left + 2, top + 2, right - 2, bottom - 2), sx, sy, occupied,
-                               show_bands=show_bands)
+                               show_bands=show_bands, live=not exporting)
         if not exporting:
             self._row_label_hits.clear()
         for key, index, label, y in self._mode_labels:
@@ -1055,20 +1068,23 @@ class SpectrumPlot(ttk.Frame):
                 and not self._series and not self._marks):
             canvas.create_text((left + right) / 2, (top + bottom) / 2, text=tr("No spectrum selected"), fill=self._axis_color)
 
-    def _draw_band_labels(self, canvas, bounds, sx, sy, occupied, *, show_bands):
+    def _draw_band_labels(self, canvas, bounds, sx, sy, occupied, *, show_bands, live):
         measured = self._band_plot.labels if show_bands else ()
         annotations = (*measured, *(label for label, layer in self._annotations if self._layer_visible(layer)))
-        height = self._band_font.metrics("linespace") + 2 if annotations else 0
-        left, top, right, bottom = bounds
-        for label in sorted(annotations, key=lambda item: (not item.selected, label_priority(item.kind), item.x)):
-            x, y = sx(label.x), sy(label.y)
-            if not (left <= x <= right and top <= y <= bottom):
-                continue
-            width = self._band_label_widths.get(label.text)
-            if width is None:
-                width = self._band_label_widths[label.text] = self._band_font.measure(label.text) + 2
-            placed = place_band_label((x, y), (width, height), label.anchor_y, bounds, occupied)
-            if placed is not None:
-                rect, _ = placed
-                canvas.create_text(x, rect[1] + 1, anchor="n", text=label.text, fill=label.color,
-                                   font=("TkDefaultFont", 9), tags=("peak-label",))
+        if live:
+            self._label_hits.clear()
+        if not annotations:
+            return
+        height = self._band_font.metrics("linespace") + 2
+
+        def measure(_, text):
+            if text not in self._band_label_widths:
+                self._band_label_widths[text] = self._band_font.measure(text) + 2
+            return self._band_label_widths[text], height
+
+        entries = ((l, l, sx(l.x), sy(l.y)) for l in annotations)
+        for label, key, text, details, rect, point in layout_labels(entries, self._appearance, bounds, occupied, measure):
+            item = canvas.create_text((rect[0]+rect[2])/2, rect[1]+1, anchor="n", text=text,
+                                      fill=_color(label.color), font=self._band_font, tags=("peak-label",))
+            if live:
+                self._label_hits.append((rect, key, details, item, point))

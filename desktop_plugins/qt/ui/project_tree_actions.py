@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QInputDialog, QMessageBox
+from PySide6.QtWidgets import QMessageBox
+from .label_input import ask_caption
 
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.project_series import ProjectSeries, assign_spectrum_to_series
@@ -9,7 +10,7 @@ from vibrational_finder.project_series import ProjectSeries, assign_spectrum_to_
 class ProjectTreeActionsMixin:
     def _create_project_series(self) -> None:
         default_name = f"Series {len(self.project_series) + 1}"
-        name, accepted = QInputDialog.getText(self, "Add series", "Name:", text=default_name)
+        name, accepted = ask_caption(self, "Add series", "Name:", text=default_name)
         name = name.strip()
         if not accepted or not name:
             return
@@ -41,7 +42,7 @@ class ProjectTreeActionsMixin:
             return
         if not current_name:
             return
-        name, accepted = QInputDialog.getText(self, "Rename", "Name:", text=current_name)
+        name, accepted = ask_caption(self, "Rename", "Name:", text=current_name)
         name = name.strip()
         if not accepted or not name or name == current_name:
             return

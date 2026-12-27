@@ -34,8 +34,10 @@ class RecipeHistory:
         self.operations = {}
         self.current = ()
         self.revision = state.revision
-        for op in state.operations:
+        for op in (*state.operations, *state.redo):
             self.record((*self.current, op))
+        for _ in state.redo:
+            self.move("undo", self.current[:-1])
 
     def change(self, head, op):
         from scientific_core import ObjectRevision, RevisionId, RevisionRef, SchemaRef, Snapshot
@@ -136,7 +138,8 @@ class RecipeHistory:
         number = self.session.status()[direction]
         if number is None:
             raise ValueError("No processing step available.")
-        if not number:
+        # Redo can point back to a nonzero revision of the empty recipe.
+        if not number or (direction == "undo" and len(self.current) == 1):
             return ()
         row = self.session.read("step", at=ProjectRevision("recipe", number))
         return self.operations[row.ref]

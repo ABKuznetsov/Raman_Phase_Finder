@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from vibrational_finder.ui import language as i18n
 from vibrational_finder.interface_model.processing import processing_section
 from vibrational_finder.ui.processing_form import ProcessingForm
+from vibrational_finder.ui.wrapping_layout import WrappingLayout
 from vibrational_finder.plugin_api.background import MethodRef
 from vibrational_finder.ui.numerical_method_fields import (
     NumericalMethodFields, refresh_method_choices, select_method_choice,
@@ -83,6 +84,7 @@ class _SliderRow(QWidget):
         super().__init__(parent)
         self._suffix = suffix
         self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setMinimumWidth(84)
         self.slider.setRange(minimum, maximum)
         self.slider.setValue(value)
         self.slider.setTickPosition(QSlider.TickPosition.TicksBelow)
@@ -121,7 +123,7 @@ class _PanelButtonsMixin:
     applyRequested: Signal
     cancelRequested: Signal
 
-    def _button_row(self) -> QHBoxLayout:
+    def _button_row(self) -> WrappingLayout:
         auto_button = i18n.caption(QPushButton(), "Auto")
         cancel_button = i18n.caption(QPushButton(), "Cancel")
         ok_button = QPushButton("OK")
@@ -129,8 +131,7 @@ class _PanelButtonsMixin:
         auto_button.clicked.connect(self.apply_auto)
         cancel_button.clicked.connect(self.cancelRequested)
         ok_button.clicked.connect(self.applyRequested)
-        row = QHBoxLayout()
-        row.addStretch(1)
+        row = WrappingLayout()
         row.addWidget(auto_button)
         row.addWidget(cancel_button)
         row.addWidget(ok_button)
@@ -148,7 +149,6 @@ class SmoothPanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
         self._external = NumericalMethodFields() if detached_preview else None
         self._preview_status = QLabel() if detached_preview else None
         self.setObjectName("preprocessingPanel")
-        self.setMinimumWidth(480)
         self.controls = ProcessingForm(section or processing_section("smooth"), slider=_SliderRow,
                                        sliders=("window", "gaussian_sigma"),
                                        defaults={"window": self._odd(default_window)} if default_window else None)
@@ -170,9 +170,11 @@ class SmoothPanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
         hint.setStyleSheet("color: #9aa4af;")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(2, 4, 2, 4)
         layout.setSpacing(10)
-        layout.addWidget(i18n.label("Smooth the active Raman spectrum."))
+        description = i18n.label("Smooth the active Raman spectrum.")
+        description.setWordWrap(True)
+        layout.addWidget(description)
         layout.addLayout(form)
         if self._external is not None:
             layout.addWidget(self._external)
@@ -260,7 +262,6 @@ class BackgroundRemovalPanel(QWidget, _PanelButtonsMixin):
     def __init__(self, default_degree: int | None = None, parent=None, *, native_preview: bool = False, section=None) -> None:
         super().__init__(parent)
         self.setObjectName("preprocessingPanel")
-        self.setMinimumWidth(500)
         self.controls = ProcessingForm(section or processing_section("background"), slider=_SliderRow,
                                        sliders=("log10_lambda", "half_window", "degree", "percentile"),
                                        defaults={"degree": default_degree} if default_degree is not None else None)
@@ -287,9 +288,11 @@ class BackgroundRemovalPanel(QWidget, _PanelButtonsMixin):
         hint.setStyleSheet("color: #9aa4af;")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(2, 4, 2, 4)
         layout.setSpacing(10)
-        layout.addWidget(i18n.label("Subtract the background from the active spectrum."))
+        description = i18n.label("Subtract the background from the active spectrum.")
+        description.setWordWrap(True)
+        layout.addWidget(description)
         layout.addLayout(form)
         layout.addWidget(hint)
         self._external_form = NumericalMethodFields() if native_preview else None
@@ -399,7 +402,6 @@ class DespikePanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
     def __init__(self, parent=None, *, section=None) -> None:
         super().__init__(parent)
         self.setObjectName("preprocessingPanel")
-        self.setMinimumWidth(460)
 
         self.controls = ProcessingForm(section or processing_section("despike"), slider=_SliderRow,
                                        sliders=("median_window",))
@@ -417,9 +419,11 @@ class DespikePanel(QWidget, _OddWindowMixin, _PanelButtonsMixin):
         hint.setStyleSheet("color: #9aa4af;")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(2, 4, 2, 4)
         layout.setSpacing(10)
-        layout.addWidget(i18n.label("Remove cosmic-ray and detector spikes."))
+        description = i18n.label("Remove cosmic-ray and detector spikes.")
+        description.setWordWrap(True)
+        layout.addWidget(description)
         layout.addLayout(form)
         layout.addWidget(hint)
         layout.addLayout(self._button_row())

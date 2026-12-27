@@ -32,6 +32,7 @@ _PROJECT_DEFAULTS = {
     "single_legend_positions": {},
     "multi_legend_positions": {},
     "reference_legend_position": None,
+    "mode_legend_position": None,
     "multi_common_legend_position": None,
 }
 _PHASE_LAYER_DEFAULTS = {key: value for _, key, value in PLOT_CONTROLS.subtraction_layers}
@@ -44,7 +45,7 @@ def plot_aspect_mode(settings: Mapping[str, object]) -> str:
 
 def multi_legend_mode(settings: Mapping[str, object]) -> str:
     mode = settings.get("multi_phase_legend_mode")
-    return str(mode) if any(mode == code for code, _ in PLOT_CONTROLS.phase_legend_modes) else "individual"
+    return str(mode) if any(mode == code for code, _ in PLOT_CONTROLS.phase_legend_modes) else "common"
 
 
 def _finite_number(value: object) -> bool:
@@ -99,6 +100,7 @@ def reference_plot_options(stored: Mapping[str, object]) -> dict[str, bool]:
         ("show_bands", "layer_phase_ticks_visible"),
         ("show_peak_markers", "layer_reference_peak_markers_visible"),
         ("show_reference_ticks", "layer_reference_shift_ticks_visible"),
+        ("show_positions", "layer_peak_labels_visible"),
         ("show_mode_labels", "layer_reference_mode_labels_visible"),
         ("show_assignment_labels", "layer_reference_assignment_labels_visible"),
     )}
@@ -140,6 +142,10 @@ def _valid_change(key: str, value: object) -> bool:
         return False
     if key in {"top_axis_scale", "bottom_axis_scale"}:
         return value in {"nm", "wavenumber"}
+    if key == "label_density":
+        return value in ("auto", "all", "pinned")
+    if key == "label_offsets":
+        return all(isinstance(k, str) and _position(p) for k, p in value.items())
     if key == "marker_shape":
         return value in {"Circle", "Triangle", "Diamond", "Square"}
     if key == "grid_alpha":

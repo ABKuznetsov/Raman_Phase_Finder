@@ -4,7 +4,8 @@ from __future__ import annotations
 from functools import partial
 from weakref import ref
 
-from PySide6.QtWidgets import QInputDialog, QMessageBox
+from PySide6.QtWidgets import QMessageBox
+from .label_input import ask_caption
 
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.interface_model.commands import Command
@@ -136,14 +137,14 @@ class DesktopBindingsMixin:
         self.source_settings_panel.add_reference()
 
     def ask_series_name(self, default: str) -> str | None:
-        name, accepted = QInputDialog.getText(self, "Add series", "Name:", text=default)
+        name, accepted = ask_caption(self, "Add series", "Name:", text=default)
         return name if accepted else None
 
     def current_tree_object(self):
         return self.project_tree.current_object()
 
     def ask_new_name(self, current):
-        name, accepted = QInputDialog.getText(self, tr("Rename"), tr("Name:"), text=current)
+        name, accepted = ask_caption(self, tr("Rename"), tr("Name:"), text=current)
         return name if accepted else None
 
     def confirm_delete(self, kind, label):

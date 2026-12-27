@@ -8,6 +8,8 @@ from numbers import Real
 import sqlite3
 import time
 
+from . import band_index
+
 from vibrational_finder.core.chemistry import parse_formula_elements
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
@@ -22,14 +24,17 @@ def _read_only_index(path: Path) -> sqlite3.Connection:
         header = file.read(20)
     if header.startswith(b"SQLite format 3\x00") and 2 in header[18:20]:
         raise sqlite3.OperationalError("WAL indexes are not opened by the read-only reference browser.")
-    return sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=.25)
+    db = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=.25)
+    db.execute("PRAGMA mmap_size=134217728")
+    return db
 
 
 class ReferenceSpectrumCache:
-    def __init__(self, root: str | Path, *, read_only: bool = False) -> None:
+    def __init__(self, root: str | Path, *, read_only: bool = False, native: bool = False) -> None:
         self.root = Path(root)
         self.index_path = self.root / "reference_index.sqlite"
         self._read_only = read_only
+        self._native = native
         if not read_only:
             self.root.mkdir(parents=True, exist_ok=True)
             self._ensure_schema()
@@ -39,10 +44,14 @@ class ReferenceSpectrumCache:
             for record in records:
                 self._upsert(connection, record)
 
+    @property
+    def _band_table(self):
+        return "band_cards" if self._native else "reference_bands"
+
     def clear_source(self, source: str) -> None:
         with closing(self._connect()) as connection, connection:
             connection.execute(
-                "delete from reference_bands where reference_key in "
+                f"delete from {self._band_table} where reference_key in "
                 "(select key from reference_spectra where source = ?)",
                 (source,),
             )
@@ -55,7 +64,7 @@ class ReferenceSpectrumCache:
         """Invalidate only this package's old bands and replace its cards together."""
         with closing(self._connect()) as connection, connection:
             connection.execute(
-                "delete from reference_bands where reference_key in "
+                f"delete from {self._band_table} where reference_key in "
                 "(select key from reference_spectra where json_extract(metadata_json, '$.archive') = ?)",
                 (archive,),
             )
@@ -73,7 +82,7 @@ class ReferenceSpectrumCache:
             return
         placeholders = ", ".join("?" for _ in selected)
         with closing(self._connect()) as connection, connection:
-            connection.execute(f"delete from reference_bands where reference_key in ({placeholders})", selected)
+            connection.execute(f"delete from {self._band_table} where reference_key in ({placeholders})", selected)
             connection.execute(f"delete from reference_spectra where key in ({placeholders})", selected)
 
     def size_bytes(self) -> int:
@@ -99,12 +108,85 @@ class ReferenceSpectrumCache:
         with closing(self._connect()) as connection, connection:
             self._upsert_band_set(connection, reference_key, band_set, recipe_version)
 
+    def needs_profiles(self, source, recipe):
+        with closing(self._connect()) as db:
+            if not self._has_axes(db) or not band_index.installed(db):
+                return True
+            return db.execute("""
+                select 1 from reference_spectra r
+                where r.source=? and r.kind=? and exists (
+                    select 1 from reference_bands b where b.reference_key=r.key and b.band_index=0 and b.recipe_version=?)
+                and not exists (select 1 from reference_profiles p where p.reference_key=r.key and axis_id is not null)
+                limit 1
+            """, (source, SignalKind.RAMAN.value, recipe)).fetchone() is not None
+
+    @staticmethod
+    def _has_axes(db):
+        return db.execute("select 1 from sqlite_master where type='table' and name='profile_axes'").fetchone()
+
+    @staticmethod
+    def _write_profiles(db, packed, recipe=None):
+        for key, stamp, digest, data, fingerprint, grid in packed:
+            if recipe is not None and not db.execute(
+                    "select 1 from reference_bands where reference_key=? and band_index=0 and recipe_version=?",
+                    (key, recipe)).fetchone():
+                continue
+            db.execute("""insert into profile_axes(fingerprint, data) values(?,?)
+                          on conflict(fingerprint) do update set data=excluded.data
+                          where profile_axes.data != excluded.data""", (fingerprint, grid))
+            db.execute("""insert into reference_profiles(reference_key, stamp, digest, data, axis_id)
+                          select ?,?,?,?,id from profile_axes where fingerprint=?
+                          on conflict(reference_key) do update set stamp=excluded.stamp,
+                          digest=excluded.digest, data=excluded.data, axis_id=excluded.axis_id""",
+                       (key, stamp, digest, data, fingerprint))
+
+    def backfill_profiles(self, rows, recipe):
+        from .profile_codec import packed_rows
+        packed = list(packed_rows(rows))
+        with closing(self._connect()) as db, db:
+            self._write_profiles(db, packed, recipe)
+
+    def compact(self):
+        with closing(self._connect()) as db:
+            db.execute("delete from profile_axes where id not in "
+                       "(select axis_id from reference_profiles where axis_id is not null)")
+            if self._native:
+                db.execute("delete from band_recipes where id not in (select recipe from band_values)")
+            db.commit()
+            if db.execute("pragma freelist_count").fetchone()[0] > db.execute("pragma page_count").fetchone()[0] // 8:
+                db.execute("vacuum")
+
+    def profile_stamps(self):
+        with closing(self._connect()) as db:
+            return dict(db.execute("select reference_key, stamp from reference_profiles where axis_id is not null"))
+
+    def profile_rows(self, keys):
+        placeholders = ",".join("?" for _ in keys)
+        with closing(self._connect()) as db:
+            if not self._has_axes(db):
+                return db.execute(f"select reference_key,stamp,digest,data from reference_profiles "
+                                  f"where reference_key in ({placeholders})", keys).fetchall()
+            from .profile_codec import restore
+            return list(restore(db.execute(f"""
+                select p.reference_key,p.stamp,p.digest,p.data,p.axis_id,a.data
+                from reference_profiles p left join profile_axes a on a.id=p.axis_id
+                where p.reference_key in ({placeholders}) order by p.axis_id""", keys)))
+
     def upsert_band_sets(
         self,
         items: list[tuple[str, ReferenceBandSet]],
-        recipe_version: str,
+        recipe_version: str, *, profiles=(),
     ) -> None:
+        if profiles:
+            from .profile_codec import packed_rows
+            profiles = list(packed_rows(profiles))
+        self.commit_index_batch(items, recipe_version, profiles)
+
+    def commit_index_batch(self, items, recipe_version, profiles):
+        """Commit bands and their losslessly encoded native profiles together."""
         with closing(self._connect()) as connection, connection:
+            if profiles:
+                self._write_profiles(connection, profiles)
             for reference_key, band_set in items:
                 self._upsert_band_set(connection, reference_key, band_set, recipe_version)
 
@@ -115,6 +197,9 @@ class ReferenceSpectrumCache:
         band_set: ReferenceBandSet,
         recipe_version: str,
     ) -> None:
+        if self._native:
+            band_index.store(connection, reference_key, band_set, recipe_version)
+            return
         connection.execute("delete from reference_bands where reference_key = ?", (reference_key,))
         connection.executemany(
             """
@@ -147,45 +232,7 @@ class ReferenceSpectrumCache:
     def load_band_set(self, reference_key: str, recipe_version: str = "") -> ReferenceBandSet | None:
         if self._read_only and not self.index_path.is_file():
             return None
-        where = ["reference_key = ?"]
-        params: list[object] = [reference_key]
-        if recipe_version:
-            where.append("recipe_version = ?")
-            params.append(recipe_version)
-        with closing(self._connect()) as connection, connection:
-            rows = connection.execute(
-                f"""
-                select position, intensity, width, prominence, assignment, symmetry,
-                       confidence, origin, extraction_method, processing_json
-                from reference_bands
-                where {' and '.join(where)}
-                order by band_index
-                """,
-                params,
-            ).fetchall()
-        if not rows:
-            return None
-        try:
-            processing = json.loads(rows[0]["processing_json"] or "{}")
-        except json.JSONDecodeError:
-            processing = {}
-        return ReferenceBandSet(
-            bands=[
-                SpectralBand(
-                    position=float(row["position"]),
-                    intensity=float(row["intensity"]),
-                    width=float(row["width"]),
-                    prominence=float(row["prominence"]),
-                    assignment=row["assignment"],
-                    symmetry=row["symmetry"],
-                    confidence=float(row["confidence"]),
-                )
-                for row in rows
-            ],
-            origin=rows[0]["origin"],
-            extraction_method=rows[0]["extraction_method"],
-            processing_recipe=processing,
-        )
+        return self.load_band_sets([reference_key], recipe_version).get(reference_key)
 
     def load_band_sets(self, reference_keys: list[str], recipe_version: str = "") -> dict[str, ReferenceBandSet]:
         keys = list(dict.fromkeys(key for key in reference_keys if key))
@@ -195,9 +242,14 @@ class ReferenceSpectrumCache:
         where = [f"reference_key in ({placeholders})"]
         params: list[object] = list(keys)
         if recipe_version:
-            where.append("recipe_version = ?")
+            # A library usually has one recipe. Exclude its low-selectivity index
+            # so SQLite seeks the requested keys instead of scanning every band per batch.
+            where.append("+recipe_version = ?")
             params.append(recipe_version)
         with closing(self._connect()) as connection, connection:
+            # Stream rows in index order. Avoid a second list of sqlite.Row objects
+            # and decode the processing recipe just once per card.
+            connection.row_factory = None
             rows = connection.execute(
                 f"""
                 select reference_key, position, intensity, width, prominence, assignment,
@@ -205,35 +257,20 @@ class ReferenceSpectrumCache:
                 from reference_bands
                 where {' and '.join(where)}
                 order by reference_key, band_index
-                """,
-                params,
-            ).fetchall()
-        grouped: dict[str, list[sqlite3.Row]] = {}
-        for row in rows:
-            grouped.setdefault(str(row["reference_key"]), []).append(row)
-        result: dict[str, ReferenceBandSet] = {}
-        for key, band_rows in grouped.items():
-            try:
-                processing = json.loads(band_rows[0]["processing_json"] or "{}")
-            except json.JSONDecodeError:
-                processing = {}
-            result[key] = ReferenceBandSet(
-                bands=[
-                    SpectralBand(
-                        position=float(row["position"]),
-                        intensity=float(row["intensity"]),
-                        width=float(row["width"]),
-                        prominence=float(row["prominence"]),
-                        assignment=row["assignment"],
-                        symmetry=row["symmetry"],
-                        confidence=float(row["confidence"]),
-                    )
-                    for row in band_rows
-                ],
-                origin=band_rows[0]["origin"],
-                extraction_method=band_rows[0]["extraction_method"],
-                processing_recipe=processing,
-            )
+                """, params)
+            result = {}
+            for key, pos, height, width, prom, assignment, symmetry, confidence, origin, method, raw in rows:
+                if key not in result:
+                    try:
+                        processing = json.loads(raw or "{}")
+                    except json.JSONDecodeError:
+                        processing = {}
+                    result[key] = ReferenceBandSet(bands=[], origin=origin, extraction_method=method,
+                                                   processing_recipe=processing)
+                result[key].bands.append(SpectralBand(
+                    position=float(pos), intensity=float(height), width=float(width),
+                    prominence=float(prom), assignment=assignment, symmetry=symmetry,
+                    confidence=float(confidence)))
         return result
 
     def indexed_band_reference_count(self, source: str = "", recipe_version: str = "") -> int:
@@ -302,13 +339,16 @@ class ReferenceSpectrumCache:
     def clear_band_index(self, source: str = "") -> None:
         with closing(self._connect()) as connection, connection:
             if source:
+                connection.execute("delete from reference_profiles where reference_key in "
+                                   "(select key from reference_spectra where source = ?)", (source,))
                 connection.execute(
-                    "delete from reference_bands where reference_key in "
+                    f"delete from {self._band_table} where reference_key in "
                     "(select key from reference_spectra where source = ?)",
                     (source,),
                 )
             else:
-                connection.execute("delete from reference_bands")
+                connection.execute(f"delete from {self._band_table}")
+                connection.execute("delete from reference_profiles")
 
     def search_by_bands(
         self,
@@ -537,9 +577,26 @@ class ReferenceSpectrumCache:
                 )
                 """
             )
+            connection.execute("""create table if not exists reference_profiles (
+                reference_key text primary key, stamp blob not null, digest blob not null, data blob not null)""")
+            if not self._has_axes(connection):
+                connection.execute("begin immediate")
+                if not self._has_axes(connection):
+                    connection.execute("alter table reference_profiles add column axis_id integer")
+                    connection.execute("""create table profile_axes(
+                        id integer primary key, fingerprint blob unique not null, data blob not null)""")
+                connection.commit()
+            connection.execute("""create trigger if not exists remove_reference_profile
+                after delete on reference_spectra begin
+                    delete from reference_profiles where reference_key = old.key;
+                end""")
             connection.execute("create index if not exists idx_reference_source on reference_spectra(source)")
             connection.execute("create index if not exists idx_reference_kind on reference_spectra(kind)")
             connection.execute("create index if not exists idx_reference_elements on reference_spectra(elements)")
+            self._native = self._native or band_index.installed(connection)
+            if self._native:
+                band_index.install(connection)
+                return
             connection.execute(
                 """
                 create table if not exists reference_bands (

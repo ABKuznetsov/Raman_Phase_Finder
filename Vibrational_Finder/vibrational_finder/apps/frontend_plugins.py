@@ -28,10 +28,10 @@ class FrontendPlugins:
         self._catalog = PluginCatalog()
 
     def load(self, progress=None, *, maintain=False):
-        from vibrational_finder.plugins import PluginRegistry
         from vibrational_finder.plugins.installed_loader import load_installed_plugins
         from vibrational_finder.plugins.package_store import ANALYSIS_LIVE_SLOTS, PRESENTATION_LIVE_SLOTS
 
+        from vibrational_finder.plugins import PluginRegistry
         registry = PluginRegistry()
         load_installed_plugins(self.store, registry, only_slots=PRESENTATION_LIVE_SLOTS | ANALYSIS_LIVE_SLOTS,
                                progress=progress)

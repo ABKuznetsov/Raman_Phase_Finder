@@ -176,9 +176,14 @@ class BandController:
 
         return detect_project_bands(self._spectrum(spectrum_id), options, self.document._generation)
 
-    def replace_detected(self, spectrum_id: str, bands: list[SpectralBand]) -> list[SpectralBand]:
-        self._spectrum(spectrum_id)
+    def replace_detected(self, spectrum_id: str, bands: list[SpectralBand], *, detection=None) -> list[SpectralBand]:
+        from vibrational_finder.profile_state import SpectrumProfileState
+
+        spectrum = self._spectrum(spectrum_id)
         replacement = [deepcopy(self._validated(band)) for band in bands]
+        if detection or spectrum_id in self.project.profile_states:
+            profile = self.project.profile_states.setdefault(spectrum_id, SpectrumProfileState(spectrum=spectrum))
+            profile.band_detection = deepcopy(detection or {})
         self.project.sample_bands[spectrum_id] = replacement
         self.document.mark_changed()
         return replacement

@@ -29,6 +29,7 @@ from .workflow import ArtifactBinding, PipelineMethodInfo, PipelinePort
 FRONTEND_SLOT = "ui.frontend"
 OPEN_PROJECT = "raman.project.open"
 SAVE_PROJECT = "raman.project.save"
+SET_PROJECT_NOTE = "raman.project.note"
 RENAME_PROJECT_ITEM = "raman.project.rename"
 DELETE_PROJECT_ITEM = "raman.project.delete"
 IMPORT_SPECTRUM = "raman.spectrum.import"
@@ -251,6 +252,7 @@ class ProjectTreeItem:
 
     target: ArtifactRef
     name: str
+    note: str = ""
 
     @property
     def deletable(self) -> bool:
@@ -438,6 +440,7 @@ class FrontendView:
     selected_band: ArtifactRef | None = None
     band_card: BandCardView | None = None
     needs_save_on_close: bool = False
+    map_series: tuple[tuple[str, str, int, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,8 +481,9 @@ class FrontendCommand:
     Fetch only accepts a candidate from the current search result. Export
     also accepts the last card created or imported by this session.
     Custom formats are selected by suffix from the current format listing.
-    MAINTAIN_SOURCE with operation="install_zip" takes the RRUFF source ID,
+    MAINTAIN_SOURCE with operation="install_zip" takes the RRUFF, ROD, WURM or Oulu CRD source ID,
     a package key and one local ZIP file in selected_paths.
+    Use "install_rds" with OpenSpecy, its package key and one local RDS file.
     MAINTAIN_SOURCE with operation="download_collections" takes one or more
     listed built-in source IDs as true flags (rruff, rod), without a single
     reference_source_id. Cancellation applies to the whole selection.
@@ -583,7 +587,7 @@ class MapControl:
 @dataclass(frozen=True, slots=True)
 class MapScreenSpec:
     rows: tuple[tuple[MapControl, ...], ...]
-    title: str = "Raman maps (2D)"
+    title: str = "Raman maps (2D/3D)"
     size: tuple[int, int] = (1040, 620)
     poll_ms: int = 35
     calibration: tuple[tuple[str, str], ...] = (

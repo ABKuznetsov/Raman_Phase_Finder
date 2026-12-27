@@ -1,4 +1,4 @@
-"""Calibrated 2D Raman maps. A block never spans rows or splits a spectrum."""
+"""Calibrated Raman maps and XY slices of spectral volumes. A block never spans rows or splits a spectrum."""
 from __future__ import annotations
 
 from array import array
@@ -46,10 +46,10 @@ def _check_data(shape, dtype):
 def inspect_map(path):
     try:
         with Path(path).open("rb") as stream:
-            shape, dtype = _read_npy_header(stream, 3)
+            shape, dtype = _read_npy_header(stream, None)
     except ImportError as exc:
         raise ValueError("NumPy is needed to import NPY maps.") from exc
-    _check_data(shape, dtype)
+    _check_data((prod(shape[:-2]), *shape[-2:]), dtype)
     return shape, dtype
 
 
@@ -87,6 +87,22 @@ def _validate_axes(axis, count, pitch):
         raise ValueError("Enter positive X and Y steps or leave both empty for pixels.")
 
 
+def map_series(layers):
+    """Stable tree identities independent of spectrum ordering."""
+    return tuple((layer.data.uid, layer.data.name, len(layer.data.depths), layer.series) for layer in layers)
+
+
+def map_groups(entries):
+    groups = {}
+    for index, (uid, name, depth, *extra) in enumerate(entries):
+        label = "3D map series" if depth else "2D map series"
+        if extra and extra[0]:
+            label = "2D · " + extra[0]
+        groups.setdefault(label, []).append((index, uid, name))
+    for label in sorted(groups, key=lambda x: x=="3D map series"):
+        yield label, groups[label]
+
+
 class _Scratch:
     """An unsaved import is private and independent of the selected NPY file."""
     def __init__(self):
@@ -110,23 +126,46 @@ class MapData:
     pitch: tuple[float, float] | None
     keys: tuple[str, ...] = field(repr=False)
     source: Path | _Scratch = field(repr=False, compare=False)
+    depths: tuple[float, ...] = ()
+    plane: int = 0
+    section: tuple = ()  # source revision, origin XYZ, U/V steps and valid row spans
     step: int = field(init=False)
     revision: str = field(init=False)
 
     def __post_init__(self):
         rows, columns, channels = self.shape
-        step = _check_data(self.shape, self.dtype)
+        count = len(self.depths) or 1
+        if (type(self.plane) is not int or not 0 <= self.plane < count or
+                self.depths and (count < 2 or not _numbers(self.depths) or
+                                 any(a >= b for a, b in zip(self.depths, self.depths[1:])))):
+            raise ValueError("Invalid Z axis.")
+        step = _check_data((rows * count, columns, channels), self.dtype)
         if (not isinstance(self.uid, str) or not re.fullmatch("[0-9a-f]{32}", self.uid)
                 or not isinstance(self.name, str) or not self.name or len(self.name) > 1024
-                or len(self.keys) != rows * ((columns + step - 1) // step)
+                or len(self.keys) != count * rows * ((columns + step - 1) // step)
                 or any(not isinstance(key, str) or not _DIGEST.fullmatch(key) for key in self.keys)):
             raise ValueError("Invalid Raman map index.")
+        if self.section:
+            source, origin, du, dv, spans = self.section
+            if (self.depths or not _DIGEST.fullmatch(source)
+                    or any(len(vec) != 3 or not _numbers(vec) for vec in (origin, du, dv))
+                    or len(spans) != rows or any(type(a) is not int or type(b) is not int or
+                                                 not 0 <= a <= b <= columns for a, b in spans)
+                    or not any(a < b for a, b in spans)):
+                raise ValueError("Invalid section geometry.")
         _validate_axes(self.axis, channels, self.pitch)
         object.__setattr__(self, "step", step)
         object.__setattr__(self, "revision", sha256(self.encode()).hexdigest())
 
     def encode(self):
-        return json.dumps([1, self.uid, self.name, self.shape, self.dtype, self.axis, self.pitch, self.keys],
+        fields = [1, self.uid, self.name, self.shape, self.dtype, self.axis, self.pitch, self.keys]
+        if self.depths:
+            fields[0] = 2
+            fields.append(self.depths)
+        if self.section:
+            fields[0] = 3
+            fields.append(self.section)
+        return json.dumps(fields,
                           ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
     def validate_box(self, box):
@@ -134,6 +173,12 @@ class MapData:
         if (len(box) != 4 or any(type(i) is not int for i in box)
                 or not 0 <= box[0] < box[2] <= cols or not 0 <= box[1] < box[3] <= rows):
             raise ValueError("Select a rectangle inside the map.")
+
+    def valid_count(self, box):
+        x, y, right, bottom = box
+        if not self.section:
+            return (right-x)*(bottom-y)
+        return sum(max(0, min(right, b)-max(x, a)) for a, b in self.section[-1][y:bottom])
 
     def channels(self, band):
         if len(band) != 2 or not _numbers(band) or band[0] > band[1]:
@@ -143,24 +188,38 @@ class MapData:
             raise ValueError("The interval contains no measured channels.")
         return slice(selected[0], selected[-1] + 1)
 
-    def blocks(self, box):
+    @property
+    def caption(self):
+        return f"{self.name} · Z {self.depths[self.plane]:g} µm" if self.depths else self.name
+
+    @property
+    def grid_shape(self):
+        return (len(self.depths), *self.shape) if self.depths else self.shape
+
+    def all_blocks(self):
+        for plane in range(len(self.depths) or 1):
+            yield from self.blocks(self.extent, plane=plane)
+
+    def reader(self):
+        if isinstance(self.source, Path) and self.source.suffix.lower() == ".scp":
+            from vibrational_finder.io.core_project import map_blocks
+            return map_blocks(self)
+        return _source(self.source)
+
+    def blocks(self, box, *, plane=None):
         self.validate_box(box)
         x0, y0, x1, y1 = box
         _, cols, channels = self.shape
         stride = channels * _FORMATS[self.dtype][1]
         per_row = (cols + self.step - 1) // self.step
-        if isinstance(self.source, Path) and self.source.suffix.lower() == ".scp":
-            from vibrational_finder.io.core_project import map_blocks
-            source = map_blocks(self)
-        else:
-            source = _source(self.source)
-        with source as read:
+        with self.reader() as read:
+            offset = (self.plane if plane is None else plane) * self.shape[0]
             for y in range(y0, y1):
                 for left in range(x0 // self.step * self.step, x1, self.step):
                     checkpoint()
-                    key = self.keys[y * per_row + left // self.step]
+                    key = self.keys[(offset + y) * per_row + left // self.step]
                     count = min(self.step, cols - left)
-                    payload = read(key, (y * cols + left) * stride, count * stride)
+                    payload = read(key, ((offset + y) * cols + left) * stride, count * stride)
                     if len(payload) != count * stride:
                         raise ValueError("Invalid Raman map block.")
                     yield y, left, count, key, payload
@@ -192,10 +251,18 @@ class MapLayer:
     box: Box
     # Saved layers keep only the key. A recomputed image is staged until Save.
     image: bytes | str = field(repr=False)
+    markers: tuple = ()
+    series: str = ""
 
     def __post_init__(self):
+        if not isinstance(self.series, str) or len(self.series)>128 or (self.series and self.data.depths):
+            raise ValueError("Invalid map series.")
         self.data.validate_box(self.box)
         self.data.channels(self.band)
+        if self.markers and (len(self.markers)!=3 or any(
+                type(i) is not int or not -1 <= i < len(self.data.axis) or not _numbers((lo,hi))
+                or hi < lo or not isinstance(label,str) or len(label)>1024 for i,lo,hi,label in self.markers)):
+            raise ValueError("Invalid RGB markers.")
         if isinstance(self.image, str):
             if not isinstance(self.data.source, Path) or not _DIGEST.fullmatch(self.image):
                 raise ValueError("Invalid Raman map image.")
@@ -220,39 +287,47 @@ class MapLayer:
         return self
 
 
-def import_map(path, axis, pitch=None):
+def import_map(path, axis, pitch=None, *, dz=None):
     path = Path(path)
     with path.open("rb") as src:
-        return read_map_stream(path.name, src, axis, pitch)
+        return read_map_stream(path.name, src, axis, pitch, dz=dz)
 
 
-def read_map_stream(name, src, axis, pitch=None):
+def read_map_stream(name, src, axis, pitch=None, *, dz=None):
     """Decode a regular NPY stream using the same checks for imports and plugins."""
     import numpy as np
     scratch = _Scratch()
     try:
-        shape, dtype = _read_npy_header(src, 3)
-        step = _check_data(shape, dtype)
+        grid, dtype = _read_npy_header(src, 4 if dz is not None else 3)
+        shape = grid[-3:]
         rows, cols, channels = shape
+        total_rows = prod(grid[:-2])
+        step = _check_data((total_rows, cols, channels), dtype)
+        depths = ()
+        if dz is not None:
+            if not isfinite(dz) or dz <= 0 or grid[0] < 2:
+                raise ValueError("A volume requires at least two slices and a positive Z step.")
+            depths = tuple(i * dz for i in range(grid[0]))
         _validate_axes(axis, channels, pitch)
         size = _FORMATS[dtype][1] * channels
         keys = []
         pixels = np.empty(rows * cols, dtype="<f8")
         start = 0
-        for block in iter_npy_blocks(src, rows, cols, size, step):
+        for block in iter_npy_blocks(src, total_rows, cols, size, step):
             values = np.frombuffer(block, "<" + _FORMATS[dtype][0]).reshape(-1, channels)
             if not np.isfinite(values).all():
                 raise ValueError("Raman map contains non-finite intensities.")
             scratch.file.write(block)
             keys.append(sha256(block).hexdigest())
             stop = start + len(values)
-            pixels[start:stop] = values.mean(axis=1, dtype=np.float64)
-            report_task_progress(stop, len(pixels), "Importing Raman map…")
+            if start < len(pixels):
+                pixels[start:stop] = values.mean(axis=1, dtype=np.float64)
+            report_task_progress(stop, total_rows * cols, "Importing Raman map…")
             start = stop
         scratch.file.flush()
         if not np.isfinite(pixels).all():
             raise ValueError("Raman map contains non-finite intensities.")
-        data = MapData(uuid4().hex, name, shape, dtype, tuple(axis), pitch, tuple(keys), scratch)
+        data = MapData(uuid4().hex, name, shape, dtype, tuple(axis), pitch, tuple(keys), scratch, depths)
         return MapLayer(data, (min(axis), max(axis)), (0, 0, 1, 1), pixels.tobytes())
     except BaseException:
         scratch.file.close()
@@ -266,7 +341,7 @@ def _unpack(raw, code):
     return values
 
 
-def _compute(data, box, band=None):
+def _compute(data, box, band=None, *, plane=None):
     """At most one row-local block and one float64 accumulator per operation."""
     try:
         import numpy as np
@@ -275,11 +350,18 @@ def _compute(data, box, band=None):
     _, columns, n = data.shape
     x0, y0, x1, y1 = box
     channel = data.channels(band) if band is not None else None
-    count = (x1 - x0) * (y1 - y0)
+    count = (x1-x0)*(y1-y0) if channel else data.valid_count(box)
+    if not count:
+        raise ValueError("The selection is outside the scan.")
     length = count if channel else n
     result = np.zeros(length, dtype="<f8") if np is not None else array("d", [0.]) * length
-    for row, left, width, _, raw in data.blocks(box):
+    for row, left, width, _, raw in data.blocks(box, plane=plane):
         a, b = max(0, x0 - left), min(width, x1 - left)
+        if data.section and not channel:
+            first, last = data.section[-1][row]
+            a, b = max(a, first-left), min(b, last-left)
+            if a >= b:
+                continue
         if np is not None:
             block = np.frombuffer(raw, "<" + _FORMATS[data.dtype][0]).reshape(width, n)
             if channel:
@@ -307,11 +389,11 @@ def _compute(data, box, band=None):
     return tuple(float(value) / count for value in result)
 
 
-def intensity_image(data, band):
+def intensity_image(data, band, *, plane=None):
     """Mean of the sampled channels inside the closed interval, in original intensity units."""
-    return _compute(data, data.extent, band)
+    return _compute(data, data.extent, band, plane=plane)
 
 
-def mean_spectrum(data, box):
+def mean_spectrum(data, box, *, plane=None):
     data.validate_box(box)
-    return _compute(data, box)
+    return _compute(data, box, plane=plane)

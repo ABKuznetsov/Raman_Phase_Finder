@@ -48,7 +48,7 @@ MENUS = (
         MenuEntry(Command.PROJECT_SAVE, "Save project", shortcut="S"),
         MenuEntry(Command.PROJECT_SAVE_AS, "Save project as…", shortcut="Shift+S"),
         MenuEntry(Command.IMPORT_SPECTRUM, "Import data…", shortcut="I"),
-        MenuEntry(Command.RAMAN_MAPS, "Raman maps (2D)…"),
+        MenuEntry(Command.RAMAN_MAPS, "Raman maps (2D/3D)…"),
         MenuEntry(Command.IMPORT_FOLDER, "Import folder…"),
         MenuEntry(Command.EXPORT_FIGURE, "Export publication figure…"),
     )),

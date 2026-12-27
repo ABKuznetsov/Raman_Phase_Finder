@@ -12,10 +12,11 @@ import zipfile
 from vibrational_finder.core.cache import app_cache_dir
 from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, SignalKind
-from vibrational_finder.models import CompoundCandidate, ReferenceBandSet, ReferenceSpectrum, SpectralBand
+from vibrational_finder.models import CompoundCandidate, ReferenceSpectrum, SpectralBand
+from vibrational_finder.services.library_index import IndexedLibrary
 from vibrational_finder.services.reference_cache import ReferenceSpectrumCache
-from vibrational_finder.services.source_packages import staged_download
-from vibrational_finder.cancellation import JobCancelled, checkpoint
+from vibrational_finder.services.source_packages import ResearchPackage, same_archive, staged_download
+from vibrational_finder.cancellation import checkpoint
 
 
 ROD_BASE_URL = "https://solsa.crystallography.net/rod"
@@ -32,7 +33,7 @@ class RodArchiveInfo:
         return self.path.exists()
 
 
-class RodSource:
+class RodSource(IndexedLibrary):
     band_recipe_version = ROD_BAND_RECIPE_VERSION
     """Download and index the CC0 Raman Open Database archive."""
 
@@ -44,7 +45,7 @@ class RodSource:
         self.cache_root = Path(cache_root) if cache_root is not None else app_cache_dir() / "rod"
         self._read_only = read_only
         self.archive = RodArchiveInfo(self.cache_root / "rod_all.zip")
-        self.reference_cache = ReferenceSpectrumCache(self.cache_root, read_only=read_only)
+        self.reference_cache = ReferenceSpectrumCache(self.cache_root, read_only=read_only, native=True)
         self._records: list[CandidateRecord] = []
         self._member_by_record_key: dict[str, str] = {}
         if not read_only:
@@ -54,14 +55,27 @@ class RodSource:
         if self._read_only:
             raise PermissionError("The ROD cache is read-only.")
 
+    def available_archives(self):
+        return [ResearchPackage("all", "ROD", ROD_BASE_URL, self.archive.path)]
+
+    def install_archive(self, key, path):
+        self._require_writable_cache()
+        if key != "all" or Path(path).suffix.lower() != ".zip":
+            raise ValueError("Invalid ROD archive.")
+        with Path(path).open("rb") as stream:
+            return self._install(stream)
+
     def download_archive(
         self,
+        key="all",
         *,
         include_duplicates: bool = True,
         include_theoretical: bool = True,
         include_errors: bool = False,
     ) -> Path:
         self._require_writable_cache()
+        if key != "all":
+            raise ValueError("Unknown ROD package.")
         payload = {"id": "%", "submit": "Search"}
         if include_duplicates:
             payload["include_duplicates"] = "1"
@@ -83,11 +97,42 @@ class RodSource:
             raise RuntimeError("ROD search did not return a downloadable result session.")
 
         archive_url = f"{ROD_SEARCH_URL}?format=zip&CODSESSION={quote(match.group(1))}"
-        target = self.archive.path
         with opener.open(archive_url, timeout=300) as response:
-            with staged_download(target, response) as temporary, zipfile.ZipFile(temporary) as archive:
-                if not any(name.lower().endswith(".rod") for name in archive.namelist()):
-                    raise RuntimeError("Downloaded ROD archive contains no .rod spectra.")
+            return self._install(response)
+
+    def _install(self, response):
+        from tempfile import TemporaryDirectory
+        target = self.archive.path
+        invalid = "Invalid ROD archive."
+        with TemporaryDirectory(dir=target.parent) as folder:
+            staged = Path(folder) / target.name
+            try:
+                with staged_download(staged, response) as temporary, zipfile.ZipFile(temporary) as archive:
+                    members = archive.infolist()
+                    if (len(members) > 100000 or sum(m.file_size for m in members) > 8 * 1024**3
+                            or len(set(archive.namelist())) != len(members)):
+                        raise ValueError(invalid)
+                    readable = False
+                    for member in members:
+                        checkpoint()
+                        if not member.filename.lower().endswith(".rod"):
+                            continue
+                        if member.file_size > 16 * 1024**2 or member.flag_bits & 1:
+                            raise ValueError(invalid)
+                        data = archive.read(member)
+                        if not readable:
+                            try:
+                                self._spectrum_xy(data.decode("utf-8", errors="replace"))
+                            except ValueError:
+                                continue
+                            readable = True
+                    if not readable:
+                        raise ValueError(invalid)
+            except zipfile.BadZipFile as exc:
+                raise ValueError(invalid) from exc
+            if self._records and same_archive(staged, target):
+                return target
+            staged.replace(target)
         self.refresh_index(force=True)
         return target
 
@@ -193,95 +238,10 @@ class RodSource:
             return None
         return self.archive.path
 
-    def load_shortlist_profiles(self, records):
-        from vibrational_finder.cancellation import checkpoint
-        loaded = {}
-        if not records or self.profile_archive(records[0]) is None:
-            return loaded
-        bands = self.reference_cache.load_band_sets([r.key for r in records], ROD_BAND_RECIPE_VERSION)
-        with zipfile.ZipFile(self.archive.path) as archive:
-            for record in records:
-                checkpoint()
-                if record.source != self.name:
-                    continue
-                member = self._member_by_record_key.get(record.key) or record.metadata.get("member")
-                if not member:
-                    continue
-                try:
-                    x, y = self._spectrum_xy(archive.read(member).decode("utf-8", errors="replace"))
-                except (KeyError, ValueError, zipfile.BadZipFile):
-                    continue
-                loaded[record.key] = ReferenceSpectrum(
-                    x=x, y=y, kind=SignalKind.RAMAN, name=record.name,
-                    source_path=f"{self.archive.path}:{member}", record=record, band_set=bands.get(record.key))
-        return loaded
-
-    def build_band_index(self) -> tuple[int, int]:
-        self._require_writable_cache()
-        from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
-        from vibrational_finder.preprocessing import PreprocessingOptions, preprocess_spectrum
-
-        indexed_keys = self.reference_cache.indexed_band_keys(self.name, ROD_BAND_RECIPE_VERSION)
-        indexed = 0
-        skipped = 0
-        pending: list[tuple[str, ReferenceBandSet]] = []
-        preprocessing_options = PreprocessingOptions(
-            baseline_method="arpls",
-            smoothing_window=7,
-            smoothing_method="savgol",
-            despike=True,
-            normalize="max",
-        )
-        detection_options = BandDetectionOptions(
-            min_prominence=0.04,
-            min_distance_cm1=8.0,
-            max_bands=80,
-            backend="auto",
-            fit_peaks=False,
-        )
-        for record in self._records:
-            if record.key in indexed_keys:
-                continue
-            checkpoint()
-            try:
-                reference = self.load_spectrum(record)
-                processed = preprocess_spectrum(reference, preprocessing_options)
-                band_set = extract_reference_band_set(
-                    processed,
-                    detection_options,
-                    origin=str(record.metadata.get("determination_method") or "experimental"),
-                )
-                band_set.processing_recipe.update(
-                    {
-                        "baseline_method": "arpls",
-                        "smoothing_method": "savgol",
-                        "smoothing_window": 7,
-                        "despike": True,
-                        "normalization": "max",
-                    }
-                )
-                if not band_set.bands:
-                    skipped += 1
-                    continue
-                pending.append((record.key, band_set))
-                if len(pending) >= 100:
-                    self.reference_cache.upsert_band_sets(pending, ROD_BAND_RECIPE_VERSION)
-                    pending.clear()
-                indexed += 1
-            except JobCancelled:
-                raise
-            except Exception:
-                skipped += 1
-        if pending:
-            self.reference_cache.upsert_band_sets(pending, ROD_BAND_RECIPE_VERSION)
-        return indexed, skipped
-
-    def indexed_band_count(self) -> int:
-        return self.reference_cache.indexed_band_reference_count(self.name, ROD_BAND_RECIPE_VERSION)
-
-    def clear_band_index(self) -> None:
-        self._require_writable_cache()
-        self.reference_cache.clear_band_index(self.name)
+    def _decode_member(self, archive, record, *, arrays):
+        member = self._member_by_record_key.get(record.key) or record.metadata.get("member", "")
+        x, y = self._spectrum_xy(archive.read(member).decode("utf-8", errors="replace"))
+        return member, x, y
 
     def load_candidates(
         self,

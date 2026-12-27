@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor
 from vibrational_finder.interface_model.language import tr
 from vibrational_finder.models import ObservedSpectrum
 from vibrational_finder.plot_export.metadata import CanvasLayer, canvas_item_tag, tag_canvas_item
-from vibrational_finder.plot_legends import LegendSpectrum, LegendTrace, LegendViewport, build_plot_legends, legend_box
+from vibrational_finder.plot_legends import LegendSpectrum, LegendTrace, LegendViewport, build_plot_legends, legend_box, with_mode_key
 from vibrational_finder.plugin_api.common import ArtifactRef
 from vibrational_finder.plugin_api.plot_legends import PhaseLegendEntry
 
@@ -167,6 +167,9 @@ class _LegendLayer:
             inputs.append(LegendSpectrum(spectrum.id, spectrum.name, color, trace is not None))
         legends = build_plot_legends(inputs, phases_by_spectrum, settings, multi=multi,
                                      independent_entries=independent_entries)
+        annotations = (item._band_annotation for item in self.plot.plotItem.items
+                       if getattr(item, "_band_annotation", None) is not None and canvas_item_tag(item).exportable)
+        legends = with_mode_key(legends, annotations, settings)
         if not legends:
             return
 
@@ -183,10 +186,14 @@ class _LegendLayer:
 
         for legend in legends:
             rows = [f'<span style="color:{legend.color}; font-weight:600;">{escape(legend.title)}</span>'] if legend.title else []
+            if rows and legend.symbols:
+                rows[0] += "  " + " ".join(f'<span style="color:{escape(c)};">●</span>' for c, _ in legend.symbols)
             drag = None if on_move is None else lambda x, y, target=legend.target: self._move(target, x, y, on_move)
             item = _LegendText(rows, legend.phases, legend.color, font_size=font_size, text_color=text_color,
                                anchor=legend.anchor, on_move=drag)
             object_id = "common-phase-legend" if legend.spectrum_id is None else f"spectrum-legend-{legend.spectrum_id}"
+            if legend.target.id == "modes":
+                object_id = "mode-legend"
             tag_canvas_item(item, layer=CanvasLayer.LEGEND, owner_id=legend.spectrum_id, object_id=object_id)
             self.items[legend.target] = (item, legend)
             self.plot.addItem(item, ignoreBounds=True)

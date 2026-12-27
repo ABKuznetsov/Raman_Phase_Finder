@@ -134,6 +134,8 @@ class AnalysisSidebar(ttk.Frame):
         self.accepted_menu = tk.Menu(self.accepted, tearoff=False)
         self.remove = caption(ttk.Button(page, command=self._remove), PHASE_ACTIONS[REMOVE_PHASE].label)
         self.accepted.pack(fill="both", expand=True)
+        from .score_tips import ScoreTips
+        self.score_tips = ScoreTips(self.accepted, self._phase_rows)
         self.accepted.bind("<<TreeviewSelect>>", lambda _: self._set_remove())
         self.accepted.bind("<Delete>", lambda _: self.remove.invoke())
         self.accepted.bind("<Double-Button-1>", self._edit_color_cell)
@@ -222,6 +224,7 @@ class AnalysisSidebar(ttk.Frame):
     def _render_accepted(self, table):
         tree = self.accepted
         selected, focused = tree.selection(), tree.focus()
+        self.score_tips.hide()
         self._phase_rows.clear()
         tree.delete(*tree.get_children())
         self._phase_colors.clear()

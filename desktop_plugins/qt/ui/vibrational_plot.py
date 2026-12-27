@@ -9,12 +9,12 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QLayout, QVBoxLayout, QWidget
 
 from vibrational_finder.band_plot import (
-    BAND_LINE, PlotBandDrag, band_plot_menu, label_priority, measured_band_hit, place_band_label,
+    BAND_LINE, PlotBandDrag, band_plot_menu, layout_labels, measured_band_hit,
 )
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.core.phase_fit import FittedBand
 from vibrational_finder.interface_model.plot_navigation import (
-    EMPTY_X, PanGesture, PlotNavigation, full_view, full_x_range, merge_limits, pointer_fraction,
+    EMPTY_X, PanGesture, PlotNavigation, ZoomGesture, full_view, full_x_range, merge_limits, pointer_fraction,
 )
 from vibrational_finder.interface_model.reference_browsing import REFERENCE_PREVIEW_COLOR, reference_preview_y
 from vibrational_finder.models import ObservedSpectrum, SpectralBand, VibrationalMatchResult
@@ -61,7 +61,13 @@ class VibrationalViewBox(pg.ViewBox):
         self.full_range_callback = None
         self._spectrum_x_limits = None
         self._navigation = PlotNavigation()
-        self._pan_gesture = None
+        self._gesture = None
+        self.pan_on_press = False
+
+    def _cancel_navigation(self):
+        if isinstance(self._gesture, ZoomGesture):
+            self.rbScaleBox.hide()
+        self._gesture = None
 
     @property
     def navigation_range(self):
@@ -72,14 +78,14 @@ class VibrationalViewBox(pg.ViewBox):
         if self._spectrum_x_limits == limits:
             return False
         self._spectrum_x_limits = limits
-        self._pan_gesture = None
+        self._cancel_navigation()
         self.setLimits(xMin=limits[0], xMax=limits[1], minXRange=(limits[1] - limits[0]) * 1e-8)
         return True
 
     def update_navigation(self, y_extent, *, previous=None, x_only=False):
         navigation = PlotNavigation(full_view(self._spectrum_x_limits, y_extent))
         if self._navigation != navigation or previous is None:
-            self._pan_gesture = None
+            self._cancel_navigation()
             self._navigation = navigation
         view = navigation.full if previous is None else navigation.retain(previous, x_only=x_only)
         self._set_navigation_view(view)
@@ -126,19 +132,33 @@ class VibrationalViewBox(pg.ViewBox):
             event.accept()
             return
         if event.isStart():
+            self._cancel_navigation()
             point = event.buttonDownScenePos()
             origin = point.x(), point.y()
             left, top, right, bottom = box = self._scene_bounds()
             if pointer_fraction(origin, box) is not None:
-                self._pan_gesture = PanGesture(self._canvas_view(), origin, (right - left, bottom - top))
+                if axis is not None or self.pan_on_press:
+                    self._gesture = PanGesture(self._canvas_view(), origin, (right-left, bottom-top))
+                else:
+                    self._gesture = ZoomGesture(self._canvas_view(), origin, box)
         event.accept()
-        if self._pan_gesture is not None:
-            position = event.scenePos()
-            self._set_navigation_view(self._pan_gesture.range_at(
-                (position.x(), position.y()), self._navigation.full,
-            ))
+        gesture = self._gesture
+        if gesture is None:
+            return
+        position = event.scenePos().toTuple()
+        if isinstance(gesture, ZoomGesture) and not event.isFinish():
+            rect = gesture.rectangle(position)
+            if rect is None:
+                self.rbScaleBox.hide()
+            else:
+                x0, y0, x1, y1 = rect
+                self.rbScaleBox.setPen(pg.mkPen("#2168bc", width=1.5))
+                self.rbScaleBox.setBrush(pg.mkBrush(33, 104, 188, 42))
+                self.updateScaleBox(self.mapFromScene(QPointF(x0, y0)), self.mapFromScene(QPointF(x1, y1)))
+            return
         if event.isFinish():
-            self._pan_gesture = None
+            self._cancel_navigation()
+        self._set_navigation_view(gesture.range_at(position, self._navigation.full))
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -148,7 +168,7 @@ class VibrationalViewBox(pg.ViewBox):
         event.accept()
 
     def fit_spectrum(self) -> None:
-        self._pan_gesture = None
+        self._cancel_navigation()
         if self.full_range_callback is not None:
             self.full_range_callback()
         else:
@@ -271,20 +291,46 @@ class VibrationalPlotWidget(pg.PlotWidget):
                                         pixels=(pixels.x(), pixels.y()), angles=(angles.x(), angles.y()))
         event.accept()
 
+    def event(self, event) -> bool:
+        # On macOS gestures may arrive on the scroll area instead of the viewport.
+        if event.type() == QEvent.Type.NativeGesture and self._native_gesture(event):
+            return True
+        return super().event(event)
+
     def viewportEvent(self, event) -> bool:
-        if event.type() == QEvent.Type.NativeGesture:
-            gesture = event.gestureType()
-            kind = Qt.NativeGestureType
-            if gesture == kind.ZoomNativeGesture:
-                if event.value() > -1:
-                    self.getViewBox().navigate_pinch(self._scene_position(event), 1 / (1 + event.value()))
-            elif gesture == kind.SmartZoomNativeGesture:
-                self.getViewBox().fit_spectrum()
-            elif gesture not in (kind.BeginNativeGesture, kind.EndNativeGesture):
-                return super().viewportEvent(event)
-            event.accept()
+        if event.type() == QEvent.Type.NativeGesture and self._native_gesture(event):
             return True
         return super().viewportEvent(event)
+
+    def _native_gesture(self, event) -> bool:
+        gesture = event.gestureType()
+        kind = Qt.NativeGestureType
+        view = self.getViewBox()
+        if gesture == kind.ZoomNativeGesture:
+            if event.value() > -1:
+                view.navigate_pinch(self._scene_position(event), 1 / (1 + event.value()))
+        elif gesture == kind.SmartZoomNativeGesture:
+            if event.value() > 0:
+                view.navigate_pinch(self._scene_position(event), .5)
+            else:
+                view.fit_spectrum()
+        elif gesture not in (kind.BeginNativeGesture, kind.EndNativeGesture):
+            return False
+        event.accept()
+        return True
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.getViewBox().pan_on_press = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        view = self.getViewBox()
+        if event.button() == Qt.MouseButton.LeftButton and view.sceneBoundingRect().contains(self._scene_position(event)):
+            view.fit_spectrum()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         super().mouseReleaseEvent(event)
@@ -432,15 +478,29 @@ def layout_band_annotations(plot) -> None:
             box = item.sceneBoundingRect()
             occupied.append((box.left(), box.top(), box.right(), box.bottom()))
         elif (label := getattr(item, "_band_annotation", None)) is not None:
-            labels.append((not label.selected, label_priority(label.kind), not tag.exportable, label.x, item))
-    for *_, item in sorted(labels, key=lambda entry: entry[:-1]):
-        point = view.mapViewToScene(item.pos())
-        placed = place_band_label((point.x(), point.y()), item.textItem.boundingRect().size().toTuple(),
-                                  item._band_annotation.anchor_y, bounds, occupied)
-        if placed is not None:
-            item.setAnchor((.5, placed[1]))
-        if item.isVisible() != (placed is not None):
-            item.setVisible(placed is not None)
+            point = view.mapViewToScene(item.pos())
+            labels.append((item, label, point.x(), point.y()))
+    if not labels:
+        return
+    from vibrational_finder.plot_settings import finder_plot_defaults
+    settings = getattr(plot, "label_settings", None) or finder_plot_defaults()
+
+    def measure(item, text):
+        if item.toPlainText() != text:
+            item.setText(text)
+        return item.textItem.boundingRect().size().toTuple()
+
+    visible = set()
+    for item, key, text, details, (a, b, c, d), (x, y) in layout_labels(labels, settings, bounds, occupied, measure):
+        visible.add(item)
+        item.setToolTip(details)
+        item.label_key, item.settings = key, settings
+        item.commit = getattr(plot, "on_label_edit", None) if canvas_item_tag(item).exportable else None
+        item.offset = ((a+c-2*x)/(2*(d-b)), (b+d-2*y)/(2*(d-b)))
+        item.setAnchor(((x-a)/(c-a), (y-b)/(d-b)))
+    for item, *_ in labels:
+        if item.isVisible() != (item in visible):
+            item.setVisible(item in visible)
 
 
 def show_subtraction_layers(
@@ -550,6 +610,7 @@ def show_reference_layers(
     show_bands: bool = True,
     show_peak_markers: bool = False,
     show_reference_ticks: bool = False,
+    show_positions: bool = False,
     show_mode_labels: bool = False,
     show_assignment_labels: bool = False,
     display_offset: float = 0.0,
@@ -575,7 +636,7 @@ def show_reference_layers(
         results, visible_keys, colors, residual_bands=residual_bands, observed=observed, preview_key=preview_key,
         preserve_view=preserve_view and not standalone, show_profiles=show_profiles, show_preview_profile=show_preview_profile,
         show_bands=show_bands, show_peak_markers=show_peak_markers, show_reference_ticks=show_reference_ticks,
-        show_mode_labels=show_mode_labels, show_assignment_labels=show_assignment_labels, display_offset=display_offset,
+        show_positions=show_positions, show_mode_labels=show_mode_labels, show_assignment_labels=show_assignment_labels, display_offset=display_offset,
         fit_markers=fit_markers or standalone, observed_bands=observed_bands, relative_reference_profiles=relative_reference_profiles,
         residual_owner=str(getattr(plot, "_vibrational_spectrum_id", None) or "residual"),
     )

@@ -87,6 +87,9 @@ def _fields(draft, fields, values):
             reader = control.toPlainText
         else:
             control = QLineEdit(value)
+            if field.key in {"name", "formula", "alternative_name", "mode", "symmetry", "assignment", "x_unit", "y_unit"}:
+                from .label_input import enable_indices
+                enable_indices(control)
             reader = control.text
         control.setObjectName(field.key)
         readers[field.key] = reader

@@ -212,10 +212,14 @@ class PluginPresentationActionsMixin:
             panel, actions = signature
             if key not in self._plugin_tabs and actions:
                 page = QScrollArea()
+                page.setObjectName("processingScroll")
+                page.viewport().setObjectName("processingViewport")
+                page.viewport().setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
                 page.setWidgetResizable(True)
                 page.setWidget(self._make_plugin_panel(key))
                 page.widget().rowPicked.connect(self._select_plugin_point)
-                self.right_tabs.addTab(page, panel.title.replace("&", "&&"))
+                index = self.right_tabs.addTab(page, panel.title.replace("&", "&&"))
+                self.right_tabs.setTabToolTip(index, panel.title)
                 self._plugin_tabs[key] = page, signature
 
     def _make_plugin_panel(self, panel_id: str, *, close=None, workspace_id: str | None = None) -> PluginPanelView:

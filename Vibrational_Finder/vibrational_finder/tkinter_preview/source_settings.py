@@ -115,6 +115,7 @@ class SourceSettingsWindow(tk.Toplevel):
         self._selection = None
         self._package_by_source = {}
         self._jobs = set()
+        self._progress = None
         self._download = None
         self.title(tr("Spectroscopy databases"))
         self.geometry("900x550")
@@ -133,7 +134,7 @@ class SourceSettingsWindow(tk.Toplevel):
         self.refresh_button = caption(ttk.Button(bar, command=self.refresh), "Refresh")
         self.refresh_button.pack(side="right")
         self.filter = ttk.Combobox(bar, state="readonly", width=16)
-        choices(self.filter, ("All sources", "Built-in", "Plugins", "My sources"))
+        choices(self.filter, ("Main databases", "Built-in", "Plugins", "My sources"))
         self.filter.current(0)
         self.filter.pack(side="right", padx=5)
         self.filter.bind("<<ComboboxSelected>>", lambda _: self._render_table())
@@ -187,8 +188,41 @@ class SourceSettingsWindow(tk.Toplevel):
         if self.desktop._submit(action, **arguments):
             if self.desktop._last_job is not None:
                 self._jobs = {self.desktop._last_job}
+                from vibrational_finder.interface_model import database_guide as db
+                params = arguments.get("parameters", {})
+                if action == MAINTAIN_SOURCE and params.get("operation") in (
+                        "update", "install_zip", "install_rds", "build_index", db.OPERATION):
+                    self._archive_key = params.get("package") or db.SOURCES[0].package
+                    self._show_progress()
             self.desktop.refresh()
         self.status.configure(text=self.desktop.status.get())
+
+    def _show_progress(self):
+        window = self._progress = tk.Toplevel(self)
+        window.transient(self)
+        window.title(tr("Spectroscopy databases"))
+        window.protocol("WM_DELETE_WINDOW", self._cancel)
+        self._progress_label = ttk.Label(window, width=56, wraplength=420, text=tr("Preparing…"))
+        self._progress_label.pack(fill="x", padx=16, pady=12)
+        bar = ttk.Progressbar(window, mode="indeterminate")
+        bar.pack(fill="x", padx=16)
+        bar.start()
+        ttk.Button(window, text=tr("Cancel"), command=self._cancel).pack(pady=12)
+
+    def _update_progress(self, job):
+        from vibrational_finder.interface_model import database_guide as db
+        if job.status in ("running", "queued"):
+            self._progress_label.configure(text=job.message or tr(job.label))
+            return
+        self._progress.destroy()
+        self._progress = None
+        warning = db.download_warning(job.message)
+        if db.manual_download_needed(job.message):
+            if messagebox.askyesno(tr("Spectroscopy databases"), warning + "\n\n" + tr("Download in browser") + "?",
+                                   parent=self, default="no"):
+                webbrowser.open(db.rruff_url(self._archive_key))
+        elif warning:
+            messagebox.showwarning(tr("Spectroscopy databases"), warning, parent=self)
 
     def refresh(self):
         self._submit(LIST_SOURCE_SETTINGS)
@@ -271,14 +305,15 @@ class SourceSettingsWindow(tk.Toplevel):
                 return
         values = {"operation": key}
         selected = self.package.current()
-        if key in {"browser_zip", "install_zip"} and 0 <= selected < len(row.packages):
+        if key in {"browser_zip", "install_zip", "install_rds"} and 0 <= selected < len(row.packages):
             from vibrational_finder.interface_model import database_guide as db
             package = row.packages[selected].key
             if key == "browser_zip":
-                webbrowser.open(db.rruff_url(package))
+                webbrowser.open(db.archive_url(row.name, package))
                 return
-            path = filedialog.askopenfilename(parent=self, title=tr("Install from ZIP…"),
-                                              filetypes=[("ZIP", "*.zip")])
+            rds = key == "install_rds"
+            path = filedialog.askopenfilename(parent=self, title=tr("Install from RDS…" if rds else "Install from ZIP…"),
+                                              filetypes=[("RDS", "*.rds *.RDS")] if rds else [("ZIP", "*.zip")])
             if path:
                 self._submit(MAINTAIN_SOURCE, reference_source_id=row.id, paths=(path,),
                              parameters={"operation": key, "package": package})
@@ -299,9 +334,16 @@ class SourceSettingsWindow(tk.Toplevel):
         if self.view.jobs:
             self._submit(CANCEL_SOURCE_OPERATION, targets=(self.view.jobs[-1].target,))
 
+    def show_group(self, plugins):
+        if plugins or self.filter.current() == 2:
+            self.filter.current(2 if plugins else 0)
+            self._render_table()
+
     def _render_table(self):
-        mode = ("all", "builtin", "plugin", "user")[max(0, self.filter.current())]
-        visible = [row for row in self.rows.values() if mode == "all" or row.category == mode]
+        from vibrational_finder.interface_model.data_sources import source_visible
+
+        mode = ("main", "builtin", "plugin", "user")[max(0, self.filter.current())]
+        visible = [row for row in self.rows.values() if source_visible(row.category, mode)]
         self.table.delete(*self.table.get_children())
         for row in visible:
             self.table.insert("", "end", iid=row.id, values=(source_name(row.name), tr(row.status.capitalize()),
@@ -349,7 +391,7 @@ class SourceSettingsWindow(tk.Toplevel):
             self.rows = rows
             if preferred in rows:
                 self._selection = preferred
-                self.filter.current(0)
+                self.filter.current(2 if rows[preferred].category == "plugin" else 0)
             self._render_table()
         else:
             self._select()
@@ -360,5 +402,7 @@ class SourceSettingsWindow(tk.Toplevel):
         self.cancel_button.state(["!disabled" if CANCEL_SOURCE_OPERATION in actions else "disabled"])
         if view.jobs and view.jobs[-1].target in self._jobs:
             self.status.configure(text=self.desktop.status.get())
+            if self._progress is not None:
+                self._update_progress(view.jobs[-1])
         if self._download is not None:
             self.after_idle(self._start_download_if_ready)

@@ -57,9 +57,28 @@ def rruff_url(package):
     return RRUFF_RAMAN_ARCHIVES[package]
 
 
+def archive_url(name, package):
+    if name == "RRUFF":
+        return rruff_url(package)
+    if name == "OpenSpecy":
+        from vibrational_finder.plugins.bundled.raman_libraries.openspecy_source import OpenSpecyLibrarySource
+        return OpenSpecyLibrarySource.url
+    if name == "Oulu CRD":
+        from vibrational_finder.plugins.bundled.raman_libraries.oulu_source import OULU_ARCHIVE_URL
+        return OULU_ARCHIVE_URL
+    raise ValueError("No direct download.")
+
+
+EXTRA = ("OpenSpecy", "Oulu CRD", "WURM")
+
+
 def retry_message(name):
     if name == "RRUFF":
         return tr("RRUFF download failed. In Manage databases, choose RRUFF, download in browser and install the ZIP without unpacking it.")
+    if name == "ROD":
+        return tr("The ROD database is unavailable. Try again later.")
+    if name in EXTRA:
+        return tr("{name} is unavailable. Try again later or install a saved library file.").format(name=name)
     return tr(FAILED).format(name=name)
 
 
@@ -77,6 +96,70 @@ def requested_sources(parameters):
     return choices
 
 
+INDEX_FAILED = "Database saved. Indexing is incomplete. Check the scientific libraries and click Build index to resume."
+INDEXING = "Preparing for Match and Gain"
+MANUAL = "RRUFF could not be downloaded automatically. Download the archive in your browser, then choose Install from ZIP… under RRUFF. Do not unzip the file."
+
+
+def download_warning(message):
+    warnings = []
+    if manual_download_needed(message):
+        warnings.append(tr(MANUAL))
+    if retry_message("ROD") in message:
+        warnings.append(retry_message("ROD") + " " + tr("If you have a ZIP archive, choose Install from ZIP… under ROD."))
+    warnings.extend(retry_message(name) for name in EXTRA if retry_message(name) in message)
+    if tr(INDEX_FAILED) in message:
+        warnings.append(tr(INDEX_FAILED))
+    return "\n\n".join(warnings)
+
+
+def manual_download_needed(message):
+    return retry_message("RRUFF") in message
+
+
+def maintain(settings, name, operation, package, notify):
+    """Run transfer and incremental preparation in the same cancellable job."""
+    from vibrational_finder.services.source_packages import progress
+    from vibrational_finder.services.source_management import PreparedLibrary
+
+    if name not in ("RRUFF", "ROD", *EXTRA) or operation not in ("update", "install_zip", "install_rds", "build_index"):
+        return settings.operate(name, operation, package)
+
+    def report(stage, done, total):
+        if stage == "transfer":
+            label = tr("Reading RDS" if operation == "install_rds" else "Reading ZIP" if operation == "install_zip" else "Downloading")
+            detail = f"{label} · {done / 1048576:.1f} {tr('MiB')}"
+        elif stage == "records":
+            detail = tr("Downloading") + f" · {done} / {total}"
+        elif stage == "verify":
+            detail = tr("Checking archive")
+        else:
+            detail = tr(INDEXING) + (f" · {done} / {total}" if total else "…")
+        notify(f"{name} · {detail}")
+
+    token = progress.set(report)
+    try:
+        if operation == "build_index":
+            return settings.operate(name, operation, package)
+        transferred = settings.operate(name, operation, package)
+        checkpoint()
+        if isinstance(transferred, PreparedLibrary):
+            return transferred
+        if name == "WURM":
+            return PreparedLibrary(tr("Index up to date"))
+        report("index", 0, 0)
+        try:
+            indexed, skipped = settings.operate(name, "build_index")
+        except JobCancelled:
+            raise
+        except Exception:
+            return PreparedLibrary(tr(INDEX_FAILED))
+        return PreparedLibrary(tr("Indexed {indexed}, skipped {skipped}").format(indexed=indexed, skipped=skipped)
+                               if indexed or skipped else tr("Index up to date"))
+    finally:
+        progress.reset(token)
+
+
 def download_collections(settings, choices, progress):
     """One cancellable job. A failed source must not prevent other requested updates."""
     if not downloads_enabled():
@@ -85,16 +168,16 @@ def download_collections(settings, choices, progress):
     succeeded = False
     for index, item in enumerate(choices, 1):
         checkpoint()
-        progress(f"{item.name} ({index}/{len(choices)})")
+        progress(tr(DOWNLOADING).format(name=f"{item.name} ({index}/{len(choices)})"))
         try:
-            settings.operate(item.name, "update", item.package)
+            report = maintain(settings, item.name, "update", item.package, progress)
         except JobCancelled:
             raise
         except Exception:
             results.append(retry_message(item.name))
         else:
             succeeded = True
-            results.append(f"{item.name} · {tr(DONE)}")
+            results.append(f"{item.name} · {tr(DONE)} · {report.detail}")
         checkpoint()
     summary = "\n".join(results)
     if not succeeded:

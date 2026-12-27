@@ -5,9 +5,9 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import cache
+from contextlib import nullcontext
 import os
 from threading import Event
-from time import monotonic, sleep
 from typing import TypeVar
 
 from vibrational_finder.cancellation import (
@@ -59,7 +59,7 @@ def wait_for_io(ready: Event, timeout: float) -> bool:
     return owner.wait_for(ready, timeout=timeout)
 
 
-def drive_queue(drive: Callable[[], _T], stop: Event) -> _T:
+def drive_queue(drive: Callable[[], _T], stop: Event, *, on_poll=None) -> _T:
     """Lend the grant while a Core queue is driven outside a managed worker."""
     owner = _active_owner()
     if owner is None:
@@ -70,6 +70,8 @@ def drive_queue(drive: Callable[[], _T], stop: Event) -> _T:
             while not future.done():
                 checkpoint()
                 owner.wait_for(future, timeout=.05)
+                if on_poll is not None:
+                    on_poll()
             return future.result()
         finally:
             stop.set()
@@ -83,8 +85,7 @@ def run_core_task(
     checkpoint()
     require_scientific_core()
     from scientific_core.runtime.context import ExecutionContext, current_execution
-    from scientific_core import resources
-    from scientific_core.resources import Resources, ResourceBusy
+    from scientific_core.resources import Resources
     from scientific_core.sdk import Application
 
     event = current_cancel_event.get()
@@ -93,11 +94,7 @@ def run_core_task(
     def cancelled() -> bool:
         return (event is not None and event.is_set()) or (is_current is not None and not is_current())
 
-    entered = False
-
     def execute(context: ExecutionContext) -> _T:
-        nonlocal entered
-        entered = True
         owner_token = _owner.set(context if parent is None else None)
         # Core isolates child contexts. Carry only the Finder task controls.
         cancel_token = current_cancel_event.set(event)
@@ -137,45 +134,63 @@ def run_core_task(
         with Application() as app:
             group = app.resources(resource_host())
             request = Resources(slots=1, memory_bytes=min(group.limits.memory_bytes, memory_bytes))
-            if hasattr(resources, "AdmissionTimeout"):
-                # Since b6 the machine budget can keep our place in the queue.
-                # This timeout only bounds admission, never the numerical work.
-                return group.run(execute, request=request, cancelled=cancelled, admission_timeout=5.0)
-            # A user can still select the previous SDK v1 core independently.
-            deadline = monotonic() + 5.0
-            while True:
-                if cancelled():
-                    raise JobCancelled()
-                try:
-                    return group.run(execute, request=request, cancelled=cancelled)
-                except ResourceBusy:
-                    # Retry only admission, never an operation with side effects.
-                    if entered or monotonic() >= deadline:
-                        raise
-                    if event is None:
-                        sleep(.025)
-                    else:
-                        event.wait(.025)
+            return group.run(execute, request=request, cancelled=cancelled, admission_timeout=5.0)
     except CancelledError as exc:
         raise JobCancelled() from exc
 
 
-def map_calculations(
-    calculate: Callable[[_Input], _T], items: Sequence[_Input], *, block_size: int, memory_bytes: int,
-) -> list[_T]:
-    """Score independent, read-only inputs. Only the owner consumes results, in input order."""
+def _span(calculate, items, indices):
+    values = []
+    for i in indices:
+        checkpoint()
+        values.append(calculate(items[i]))
+    return values
+
+
+def map_blocks(calculate: Callable[[_Input], _T], items: Sequence[_Input], *,
+               block_size: int = 1, memory_bytes: int = _WORKING_BYTES) -> list[_T]:
+    """Release the machine grant between spans. Never reacquire a parent's slots."""
+    require_scientific_core()
+    from scientific_core.resources import Resources
+    from scientific_core.runtime.context import current_execution
+    from scientific_core.sdk import Application
+
     checkpoint()
+    try:
+        current_execution()
+    except RuntimeError:
+        pass
+    else:
+        return _span(calculate, items, range(len(items)))
+    if not len(items):
+        return []
+    event = current_cancel_event.get()
+    output = []
 
-    def sequential() -> list[_T]:
-        results = []
-        for item in items:
-            checkpoint()
-            results.append(calculate(item))
-        return results
+    def compute(ctx, first, stop):
+        # Nested work reuses the active grant, as in run_core_task.
+        token = _owner.set(ctx)
+        control = current_runtime_checkpoint.set(ctx.checkpoint)
+        try:
+            return _span(calculate, items, range(first, stop))
+        finally:
+            current_runtime_checkpoint.reset(control)
+            _owner.reset(token)
 
-    owner = _active_owner()
-    if len(items) <= block_size or owner is None:
-        return sequential()
+    try:
+        with Application() as app:
+            group = app.resources(resource_host())
+            group.run_blocks(len(items), compute, lambda first, stop, rows: output.extend(rows),
+                             request=Resources(1, memory_bytes), block_size=block_size,
+                             max_items=block_size, admission_timeout=5.,
+                             cancelled=event.is_set if event is not None else None)
+    except CancelledError as exc:
+        raise JobCancelled() from exc
+    return output
+
+
+def calculation_slots(memory_bytes: int) -> int:
+    """Snapshot for batch sizing. Core still admits every task independently."""
     host = resource_host()
     slots = host.limits.slots
     usage = None
@@ -186,9 +201,28 @@ def map_calculations(
         available = min(available, host.machine.limits.memory_bytes - usage.used.memory_bytes)
     slots = batch_slots(slots, usage)
     # wait_for lends the owner's CPU grant, but its working memory stays reserved.
-    slots = min(slots, (available - 32) // max(1, memory_bytes))
+    return max(0, min(slots, (available - 32) // max(1, memory_bytes)))
+
+
+def map_calculations(
+    calculate: Callable[[_Input], _T], items: Sequence[_Input], *, block_size: int, memory_bytes: int, external=False, on_poll=None,
+) -> list[_T]:
+    """Score independent, read-only inputs. Only the owner consumes results, in input order."""
+    checkpoint()
+
+    owner = _active_owner()
+    # External jobs reserve their own thread via ExecutionContext.run_external.
+    # A caller without spare grants uses the ordinary in-process reader.
+    if external and (owner is None or len(items) <= block_size):
+        return []
+    if len(items) <= block_size:
+        return _span(calculate, items, range(len(items)))
+    if owner is None:
+        return map_blocks(calculate, items, block_size=block_size, memory_bytes=memory_bytes)
+    host = resource_host()
+    slots = calculation_slots(memory_bytes)
     if slots < 2:
-        return sequential()
+        return [] if external else _span(calculate, items, range(len(items)))
 
     from scientific_core.sdk import Application
     from scientific_core.tasks import Status
@@ -206,12 +240,8 @@ def map_calculations(
             token = current_cancel_event.set(stop)
             runtime = current_runtime_checkpoint.set(ctx.checkpoint)
             try:
-                values = []
-                with ctx.reserve_threads(1):
-                    for i in blocks[index]:
-                        checkpoint()
-                        values.append(calculate(items[i]))
-                completed[index] = values
+                with nullcontext() if external else ctx.reserve_threads(1):
+                    completed[index] = _span(calculate, items, blocks[index])
                 return b""  # The stream retains only the receipt, never a spectrum.
             except Exception as exc:
                 errors[index] = exc
@@ -247,6 +277,6 @@ def map_calculations(
                 stop.set()
                 stream.close()
 
-    drive_queue(drive, stop)
+    drive_queue(drive, stop, on_poll=on_poll)
     checkpoint()
     return [result for i in range(len(blocks)) for result in completed[i]]
