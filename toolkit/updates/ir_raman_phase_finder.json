@@ -1,9 +1,9 @@
 {
   "app_id": "ir_raman_phase_finder",
   "name": "Raman Phase Finder",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "channel": "stable",
-  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.3",
+  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.4",
   "assets": [
     {
       "name": "Raman_Phase_Finder_macOS_1.1.3_Light.pkg",
@@ -26,18 +26,29 @@
       "size_bytes": 362002028
     },
     {
-      "name": "Raman_Phase_Finder_Setup_1.1.0_Light.exe",
+      "name": "Raman_Phase_Finder_Setup_1.1.4_Light.exe",
       "type": "installer",
       "platform": "windows",
       "arch": "x86_64",
-      "version": "1.1.0",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe",
-      "sha256": "767c846a4fb9dc6f2446abc7240683724af4e96cc95238055c4ca0bf6d7e995a",
-      "size_bytes": 29112418
+      "version": "1.1.4",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe",
+      "sha256": "03c02b64a6fe7329048a547a1489b418724c0f8e5176ede9c472494554f71372",
+      "size_bytes": 31141176
+    },
+    {
+      "name": "Raman_Phase_Finder_Setup_1.1.4_Full.exe",
+      "type": "installer",
+      "platform": "windows",
+      "arch": "x86_64",
+      "version": "1.1.4",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe",
+      "sha256": "4e601844b04a03f25db6001c5906089385be763ab0382e3b8a0c90c7f2e23531",
+      "size_bytes": 298715822
     }
   ],
   "summary": [
-    "Both macOS packages include Python 3.12, Tk, Scientific Core 0.2.1b8, Russian translations and optional DFT and Deconvolution plugins.",
-    "For offline Qt and scientific packages, download Full from the release page."
+    "Windows 1.1.4 includes Scientific Core 0.2.1b9 and preserves plugin permission choices during updates.",
+    "Light includes Python and Tk. Choose Full on the release page for offline Qt and scientific libraries.",
+    "The macOS installers remain at version 1.1.3."
   ]
 }

@@ -277,6 +277,11 @@ def main(argv: list[str] | None = None, *, retry=True) -> int:
 
         if options.core_only:
             frontend, seed = "core", Path(sys.executable)
+            # The Windows seed is already verified. These two read-only reports
+            # use the bundled Core and need no scientific packages in Sci/env.
+            if (sys.platform == "win32" and not options.setup_only and not options.resolve_launch
+                    and arguments and arguments[0] in {"permissions", "sdk"}):
+                python = seed
         else:
             tk_seed = _tk_seed(sci)
             choices = ("qt", *(("tkinter",) if tk_seed else ()),

@@ -13,14 +13,14 @@
 **Choose Full if you’re unsure.** It includes Python, the Qt interface and the scientific libraries, so you can install them offline without setting up a Python environment yourself.
 
 - [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Full.pkg) · 345 MiB · macOS 14+
-- [Windows x64 · 1.1.0 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe) · 297 MB
+- [Windows x64 · 1.1.4 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe) · 285 MiB
 
 ### Light — for experienced users
 
 Choose Light for a smaller download if you already have a compatible Sci environment or prefer to install only the packages you need. You can use Tk offline. Missing Qt and scientific libraries may require an internet connection.
 
 - [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Light.pkg) · 30 MiB · macOS 11+
-- [Windows x64 · 1.1.0 Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) · 29 MB
+- [Windows x64 · 1.1.4 Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe) · 30 MiB
 
 ### Linux
 
@@ -104,14 +104,14 @@ Third-party databases are loaded separately from the application code. WURM is d
 
 ### Windows
 
-Choose [Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Full.exe) to install Qt and the scientific libraries offline. [Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) includes Python, Tk and Scientific Core. Light reuses compatible libraries in the Sci environment and can download missing Qt and analysis packages on first launch. Both installers include the Qt interface plugin, Russian translation and DFT → Raman.
+Choose [Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe) to install Qt and the scientific libraries offline. [Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe) includes Python, Tk and Scientific Core. Light reuses compatible libraries in the Sci environment and can download missing Qt and analysis packages on first launch. Both installers include the Qt interface plugin, Russian translation and DFT → Raman.
 
 On Windows 10 version 1809 or later or Windows 11, run the x64 installer and approve the administrator prompt. Setup installs Raman and its plugins in `%ProgramFiles%\Raman Phase Finder`. Settings and user data are under `%LocalAppData%\Sci\apps\Raman Phase Finder`.
 
 **Updating an existing installation**
 
 - **1.0.6 or later** — Save your project, choose **Help → Check for updates**, update Scientific Core to 0.2.1b8 or later, restart, then install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
-- **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) directly or use the existing updater to reach 1.0.6, then check for updates again. Version 1.0.0 requires a manual installation.
+- **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe) to upgrade directly to 1.1.4. Version 1.0.0 requires a manual installation.
 - **Plugin permissions** — Check the source before confirming an update. For a recognized build, the Plugin Center keeps your choices for unchanged commands and asks about added permissions. Unchecked requests stay off. Cancel to keep your current version. If Raman cannot verify the previous build, review the full list. Python plugins can access your files and network.
 - **Missing DFT panel after an earlier update** — In the Plugin Center, select DFT → Raman 0.1.4 and open **Permissions**. If the old permissions can be recovered, Raman preselects them. Review the panel, plot layer and command permissions, then choose **Save**.
 - **DFT → Raman** — After a shell update, open the Plugin Center and check for plugin updates. You can also install [plugin.zip](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) from a file. Enable the plugin and review its permissions. In the DFT → Raman tab, open published results to view the modes, compare a profile with a measurement and save a reference to your library or an RREF file. Bond-model intensities are estimates.
