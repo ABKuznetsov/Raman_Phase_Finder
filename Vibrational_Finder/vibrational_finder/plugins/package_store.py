@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from hashlib import file_digest, sha256
 import json
 import keyword
@@ -61,6 +61,12 @@ PUBLICATION_PREVIOUS = ReleaseIdentity(
 )
 PUBLICATION_ORIGINAL = ReleaseIdentity(
     "raman-publication", "0.1.2", "94da539069891068382f17935a1716babf2accf95629b5f3b17dc0e90499b880",
+)
+# The first two DFT releases declared only the Open command and its menu item.
+# Their Windows installer may have removed the ZIP while keeping the user's grants.
+PUBLICATION_LEGACY = (
+    ReleaseIdentity("raman-publication", "0.1.1", "c4a0ecd7be9b13cbe53f6f7c8af87081c97e0479f72e8ed11659fa0e4f070320"),
+    ReleaseIdentity("raman-publication", "0.1.0", "a3e54f64466ed837f2073eb96568fd39d67520e647ecdf3576f196a0616c1626"),
 )
 _AMCR_RUNTIME_DIR = re.compile(r"(?:\.retired-)?([0-9]+\.[0-9]+\.[0-9]+)")
 PYTHON_RUNTIME = "trusted_python"
@@ -637,6 +643,23 @@ def inspect_package(path: Path) -> PackagePreview:
         return preview
 
 
+def rollback_digest(folder: Path) -> str | None:
+    """Only offer to discard a release we can identify for later recovery."""
+    package = folder / "package.zip"
+    marker = folder / ".archive-sha256"
+    if package.is_symlink() or marker.is_symlink():
+        raise ValueError("Plugin rollback files cannot be symbolic links.")
+    if package.is_file():
+        return inspect_package(package).sha256
+    try:
+        digest = marker.read_text(encoding="ascii")
+    except FileNotFoundError:
+        return None
+    if not _HASH.fullmatch(digest):
+        raise ValueError("Invalid archive digest.")
+    return digest
+
+
 def read_installed_manifest(path: Path) -> PackageManifest:
     """Read display metadata without importing or reading the payload."""
     manifest_path = path / "plugin.json"
@@ -735,7 +758,7 @@ class PluginStore:
                         or not permissions.allowed(previous, TRUSTED_PYTHON)):
                     return
                 grants &= permissions.allowed_contributions(previous)
-            if not permissions.allowed(release, TRUSTED_PYTHON) and not permissions.allowed_contributions(release):
+            if permissions.decisions(release) is None:
                 permissions.set_allowed_contributions(release, dict.fromkeys(grants, True))
                 permissions.set_allowed(release, TRUSTED_PYTHON, True)
             # Save the selection even before deferred UI loading. Subsequent reads
@@ -843,17 +866,17 @@ class PluginStore:
         return tuple(self._entry(ident, row) for ident, row in sorted(self._read_state().items())
                      if not row.get("removed"))
 
-    def install(self, path: Path, *, expected_sha256: str, keep_previous=True) -> InstalledPlugin:
+    def install(self, path: Path, *, expected_sha256: str, keep_previous=True, before_select=None) -> InstalledPlugin:
         if self.shared_root is not None:
             with _read_archive(path, expected_sha256) as (preview, _):
                 self._require_runtime(preview.manifest)
                 with _STATE_LOCK:
-                    return self._install_shared(path, preview, keep_previous)
+                    return self._install_shared(path, preview, keep_previous, before_select)
         with _read_archive(path, expected_sha256, store=self) as (preview, staging):
             with _STATE_LOCK:
-                return self._install_verified(preview, staging, keep_previous)
+                return self._install_verified(preview, staging, keep_previous, before_select)
 
-    def _install_shared(self, source: Path, preview: PackagePreview, keep_previous) -> InstalledPlugin:
+    def _install_shared(self, source: Path, preview: PackagePreview, keep_previous, before_select) -> InstalledPlugin:
         manifest = preview.manifest
         state = self._read_state()
         target = self.shared_root / manifest.id / manifest.version / "package.zip"
@@ -866,9 +889,9 @@ class PluginStore:
             if result.returncode != 0 and not target.exists():
                 raise OSError(f"Plugin installation failed ({result.returncode}).")
         with _read_archive(target, preview.sha256):
-            return self._select_release(manifest, state, keep_previous)
+            return self._select_release(manifest, state, keep_previous, before_select)
 
-    def _install_verified(self, preview: PackagePreview, staging: Path, keep_previous) -> InstalledPlugin:
+    def _install_verified(self, preview: PackagePreview, staging: Path, keep_previous, before_select) -> InstalledPlugin:
         manifest = preview.manifest
         state = self._read_state()
         release = self._release_path(manifest.id, manifest.version)
@@ -881,22 +904,28 @@ class PluginStore:
             release.parent.mkdir(parents=True, exist_ok=True)
             (staging / ".archive-sha256").write_text(preview.sha256, encoding="ascii")
             staging.rename(release)
-        return self._select_release(manifest, state, keep_previous)
+        return self._select_release(manifest, state, keep_previous, before_select)
 
-    def _select_release(self, manifest: PackageManifest, state: dict[str, dict], keep_previous) -> InstalledPlugin:
+    def _select_release(self, manifest: PackageManifest, state: dict[str, dict], keep_previous, before_select) -> InstalledPlugin:
         old = state.get(manifest.id)
         if old is not None and old.get("removed"):
             old = None
+        enabled = old is None or old["enabled"]
+        if old is not None and old["version"] != manifest.version:
+            folder = self._release_path(manifest.id, old["version"])
+            if not (folder / "package.zip").is_file() and not (folder / "plugin.json").is_file():
+                # The profile can outlive a removed per-user or machine-wide install.
+                # Preserve the enable switch, never advertise a missing rollback.
+                old = None
         previous = None if old is None else old["version"] if old["version"] != manifest.version else old.get("previous")
-        row = {"version": manifest.version, "enabled": old is None or old["enabled"], "previous": previous}
+        row = {"version": manifest.version, "enabled": enabled, "previous": previous}
         if old is not None:
             if old["version"] == manifest.version:
                 row = old.copy()
             elif not keep_previous:
-                folder = self._release_path(manifest.id, previous)
-                package = folder / "package.zip"
-                row["discard"] = (inspect_package(package).sha256 if package.is_file()
-                                  else (folder / ".archive-sha256").read_text(encoding="ascii"))
+                digest = rollback_digest(folder)
+                if digest is not None:
+                    row["discard"] = digest
             if old.get("last_active") is not None:
                 row["last_active"] = old["last_active"]
             if old.get("last_active_digest") is not None:
@@ -906,8 +935,11 @@ class PluginStore:
                 row["history"] = list(dict.fromkeys(
                     version for version in releases if version and version != manifest.version
                 ))[:128]
-        state[manifest.id] = row
-        self._save_state(state)
+        # A reviewed update commits only after the final package checksum (and
+        # any administrator prompt). Raw installs and rollback never copy grants.
+        with before_select(manifest) if before_select else nullcontext():
+            state[manifest.id] = row
+            self._save_state(state)
         return self._entry(manifest.id, row)
 
     def remember_activation(

@@ -81,6 +81,9 @@ class FinderActionBar(QWidget):
             host_layout.addWidget(placeholder)
             section = CollapsibleSection(spec.title, host, expanded=spec.initially_expanded)
             caption(section.toggle, spec.title_key)
+            # Long translated headers should not force scrolling for the whole form.
+            section.toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            caption(section.toggle, spec.title_key, "setToolTip")
             section.toggle.clicked.connect(lambda checked, item_key=key: self._section_toggled(item_key, checked))
             self._preprocessing_sections[key] = section
             self._preprocessing_hosts[key] = host

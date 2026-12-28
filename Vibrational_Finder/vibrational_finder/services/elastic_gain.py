@@ -260,7 +260,7 @@ def _prepare_blocks(records, source, x):
     from pathlib import Path
     from tempfile import TemporaryDirectory
     from vibrational_finder.cancellation import JobCancelled
-    from vibrational_finder.core.task_runtime import map_calculations, run_core_task
+    from vibrational_finder.core.task_runtime import map_calculations, run_core_task, run_python_worker
     if getattr(sys, "frozen", False):
         return {}
     worker = Path(__file__).with_name("rruff_block.py")
@@ -276,7 +276,7 @@ def _prepare_blocks(records, source, x):
         with TemporaryDirectory() as folder:
             request, output = Path(folder)/"input.json", Path(folder)/"out.npy"
             request.write_text(json.dumps((x.tolist(), rows[start:start+size])), encoding="utf8")
-            current_execution().run_external([sys.executable, "-IB", str(worker), str(request), str(output)])
+            run_python_worker(current_execution(), ["-IB", str(worker), str(request), str(output)])
             return np.load(output, allow_pickle=False)
 
     try:

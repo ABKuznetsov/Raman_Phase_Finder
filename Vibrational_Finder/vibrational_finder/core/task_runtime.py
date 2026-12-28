@@ -7,6 +7,7 @@ from dataclasses import replace
 from functools import cache
 from contextlib import nullcontext
 import os
+import sys
 from threading import Event
 from typing import TypeVar
 
@@ -22,6 +23,27 @@ _Input = TypeVar("_Input")
 _owner = ContextVar("raman_core_owner", default=None)
 # Match the existing volume reader's budget for staging, decoding and freezing an ROI.
 _WORKING_BYTES = 64 << 20
+
+# A single-threaded Windows CPython worker also starts three service threads.
+# These slots belong to this particular executable, not to in-process tasks.
+PYTHON_WORKER_SLOTS = 4 if os.name == "nt" else 1
+
+
+def run_python_worker(ctx, args, **options):
+    """Supervise the actual interpreter, keeping one numerical thread per reader."""
+    executable = sys.executable
+    if os.name == "nt":
+        env = os.environ.copy()
+        base = getattr(sys, "_base_executable", None)
+        if base and base != executable:
+            # The Windows venv launcher would hide its child from Core's thread probe.
+            env["__PYVENV_LAUNCHER__"] = executable
+            executable = base
+        for key in ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS",
+                    "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMEXPR_MAX_THREADS", "VECLIB_MAXIMUM_THREADS"):
+            env[key] = "1"
+        options["env"] = env
+    return ctx.run_external([executable, *args], **options)
 
 
 @cache
@@ -189,7 +211,7 @@ def map_blocks(calculate: Callable[[_Input], _T], items: Sequence[_Input], *,
     return output
 
 
-def calculation_slots(memory_bytes: int) -> int:
+def calculation_slots(memory_bytes: int, *, external: bool = False) -> int:
     """Snapshot for batch sizing. Core still admits every task independently."""
     host = resource_host()
     slots = host.limits.slots
@@ -197,9 +219,26 @@ def calculation_slots(memory_bytes: int) -> int:
     available = host.limits.memory_bytes - host.usage().used.memory_bytes
     if host.machine is not None and slots > 1:
         # A long serial job has no queue admissions to refresh Core's load sample.
-        usage = host.machine.refresh()
+        if os.name == "nt":
+            hint = getattr(host.machine, "refresh_hint", None)
+            if hint is not None:
+                usage = hint()
+            else:
+                # Compatibility with bundled Core wheels through 0.2.1b8.
+                from scientific_core.resources import ResourceBusy
+                try:
+                    usage = host.machine.refresh()
+                except ResourceBusy as exc:
+                    if exc.resource != "machine_busy":
+                        raise
+            if usage is None:
+                return 0
+        else:
+            usage = host.machine.refresh()
         available = min(available, host.machine.limits.memory_bytes - usage.used.memory_bytes)
     slots = batch_slots(slots, usage)
+    if external:
+        slots //= PYTHON_WORKER_SLOTS
     # wait_for lends the owner's CPU grant, but its working memory stays reserved.
     return max(0, min(slots, (available - 32) // max(1, memory_bytes)))
 
@@ -211,7 +250,7 @@ def map_calculations(
     checkpoint()
 
     owner = _active_owner()
-    # External jobs reserve their own thread via ExecutionContext.run_external.
+    # External jobs reserve their own threads via ExecutionContext.run_external.
     # A caller without spare grants uses the ordinary in-process reader.
     if external and (owner is None or len(items) <= block_size):
         return []
@@ -220,7 +259,8 @@ def map_calculations(
     if owner is None:
         return map_blocks(calculate, items, block_size=block_size, memory_bytes=memory_bytes)
     host = resource_host()
-    slots = calculation_slots(memory_bytes)
+    slots = calculation_slots(memory_bytes, external=external)
+    worker_slots = PYTHON_WORKER_SLOTS if external else 1
     if slots < 2:
         return [] if external else _span(calculate, items, range(len(items)))
 
@@ -257,10 +297,12 @@ def map_calculations(
         # admission and completion. Core owns all numerical worker threads.
         with Application() as app:
             group = app.resources(host)
-            plan = group.plan_batch((len(b) for b in blocks), max_workers=slots, memory_bytes=memory_bytes)
+            plan = group.plan_batch((len(b) for b in blocks), max_workers=slots, slots=worker_slots,
+                                    memory_bytes=memory_bytes)
             stream = group.task_stream(capacity=len(blocks), batch_size=1, receipt_bytes=1, limits=plan.limits)
             try:
-                stream.submit_many((job(i) for i in range(len(blocks))), seal=True, memory_bytes=memory_bytes)
+                stream.submit_many((job(i) for i in range(len(blocks))), seal=True, slots=worker_slots,
+                                   min_slots=worker_slots, memory_bytes=memory_bytes)
                 while not stream.done:
                     if stop.is_set():
                         raise JobCancelled()

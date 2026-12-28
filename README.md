@@ -28,9 +28,9 @@ Choose Light for a smaller download if you already have a compatible Sci environ
 
 ### Updates and plugins
 
-**[Shell 1.1.3](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.3)** adds measurement tree search, selective summary verification and shared workflows across Qt, Tk and CLI. Back up your projects. Install Scientific Core 0.2.1b8 or later before the shell update. Restart after each update.
+**[Shell 1.1.4](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.4)** keeps plugin permissions during updates in Qt and Tk. Back up your projects. On Windows, update Scientific Core to 0.2.1b9, restart Raman, then install the shell update and restart again. Existing b8 installations remain compatible.
 
-- [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Included in both Windows installers.
+- [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Earlier Windows installers may include an older plugin. Update the shell first.
 - [Deconvolution 0.1.1 (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-deconvolution/plugin.zip) · Requires NumPy and SciPy.
 
 See [all releases and release notes](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases).
@@ -112,6 +112,8 @@ On Windows 10 version 1809 or later or Windows 11, run the x64 installer and app
 
 - **1.0.6 or later** — Save your project, choose **Help → Check for updates**, update Scientific Core to 0.2.1b8 or later, restart, then install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
 - **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.0/Raman_Phase_Finder_Setup_1.1.0_Light.exe) directly or use the existing updater to reach 1.0.6, then check for updates again. Version 1.0.0 requires a manual installation.
+- **Plugin permissions** — Check the source before confirming an update. For a recognized build, the Plugin Center keeps your choices for unchanged commands and asks about added permissions. Unchecked requests stay off. Cancel to keep your current version. If Raman cannot verify the previous build, review the full list. Python plugins can access your files and network.
+- **Missing DFT panel after an earlier update** — In the Plugin Center, select DFT → Raman 0.1.4 and open **Permissions**. If the old permissions can be recovered, Raman preselects them. Review the panel, plot layer and command permissions, then choose **Save**.
 - **DFT → Raman** — After a shell update, open the Plugin Center and check for plugin updates. You can also install [plugin.zip](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) from a file. Enable the plugin and review its permissions. In the DFT → Raman tab, open published results to view the modes, compare a profile with a measurement and save a reference to your library or an RREF file. Bond-model intensities are estimates.
 - **Additional libraries** — WURM, Oulu CRD and OpenSpecy are available through the additional libraries plugin.
 
@@ -213,9 +215,9 @@ Select a project, series or spectrum to edit its note below the tree in Qt or Tk
 
 New processing steps retain their output in the RPFF. Undo and redo can restore the associated band labels and phase results after reopening. Applying a different step after undo replaces the redo branch.
 
-### Working with Scientific Core 0.2.1b8
+### Working with Scientific Core
 
-The 1.1.3 shell requires Scientific Core 0.2.1b8 or later. Use a copy of your project when comparing with 1.1.2. Older Core versions may not read journals written by b8.
+Source builds include Scientific Core 0.2.1b9. The 1.1.4 shell remains compatible with b8 for rollback. On Windows, when the shared resource journal is temporarily busy, an admitted calculation can continue sequentially within its existing allocation. New jobs still require admission. Use a copy of your project when comparing with 1.1.2. Older Core versions may not read journals written by b8.
 
 Run `raman-finder verify-summary project.rpff OUTPUT_ID` to check a saved native intensity summary against its saved input. Use the maximum or extrema ID reported by `raman-finder project`. The command also accepts SCP files. It reads the result index and the referenced payloads without opening the whole project or changing it.
 

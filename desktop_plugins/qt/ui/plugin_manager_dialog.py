@@ -20,6 +20,7 @@ from vibrational_finder.ui.language import caption, headers, watch
 from vibrational_finder.interface_model.language import language_plugin, toggle_language, tr
 from vibrational_finder.interface_model import plugin_center as center, plugin_author as author
 from vibrational_finder.cancellation import current_cancel_event
+from vibrational_finder.apps.plugin_access import install_reviewed, review_update
 from vibrational_finder.plugin_api.analysis import MATCH_SLOT
 from vibrational_finder.plugin_api.background import BASELINE_SLOT
 from vibrational_finder.plugin_api.custom_analysis import CUSTOM_SLOT
@@ -41,7 +42,7 @@ from vibrational_finder.plugins.package_store import (
 from vibrational_finder.plugins.permissions import PermissionStore, ReleaseIdentity
 from vibrational_finder.ui.background_task import BackgroundTaskHandle, BackgroundTaskLane
 from vibrational_finder.ui.plugin_permissions_dialog import (
-    ANALYSIS_KIND_LABELS, PRESENTATION_KIND_LABELS, PluginPermissionsDialog, numerical_method_roster,
+    ANALYSIS_KIND_LABELS, PRESENTATION_KIND_LABELS, PluginPermissionsDialog, ask_new_permissions, numerical_method_roster,
 )
 
 
@@ -792,6 +793,7 @@ class PluginManagerDialog(QDialog):
                 prompt = tr("Reinstall <b>{plugin}</b>?").replace("{plugin}", escape(f"{manifest.name} {manifest.version}"))
                 result = "Installed"
             components = ", ".join(_provided_components(manifest))
+            update = review_update(store, current, manifest, online_release.source if online_release else "")
             caution = ("Python plugins are blocked until you grant permission for this build."
                        if manifest.runtime in (PYTHON_RUNTIME, *NUMERICAL_WORKER_RUNTIMES) else
                        "This data-only model can rank Match only after you grant permission.")
@@ -800,7 +802,7 @@ class PluginManagerDialog(QDialog):
                 f"<p>{tr('Declared author (not verified)')}: {escape(manifest.author)}<br>"
                 + (escape(online_release.url) if online_release else f"{tr('File')}: {escape(str(path))}")
                 + f"<br>{tr('Provides')}: {escape(components)}</p>"
-                f"<p>{tr(caution)}</p>"
+                + "<p>" + escape(update.notice if update else tr(caution)).replace("\n", "<br>") + "</p>"
             )
             if store.shared_root:
                 message += "<p>" + tr("The files will be installed for all users. Each user manages permissions separately.") + "</p>"
@@ -810,13 +812,17 @@ class PluginManagerDialog(QDialog):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return False
+            approved = set()
+            if update and update.requested:
+                approved = ask_new_permissions(self, update)
+                if approved is None:
+                    return False
             keep = retention.previous_build(store, current, manifest.version, self._ask_keep)
             if keep is None:
                 return False
             self._cancel_background_activation(manifest.id)
-            from vibrational_finder.apps.plugin_access import install_reviewed
             entry = install_reviewed((self.store, self.background_releases.store), path, preview,
-                                     expected_id=expected_id, keep_previous=keep)
+                                     expected_id=expected_id, keep_previous=keep, update=update, approved=approved)
             if online_release:
                 github.remember(online_release)
                 self._finish_zip(online_release, path)
@@ -824,7 +830,12 @@ class PluginManagerDialog(QDialog):
             error = "Could not update plugin: {error}" if expected_id else "Could not install plugin: {error}"
             self.status.setText(tr(error).replace("{error}", str(exc)))
             return False
-        if background or manifest.activation in LIVE_PYTHON_ACTIVATIONS:
+        authorized = PermissionStore(store.root).allowed(manifest.identity, manifest.permissions[0])
+        if authorized:
+            next_step = ("Restart Raman to apply the plugin change."
+                         if manifest.runtime == PYTHON_RUNTIME and manifest.activation not in LIVE_PYTHON_ACTIVATIONS
+                         else "Permissions saved.")
+        elif background or manifest.activation in LIVE_PYTHON_ACTIVATIONS:
             next_step = "Review Permissions to activate this version without restarting."
         elif manifest.runtime == PYTHON_RUNTIME:
             next_step = "Restart Raman to apply after granting permission."
@@ -838,8 +849,13 @@ class PluginManagerDialog(QDialog):
         if not background and self._has_analysis(entry.id, manifest):
             self.analysisPermissionsChanged.emit()
         self._refresh(f"{tr(result)} {manifest.name} {entry.version}. {tr(next_step)}", focus_id=entry.id)
-        if entry.enabled and manifest.activation in _LIVE_SELECTION_ACTIONS:
-            self._queue_python_activation(manifest)
+        if entry.enabled and authorized:
+            if background:
+                self._queue_background_activation(manifest)
+            elif manifest.runtime == LINEAR_MATCH_RUNTIME:
+                self.pluginChanged.emit("match_ranker", entry.id)
+            elif manifest.activation in LIVE_PYTHON_ACTIVATIONS:
+                self._queue_python_activation(manifest)
         return True
 
     def _update_selection(self, operation, message: str) -> bool:

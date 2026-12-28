@@ -73,12 +73,11 @@ def previous_build(store, entry, version, ask):
         return True
     if entry not in store.installed():
         raise ValueError(text("Plugin selection changed.", "Выбранный плагин изменился."))
-    package = entry.path / "package.zip"
-    if package.is_file():
-        digest = sha256(package.read_bytes()).hexdigest()
-    else:
-        digest = (entry.path / ".archive-sha256").read_text(encoding="ascii")
-    prompt = question(entry.id, entry.version, digest, package.is_file())
+    from .package_store import rollback_digest
+    digest = rollback_digest(entry.path)
+    if digest is None:
+        return True
+    prompt = question(entry.id, entry.version, digest, (entry.path / "package.zip").is_file())
     return ask(prompt) if prompt else True
 
 

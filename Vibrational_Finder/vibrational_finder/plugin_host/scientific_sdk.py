@@ -2,12 +2,13 @@
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from vibrational_finder.cancellation import checkpoint
 from vibrational_finder.core.scientific_core_runtime import require_scientific_core
-from vibrational_finder.core.task_runtime import resource_host
+from vibrational_finder.core.task_runtime import PYTHON_WORKER_SLOTS, resource_host, run_python_worker
 
 require_scientific_core()
 from scientific_core.sdk import Application
@@ -46,12 +47,18 @@ class InstrumentProject:
         pending = self.directory / "confirmed"
         return self.session.recover_pending_previews(pending) if pending.is_dir() else ()
 
-    def run_external(self, argv, *, slots=1, memory_bytes, timeout, stdout=None,
+    def run_external(self, argv, *, slots=None, memory_bytes, timeout, stdout=None,
                      stderr=None, cancelled=None):
-        """Trusted instrument executable, no shell or stdin. The owner validates its files."""
+        """Explicit slots count all native threads. Default Python jobs include Windows helpers."""
         from scientific_core.resources import Resources
 
+        python = slots is None and isinstance(argv, (list, tuple)) and argv and argv[0] == sys.executable
+        if slots is None:
+            slots = PYTHON_WORKER_SLOTS if python else 1
+
         def execute(ctx):
+            if python:
+                return run_python_worker(ctx, argv[1:], cwd=self.directory, stdout=stdout, stderr=stderr)
             return ctx.run_external(argv, cwd=self.directory, stdout=stdout, stderr=stderr)
 
         return self.resources.run(execute, request=Resources(slots, memory_bytes),

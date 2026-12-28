@@ -2,16 +2,16 @@
   "app_id": "ir_raman_phase_finder",
   "manifest_version": 1,
   "shell": {
-    "version": "1.1.3",
+    "version": "1.1.4",
     "minimum_host": "1.0.6",
     "minimum_host_macos": "1.0.4",
     "minimum_core": "0.2.1b8",
     "host_api": 1,
     "sdk_api": 1,
-    "name": "raman_shell-1.1.3-py3-none-any.whl",
-    "summary": "Raman 1.1.3 · Scientific Core b8. Общая обработка и предпросмотр, проверка сводок, поиск в дереве, протоколы, разрешения плагинов и обновления.",
-    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/raman_shell-1.1.3-py3-none-any.whl",
-    "sha256": "13ee31a8912f7fdb3795a84560763d767e25a941144c47a05ccc8ca972bc9672",
-    "size_bytes": 3212920
+    "name": "raman_shell-1.1.4-py3-none-any.whl",
+    "summary": "Raman 1.1.4 · Scientific Core b9. При обновлении плагинов в Qt и Tk сохраняются прежние разрешения. Новые права можно выбрать до установки. Восстановление прав DFT → Raman.",
+    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/raman_shell-1.1.4-py3-none-any.whl",
+    "sha256": "394369fac08332ee74cf472f78eb315969cddd4553628c8e96fe5567a4c0839a",
+    "size_bytes": 3217806
   }
 }

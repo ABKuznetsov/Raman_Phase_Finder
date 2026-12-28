@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from vibrational_finder.ui import language as i18n
@@ -30,6 +30,41 @@ def numerical_method_roster(manifest: PackageManifest) -> tuple[str, ...]:
             line += f" · {inputs} → {outputs}"
         lines.append(line)
     return tuple(lines)
+
+
+def ask_new_permissions(parent, update):
+    """Collect just the additional requests. Cancel leaves the installed build alone."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(i18n.tr("New plugin permissions"))
+    layout = QVBoxLayout(dialog)
+    title = QLabel(f"{update.info.id} · {update.entry.version} → {update.info.version}\n"
+                   + i18n.tr("Select the permissions to grant. Unchecked requests will be denied."))
+    title.setTextFormat(Qt.TextFormat.PlainText)
+    title.setWordWrap(True)
+    layout.addWidget(title)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    body = QWidget()
+    rows = QVBoxLayout(body)
+    checks = {}
+    for key, label in update.labels.items():
+        check = checks[key] = QCheckBox(label)
+        rows.addWidget(check)
+    rows.addStretch()
+    scroll.setWidget(body)
+    layout.addWidget(scroll)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+    i18n.standard_buttons(buttons)
+    select = QPushButton(i18n.tr("Select all"))
+    buttons.addButton(select, QDialogButtonBox.ButtonRole.ActionRole)
+    select.clicked.connect(lambda: [box.setChecked(True) for box in checks.values()])
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    dialog.resize(640, min(470, 160 + 34 * len(checks)))
+    if dialog.exec() == QDialog.DialogCode.Accepted:
+        return {key for key, check in checks.items() if check.isChecked()}
+    return None
 
 
 class PluginPermissionsDialog(QDialog):
@@ -94,6 +129,11 @@ class PluginPermissionsDialog(QDialog):
         i18n.watch(note, "explanation", lambda obj: obj.setText(" ".join(i18n.tr(part) for part in parts)))
         note.setWordWrap(True)
         layout.addWidget(note)
+        recovery = self.access.suggest_recovery()
+        if recovery:
+            hint = QLabel(recovery)
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
         if worker:
             roster = QPlainTextEdit("\n".join(numerical_method_roster(manifest)))
             roster.setObjectName("pluginPermissionMethods")

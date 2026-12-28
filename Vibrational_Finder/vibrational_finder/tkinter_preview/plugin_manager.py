@@ -20,29 +20,34 @@ from vibrational_finder.plugins.package_store import (
     inspect_package, read_installed_manifest,
 )
 from vibrational_finder.plugins.permissions import PermissionStore
-from vibrational_finder.apps.plugin_access import Access, plugin_stores, install_reviewed
+from vibrational_finder.apps.plugin_access import Access, plugin_stores, install_reviewed, review_update
 
 _ERRORS = (OSError, ValueError, KeyError, BadZipFile, RecursionError, RuntimeError)
 
 
-def _permissions(parent, store, entry):
-    access = Access.load(store, entry, verify_package=True)
+def _permissions(parent, store, entry, update=None):
+    access = update or Access.load(store, entry, verify_package=True)
+    approved = None
     info = access.info
     scope, = info.permissions
     window = tk.Toplevel(parent)
-    window.title(tr("Permissions"))
+    window.title(tr("New plugin permissions" if update else "Permissions"))
     window.transient(parent)
     frame = ttk.Frame(window, padding=16)
     frame.pack(fill="both", expand=True)
     ttk.Label(frame, text=f"{info.name} {info.version} · {info.id}", style="Title.TLabel",
               wraplength=560).pack(anchor="w")
     ttk.Label(frame, text=f"ID: {info.identity.digest}", wraplength=560).pack(anchor="w", pady=4)
-    if access.notice:
-        ttk.Label(frame, text=access.notice, wraplength=555).pack(anchor="w", pady=6)
-    trusted = tk.BooleanVar(window, access.values[scope])
-    ttk.Checkbutton(frame, text=access.labels[scope], variable=trusted).pack(anchor="w", pady=4)
+    notice = tr("Select the permissions to grant. Unchecked requests will be denied.") if update else access.notice
+    if notice:
+        ttk.Label(frame, text=notice, wraplength=555).pack(anchor="w", pady=6)
+    if not update:
+        if recovery := access.suggest_recovery():
+            ttk.Label(frame, text=recovery, wraplength=555).pack(anchor="w", pady=4)
+        trusted = tk.BooleanVar(window, access.values[scope])
+        ttk.Checkbutton(frame, text=access.labels[scope], variable=trusted).pack(anchor="w", pady=4)
     decisions = {}
-    requests = {k: label for k, label in access.labels.items() if k != scope}
+    requests = {k: label for k, label in access.labels.items() if update or k != scope}
     if requests:
         ttk.Label(frame, text=tr("Additional permissions by method")).pack(anchor="w", pady=6)
         body = ttk.Frame(frame)
@@ -57,13 +62,18 @@ def _permissions(parent, store, entry):
         canvas.create_window((0, 0), window=rows, anchor="nw")
         rows.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
         for key in requests:
-            flag = decisions[key] = tk.BooleanVar(window, access.values[key])
+            flag = decisions[key] = tk.BooleanVar(window, False if update else access.values[key])
             row = ttk.Frame(rows)
             row.pack(anchor="w")
             ttk.Checkbutton(row, variable=flag).pack(side="left")
             ttk.Label(row, text=requests[key], wraplength=515).pack(side="left")
 
     def save():
+        nonlocal approved
+        if update:
+            approved = {key for key, var in decisions.items() if var.get()}
+            window.destroy()
+            return
         try:
             access.values[scope] = trusted.get()
             access.values.update({k: var.get() for k, var in decisions.items()})
@@ -75,12 +85,16 @@ def _permissions(parent, store, entry):
 
     buttons = ttk.Frame(frame)
     buttons.pack(fill="x", pady=(12, 0))
+    if update:
+        ttk.Button(buttons, text=tr("Select all"),
+                   command=lambda: [flag.set(True) for flag in decisions.values()]).pack(side="left")
     ttk.Button(buttons, text=tr("Save"), command=save).pack(side="right")
     ttk.Button(buttons, text=tr("Cancel"), command=window.destroy).pack(side="right", padx=5)
     window.bind("<Escape>", lambda _: window.destroy())
     window.wait_visibility()
     window.grab_set()
     parent.wait_window(window)
+    return approved
 
 
 def _paste_code(parent, review):
@@ -388,26 +402,36 @@ def open_manager(parent, *, libraries=None):
         retention.finish_download(release, path, lambda prompt:
                                   messagebox.askyesno(tr("Plugins"), prompt, parent=window, default="no"))
 
-    def review(path, expected_id, source=""):
+    def review(path, expected_id, source="", catalog=""):
         preview = inspect_package(path)
         info = preview.manifest
         if expected_id and info.id != expected_id:
             raise ValueError(tr("Choose another version of the selected plugin."))
         old = next((p for store in stores for p in store.installed() if p.id == info.id), None)
+        store = stores[1] if info.runtime in NUMERICAL_WORKER_RUNTIMES else stores[0]
+        update = review_update(store, old, info, catalog)
         version = f"{old.version} → {info.version}" if old else info.version
         prompt = (f"{info.name} · {version}\n{info.id} · {info.author}\n{info.runtime}\n"
-                  + ", ".join(info.permissions) + "\n\n" + tr("Install this build without granting new permissions?"))
+                  + ", ".join(info.permissions) + "\n\n"
+                  + (update.notice if update else tr("Install this build without granting new permissions?")))
         if source:
             prompt += "\n" + source
+        elif update:
+            prompt += "\n" + str(path)
         if stores[0].shared_root:
             prompt += "\n" + tr("The files will be installed for all users. Each user manages permissions separately.")
         if not messagebox.askyesno(tr("Plugins"), prompt, parent=window, default="no"):
             return None
-        store = stores[1] if info.runtime in NUMERICAL_WORKER_RUNTIMES else stores[0]
+        approved = set()
+        if update and update.requested:
+            approved = _permissions(window, store, old, update)
+            if approved is None:
+                return None
         keep = retention.previous_build(store, old, info.version, ask_keep)
         if keep is None:
             return None
-        entry = install_reviewed(stores, path, preview, expected_id=expected_id, keep_previous=keep)
+        entry = install_reviewed(stores, path, preview, expected_id=expected_id, keep_previous=keep,
+                                 update=update, approved=approved)
         if info.activation == REFRESH_PRESENTATION:
             status.set(tr("Approved plugin panels and commands appear automatically."))
         elif source:
@@ -538,7 +562,7 @@ def open_manager(parent, *, libraries=None):
                         current = center.installed_versions(p for store in stores for p in store.installed())
                         if not center.offers({release.id: release}, current):
                             raise ValueError(tr("No updates"))
-                        focus = review(path, release.id if release.id in current else None, release.url)
+                        focus = review(path, release.id if release.id in current else None, release.url, release.source)
                         if focus:
                             github.remember(release)
                             finish_zip(release, path)

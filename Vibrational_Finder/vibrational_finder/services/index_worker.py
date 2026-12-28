@@ -73,14 +73,16 @@ def parallel_index(source, records, identities, report):
     from tempfile import TemporaryDirectory
     from vibrational_finder.cancellation import JobCancelled, checkpoint
     from vibrational_finder.core.models import SignalKind
-    from vibrational_finder.core.task_runtime import calculation_slots, map_calculations, resource_host, run_core_task
+    from vibrational_finder.core.task_runtime import (
+        calculation_slots, map_calculations, resource_host, run_core_task, run_python_worker,
+    )
 
     if (getattr(sys, "frozen", False) or source.name not in ("RRUFF", "ROD")
             or any(r.kind != SignalKind.RAMAN for r in records)):
         return None
     if resource_host().limits.slots < 2:
         return None
-    workers = min(8, calculation_slots(_WORKER_BYTES), (len(records) + 399) // 400)
+    workers = min(8, calculation_slots(_WORKER_BYTES, external=True), (len(records) + 399) // 400)
     if workers < 2:
         return ()
     # Replan long jobs as the machine recovers or other applications start.
@@ -93,7 +95,7 @@ def parallel_index(source, records, identities, report):
         batches = [(start, [(r.key, r.metadata, identities[r.key].hex()) for r in records[start:start+_BATCH]])
                    for start in range(i*_BATCH, len(records), workers*_BATCH)]
         request.write_text(json.dumps((source.name, str(source.cache_root.absolute()), batches)), encoding="utf8")
-        current_execution().run_external([sys.executable, "-IB", str(Path(__file__).resolve()), str(request)])
+        run_python_worker(current_execution(), ["-IB", str(Path(__file__).resolve()), str(request)])
         return True
 
     def collect():

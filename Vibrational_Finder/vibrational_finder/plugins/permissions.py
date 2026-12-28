@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
@@ -149,17 +150,50 @@ class PermissionStore:
     def set_allowed(self, identity: ReleaseIdentity, scope: str, allowed: bool) -> None:
         if scope not in _SCOPES or type(allowed) is not bool:
             raise ValueError("Unknown permission or invalid permission decision.")
-        state = self._read()
-        scopes = set(state.get(identity.key, ()))
-        if allowed:
-            scopes.add(scope)
-        else:
-            scopes.discard(scope)
-        if scopes:
+        with _CONTRIBUTION_LOCK:
+            state = self._read()
+            scopes = set(state.get(identity.key, ()))
+            if allowed:
+                scopes.add(scope)
+            else:
+                scopes.discard(scope)
+            # An empty entry distinguishes an explicit denial from an unreviewed build.
             state[identity.key] = sorted(scopes)
-        else:
-            state.pop(identity.key, None)
-        _write_policy(self.path, _encode_policy(state))
+            encoded = _encode_policy(state)
+            if len(encoded.encode("utf-8")) > _MAX_POLICY_BYTES:
+                raise ValueError("Plugin permissions file is too large.")
+            _write_policy(self.path, encoded)
+
+    def decisions(self, identity: ReleaseIdentity) -> frozenset | None:
+        """Strict snapshot for updates. Never treat a broken policy as consent."""
+        with _CONTRIBUTION_LOCK:
+            runtime = self._read().get(identity.key)
+            prefix = identity.key + ":"
+            grants = {(key[len(prefix):], scope)
+                      for key, scopes in self._read_contributions().items() if key.startswith(prefix)
+                      for scope in scopes}
+            if runtime is None and not grants:
+                return None
+            return frozenset(grants.union(runtime or ()))
+
+    @contextmanager
+    def first_decision(self, identity, scope, grants):
+        """Bind a reviewed update to its digest, undoing it if selection fails."""
+        with _CONTRIBUTION_LOCK:
+            if self.decisions(identity) is not None:
+                raise ValueError("Permissions changed. Reopen settings.")
+            contributions = {key: True for key in grants if key != scope}
+            try:
+                self.set_allowed_contributions(identity, contributions)
+                self.set_allowed(identity, scope, scope in grants)
+                yield
+            except BaseException:
+                state = self._read()
+                if identity.key in state:
+                    del state[identity.key]
+                    _write_policy(self.path, _encode_policy(state))
+                self.set_allowed_contributions(identity, dict.fromkeys(contributions, False))
+                raise
 
     def forget_plugin(self, plugin_id: str) -> None:
         """Discard this profile's grants when a plugin is uninstalled."""

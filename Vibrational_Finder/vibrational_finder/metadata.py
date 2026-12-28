@@ -3,15 +3,16 @@ from __future__ import annotations
 import os
 
 APP_NAME = "Raman Phase Finder"
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 # These methods are unchanged. Keep 1.0.6 recipes and result references valid.
 METHOD_VERSION = "1.0.6"
 MIN_SHELL_HOST = "1.0.6"
 MIN_MAC_HOST = "1.0.4"
+# b8 remains a valid rollback target for an updated shell on older hosts.
 MIN_CORE = "0.2.1b8"
-PACKAGED_DIGEST = "cbba89743752507c2a0fc8daf61086008e21e5b9a1ad3844355c511ca0cb1474"
-PACKAGED_SIZE = 607934
-PACKAGED_CORE = MIN_CORE
+PACKAGED_CORE = "0.2.1b9"
+PACKAGED_DIGEST = "f74e2bf87917a3b439b5134197775ab9dd9a3ebffd0271dcb0b0d0f1b1ec88d1"
+PACKAGED_SIZE = 614120
 # The native launcher, desktop packages and Sci environment share a stable release.
 HOST_VERSION = os.environ.get("RAMAN_HOST_VERSION", "1.1.0")
 AUTHOR = "Artem B. Kuznetsov"

@@ -85,7 +85,11 @@ def configure_runtime_paths() -> None:
     tempfile.tempdir = str(scratch)
     os.environ.setdefault("MPLCONFIGDIR", str(cache / "matplotlib"))
     os.environ.setdefault("NUMBA_CACHE_DIR", str(cache / "numba"))
-    os.environ.setdefault("SCIENTIFIC_CORE_UARM_DIR", str(cache / "uarm-v1"))
+    # Older Windows bootstraps set this before loading the updated shell.
+    # Discard only their generated private path. Keep custom and demo budgets.
+    if (os.environ.get("RAMAN_BUNDLED_SHELL") and os.environ.get("RAMAN_HOST_ROOT")
+            and os.environ.get("SCIENTIFIC_CORE_UARM_DIR") == str(cache / "uarm-v1")):
+        del os.environ["SCIENTIFIC_CORE_UARM_DIR"]
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 
 
