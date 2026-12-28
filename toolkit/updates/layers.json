@@ -9,9 +9,9 @@
     "host_api": 1,
     "sdk_api": 1,
     "name": "raman_shell-1.1.4-py3-none-any.whl",
-    "summary": "Raman 1.1.4 · Scientific Core b9. При обновлении плагинов в Qt и Tk сохраняются прежние разрешения. Новые права можно выбрать до установки. Восстановление прав DFT → Raman.",
+    "summary": "Raman 1.1.4 · Поиск по RRUFF и ROD, прогресс и отмена, просмотр кандидатов стрелками. Для восстановления библиотек Windows установите Full поверх текущей версии.",
     "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/raman_shell-1.1.4-py3-none-any.whl",
-    "sha256": "394369fac08332ee74cf472f78eb315969cddd4553628c8e96fe5567a4c0839a",
-    "size_bytes": 3217806
+    "sha256": "619d3e586360e5d9e80e40b30748ffedde8ebbf06dff0e11c0e20ba8e2d5c0c0",
+    "size_bytes": 3220384
   }
 }

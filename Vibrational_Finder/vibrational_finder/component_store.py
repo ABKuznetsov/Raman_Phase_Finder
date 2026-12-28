@@ -182,6 +182,11 @@ def launch_pin(data, part):
     # An installed upgrade may share a profile with an older downloaded pair.
     if item and version_key(item.version) < version_key(BASE[part]):
         return None
+    # A Windows repair can ship fixes for the same shell release. Do not mask
+    # them with a previously downloaded copy or change the saved rollback data.
+    if (item and part == "shell" and os.name == "nt" and item.version == BASE[part]
+            and (host_root() / "toolkit/installer.ini").is_file()):
+        return None
     # Older 1.0.6 preview shells override only some Qt modules. Pairing these
     # with a new renderer breaks import of the shared panel API on startup.
     if (item and part == "shell" and version_key(HOST_VERSION) >= version_key("1.0.6") and

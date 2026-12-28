@@ -90,6 +90,22 @@ class CandidateStatusLabel(QLabel):
         self.setToolTip(text)
 
 
+class CandidateTable(ManagedColumnTable):
+    rowNavigated = Signal(int)
+
+    def keyPressEvent(self, event):
+        # Let the table handle scrolling, sorting and extended selection. A
+        # generic currentCellChanged handler would also fire during refills.
+        before = self.currentRow()
+        super().keyPressEvent(event)
+        row = self.currentRow()
+        if (row >= 0 and row != before and event.key() in (
+                Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                Qt.Key.Key_Home, Qt.Key.Key_End)
+                and self.selectionModel().isRowSelected(row, self.rootIndex())):
+            self.rowNavigated.emit(row)
+
+
 class CandidateWorkspace(QWidget):
     matchRequested = Signal(str)
     cancelRequested = Signal()
@@ -166,7 +182,7 @@ class CandidateWorkspace(QWidget):
         self.browse_cancel_button.clicked.connect(self.cancelRequested)
         status_row.addWidget(self.browse_cancel_button)
         layout.addWidget(self.status_bar)
-        self.table = ManagedColumnTable(
+        self.table = CandidateTable(
             0, len(self.HEADERS), default_proportions=(0.15, 0.16, 0.31, 0.18, 0.10, 0.10)
         )
         self.table.setObjectName("candidateTable")
@@ -183,7 +199,7 @@ class CandidateWorkspace(QWidget):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
-        i18n.caption(self.table, "Click to preview a reference. Double-click to add it to the working set.", "setToolTip")
+        i18n.caption(self.table, "Click or use ↑ and ↓ to preview a reference. Double-click to add it to the working set.", "setToolTip")
         self.table.setItemDelegateForColumn(_COMPOUND_COLUMN, PhaseColorDelegate(self.table))
         self.table.set_column_layout_editable(False)
         self._candidate_menu = QMenu(self.table)
@@ -214,6 +230,7 @@ class CandidateWorkspace(QWidget):
         self.query_edit.returnPressed.connect(lambda: self.matchRequested.emit(self.query_edit.text().strip()))
         self.cancel_button.clicked.connect(self.cancelRequested)
         self.table.cellClicked.connect(lambda row, _column: self._emit_key(self.previewRequested, row))
+        self.table.rowNavigated.connect(lambda row: self._emit_key(self.previewRequested, row))
         self.table.cellDoubleClicked.connect(lambda row, _column: self._emit_key(self.acceptRequested, row))
 
     def candidate_key_at(self, row: int) -> str:
@@ -475,6 +492,7 @@ class CandidateWorkspace(QWidget):
 
     def _set_status_busy(self, busy: bool) -> None:
         self.stop_gain_button.setEnabled(not busy)
+        self.browse_cancel_button.setVisible(busy and self.search_controls.isHidden())
         if self.status_bar.property("searchBusy") == busy:
             return
         self.status_bar.setProperty("searchBusy", busy)

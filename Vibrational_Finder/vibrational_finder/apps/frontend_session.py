@@ -621,7 +621,7 @@ class FrontendSession:
         return self._queue_job(command.action_id, lambda: self._run_file_operation(command.action_id, path, metadata))
 
     def _submit_phase(self, command: FrontendCommand) -> FrontendCommandReceipt:
-        from vibrational_finder.cancellation import JobCancelled
+        from vibrational_finder.cancellation import JobCancelled, current_task_progress
         from vibrational_finder.interface_model.phase_search import store_options
 
         doc = self._document
@@ -702,7 +702,11 @@ class FrontendSession:
             if phase_request is not None:
                 if self._phase_controller is None:
                     self._phase_controller = frontend_phases.PhaseAnalysisController()
-                outcome = self._phase_controller.run(phase_request)
+                observer = current_task_progress.set(self._report_progress)
+                try:
+                    outcome = self._phase_controller.run(phase_request)
+                finally:
+                    current_task_progress.reset(observer)
             with self._lock:
                 if (self._closed or self._cancel.is_set() or self._document is not doc
                         or stamp != (doc._generation, doc.revision, doc.state.active_spectrum_key)
@@ -718,7 +722,7 @@ class FrontendSession:
                     return
                 self._band_search = None
                 self._background_preview = None
-                self._job = replace(self._job, status="finished", message=outcome.message)
+                self._job = replace(self._job, status="finished", message=outcome.message, completed=None, total=None)
                 self._advance()
 
         return self._queue_job(action, run)
@@ -1201,15 +1205,7 @@ class FrontendSession:
 
             executor = runtime()
             prepared = selected.prepare(executor, command.targets[1:], command.workflow_methods)
-            def progress(completed, total, step):
-                with self._lock:
-                    if not self._closed and self._busy and not self._cancel.is_set():
-                        updated = replace(self._job, completed=completed, total=total, message=step)
-                        if updated != self._job:
-                            self._job = updated
-                            self._advance()
-
-            observer = current_task_progress.set(progress)
+            observer = current_task_progress.set(self._report_progress)
             try:
                 outcome = executor.run(prepared)
             finally:
@@ -1224,6 +1220,14 @@ class FrontendSession:
 
         self._workflow_outputs = ()
         return self._queue_job(action, run_workflow)
+
+    def _report_progress(self, completed, total, step):
+        with self._lock:
+            if not self._closed and self._busy and not self._cancel.is_set():
+                updated = replace(self._job, completed=completed, total=total, message=step)
+                if updated != self._job:
+                    self._job = updated
+                    self._advance()
 
     def _finish_job(self, message=""):
         self._job = replace(self._job, status="finished", message=message)

@@ -166,8 +166,11 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
             if requested:
                 verified = find_ready_runtime(
                     ROOT, sci, frontend, features=selected, log_path=log,
+                    restore_readers=not forced and "formats" in selected and not _runtime_wheelhouse(frontend),
                     allow_optional_missing=not getattr(options, "setup_only", False))
-                if not verified and not forced and tk_seed:
+                # On Windows the saved selection already authorizes setup.
+                # Try to complete it first, then offer the chooser on failure.
+                if not verified and not forced and tk_seed and sys.platform != "win32":
                     interactive = True
                     if frontend == "qt":
                         error = desktop_setup.QT_SETUP_NEEDED
@@ -206,7 +209,7 @@ def _desktop_setup(options, sci, log, tk_seed, choices):
         except (ValueError, OSError, HTTPException) as exc:
             if forced or options.language or not tk_seed:
                 raise
-            error = str(exc)
+            error = exc
             interactive = True
     if interactive:
         ready = desktop_setup.choose(ROOT, sci, selected, error, prepare,

@@ -57,6 +57,31 @@ def rruff_url(package):
     return RRUFF_RAMAN_ARCHIVES[package]
 
 
+@dataclass(frozen=True)
+class RruffGuide:
+    """Keep the original archive selection while the user visits the browser."""
+    package: str
+
+    @property
+    def url(self):
+        return rruff_url(self.package)
+
+    def instructions(self):
+        return tr("1. Save {file} in your browser. Do not unzip it.\n"
+                  "2. Return here, click Install from ZIP… and select the downloaded file.").format(
+                      file=self.url.rsplit("/", 1)[-1])
+
+    def open_browser(self, launch):
+        if not downloads_enabled():
+            return tr(NO_NETWORK)
+        try:
+            if launch(self.url):
+                return ""
+        except OSError:
+            pass
+        return tr("Could not open the browser. Copy the link below and open it manually.")
+
+
 def archive_url(name, package):
     if name == "RRUFF":
         return rruff_url(package)
@@ -98,7 +123,7 @@ def requested_sources(parameters):
 
 INDEX_FAILED = "Database saved. Indexing is incomplete. Check the scientific libraries and click Build index to resume."
 INDEXING = "Preparing for Match and Gain"
-MANUAL = "RRUFF could not be downloaded automatically. Download the archive in your browser, then choose Install from ZIP… under RRUFF. Do not unzip the file."
+MANUAL = "RRUFF could not be downloaded automatically."
 
 
 def download_warning(message):

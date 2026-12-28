@@ -142,6 +142,50 @@ class SourceActionCard(QFrame):
         self.packages.setEnabled(not busy)
 
 
+class RruffDownloadDialog(QDialog):
+    """Keep instructions and the selected package alive during browser handoff."""
+
+    def __init__(self, owner, guide, warning):
+        super().__init__(owner)
+        self.guide = guide
+        self.warning = warning
+        self.setWindowTitle("RRUFF")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setMinimumWidth(490)
+        layout = QVBoxLayout(self)
+        self.status = QLabel(warning)
+        self.status.setVisible(bool(warning))
+        steps = i18n.watch(QLabel(), "steps", lambda label: label.setText(guide.instructions()))
+        link = QLabel(guide.url)
+        for label in (self.status, steps, link):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            layout.addWidget(label)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        download = i18n.caption(QPushButton(), "Download in browser")
+        download.setEnabled(db.downloads_enabled())
+        download.clicked.connect(self.open_browser)
+        install = i18n.caption(QPushButton(), "Install from ZIP…")
+        install.clicked.connect(lambda: owner._install_file("RRUFF", guide.package, self))
+        close = i18n.caption(QPushButton(), "Close")
+        close.clicked.connect(self.reject)
+        buttons.addWidget(download)
+        buttons.addWidget(install)
+        buttons.addStretch()
+        buttons.addWidget(close)
+
+    def open_browser(self):
+        error = self.guide.open_browser(lambda url: QDesktopServices.openUrl(QUrl(url)))
+        self.show_status(error or self.warning)
+
+    def show_status(self, message):
+        self.status.setText(message)
+        self.status.setVisible(bool(message))
+        self.adjustSize()
+
+
 class SourceSettingsPanel(QWidget):
     sourcesChanged = Signal()
     updateRequested = Signal(str, str)
@@ -163,6 +207,7 @@ class SourceSettingsPanel(QWidget):
         self.document = document
         self.settings = settings
         self._progress = None
+        self._rruff_dialog = None
         self._populated = False
         self._operation_running = False
         self._reference_lane = reference_lane
@@ -468,17 +513,17 @@ class SourceSettingsPanel(QWidget):
         if row.packages:
             card.packages.setCurrentIndex(max(0, card.packages.findData(selected_package)))
             card.packages.show()
-        def install_file():
-            rds = name == "OpenSpecy"
-            title = i18n.tr("Install from RDS…" if rds else "Install from ZIP…")
-            path, _ = QFileDialog.getOpenFileName(self, title, "", "RDS (*.rds *.RDS)" if rds else "ZIP (*.zip)")
-            if path:
-                self.installZipRequested.emit(name, card.packages.currentData(), path)
+        def browser_download():
+            package = card.packages.currentData()
+            if name == "RRUFF":
+                self._show_rruff_guide(package).open_browser()
+            else:
+                QDesktopServices.openUrl(QUrl(db.archive_url(name, package)))
 
         callbacks = {
-            "browser_zip": lambda: QDesktopServices.openUrl(QUrl(db.archive_url(name, card.packages.currentData()))),
-            "install_zip": install_file,
-            "install_rds": install_file,
+            "browser_zip": browser_download,
+            "install_zip": lambda: self._install_file(name, card.packages.currentData(), self),
+            "install_rds": lambda: self._install_file(name, card.packages.currentData(), self),
             "update": lambda: self.updateRequested.emit(name, str(card.packages.currentData() or "")),
             "build_index": lambda: self.buildIndexRequested.emit(name),
             "clear": lambda: self._request_clear_cache(name),
@@ -525,6 +570,21 @@ class SourceSettingsPanel(QWidget):
         if self._confirm(i18n.tr("Clear line index"), i18n.tr("Delete the derived line index for {name}?").format(name=source_name(name))):
             self.clearIndexRequested.emit(name)
 
+    def _install_file(self, name, package, parent):
+        rds = name == "OpenSpecy"
+        title = i18n.tr("Install from RDS…" if rds else "Install from ZIP…")
+        path, _ = QFileDialog.getOpenFileName(parent, title, "", "RDS (*.rds *.RDS)" if rds else "ZIP (*.zip)")
+        if path:
+            self.installZipRequested.emit(name, package, path)
+
+    def _show_rruff_guide(self, package, warning=""):
+        if self._rruff_dialog is None:
+            guide = db.RruffGuide(package or db.SOURCES[0].package)
+            self._rruff_dialog = RruffDownloadDialog(self, guide, warning)
+            self._rruff_dialog.finished.connect(lambda: setattr(self, "_rruff_dialog", None))
+            self._rruff_dialog.open()
+        return self._rruff_dialog
+
     def _end_progress(self, message=""):
         if self._progress is not None:
             dialog, self._progress = self._progress, None
@@ -534,13 +594,7 @@ class SourceSettingsPanel(QWidget):
         if db.manual_download_needed(message):
             card = self.source_action_cards.get("RRUFF")
             package = card.packages.currentData() if card else None
-            url = db.rruff_url(package or db.SOURCES[0].package)
-            box = QMessageBox(QMessageBox.Icon.Warning, i18n.tr("Spectroscopy databases"), warning, parent=self.window())
-            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            download = box.addButton(i18n.tr("Download in browser"), QMessageBox.ButtonRole.ActionRole)
-            download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(url)))
-            box.addButton(QMessageBox.StandardButton.Close)
-            box.open()
+            self._show_rruff_guide(package, warning)
         elif warning:
             QMessageBox.warning(self, i18n.tr("Spectroscopy databases"), warning)
 
@@ -560,7 +614,7 @@ class SourceSettingsPanel(QWidget):
             text = name
         if operation in ("update", "install_zip", "install_rds", "build_index", db.OPERATION, "progress"):
             if self._progress is None:
-                self._progress = QProgressDialog(text, i18n.tr("Cancel"), 0, 0, self.window())
+                self._progress = QProgressDialog(text, i18n.tr("Cancel"), 0, 0, self._rruff_dialog or self.window())
                 self._progress.setWindowTitle(i18n.tr("Spectroscopy databases"))
                 self._progress.setMinimumWidth(420)
                 self._progress.setWindowModality(Qt.WindowModality.WindowModal)
@@ -573,6 +627,8 @@ class SourceSettingsPanel(QWidget):
     def set_operation_succeeded(self, name: str, operation: str, message: str = "") -> None:
         self._operation_running = False
         self._end_progress(message)
+        if name == "RRUFF" and operation == "install_zip" and self._rruff_dialog is not None:
+            self._rruff_dialog.accept()
         self.refresh()
         if operation == db.OPERATION:
             self.sourcesChanged.emit()
@@ -584,6 +640,8 @@ class SourceSettingsPanel(QWidget):
             message = db.retry_message(name)
         elif operation != db.OPERATION:
             message = f"{source_name(name)} · {i18n.tr(message)}"
+        if name == "RRUFF" and operation == "install_zip" and self._rruff_dialog is not None:
+            self._rruff_dialog.show_status(message)
         i18n.value_label(self.operation_status, message, "")
         self._apply_operation_state()
         self._end_progress(message)

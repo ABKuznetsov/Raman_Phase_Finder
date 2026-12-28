@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from vibrational_finder.core.data_sources import SourceQuery
-from vibrational_finder.cancellation import JobCancelled, checkpoint
+from vibrational_finder.cancellation import JobCancelled, checkpoint, report_task_progress
 from vibrational_finder.core.models import CandidateRecord, SignalKind
 from vibrational_finder.core.scientific_options import BandDetectionOptions, PreprocessingOptions
 from vibrational_finder.core.search_types import CandidateSearchOptions, CandidateSearchResult
@@ -98,7 +98,10 @@ class CandidateSearchService:
                 )
                 preprocessing = (matching.preprocessing if for_gain
                                  else PreprocessingOptions(baseline_method="arpls"))
+                report_task_progress(0, None, "Preprocessing the spectrum…")
                 processed = preprocess_spectrum(observed, preprocessing, generation=generation)
+                checkpoint()
+                report_task_progress(0, None, "Detecting bands…")
                 if not for_gain and matching.band_detection is None:
                     processed, detection = _automatic_raman_peaks(processed, detection)
                 observed_bands = detect_project_bands(processed, detection, generation, preprocessing)
@@ -113,6 +116,7 @@ class CandidateSearchService:
                 shift_step=matching.shift_step_cm1, peak_priority=options.peak_priority, trial=trial,
             )
             if for_gain and options.accepted_profiles and options.refine_raman_profiles and ranked.matches:
+                report_task_progress(0, None, "Comparing profiles…")
                 from vibrational_finder.services.mixture_fit import rank_profiles
                 rank_profiles(observed, ranked.matches, options.accepted_profiles,
                               matching.max_shift_cm1, matching.gain_window)

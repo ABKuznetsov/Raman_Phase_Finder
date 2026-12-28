@@ -493,13 +493,15 @@ class PhaseAnalysisController:
         self.cache = GainEvidenceCache()
 
     def run(self, request):
-        from vibrational_finder.cancellation import JobCancelled
+        from vibrational_finder.cancellation import JobCancelled, report_task_progress
         from vibrational_finder.core.task_runtime import run_core_task
 
         if not request.current():
             raise JobCancelled()
 
         def work():
+            if request.command.action_id in (RUN_MATCH, RUN_GAIN):
+                report_task_progress(0, None, "Preparing spectrum and databases…")
             apply, message = prepare(request.document, request.spectrum, request.command, request.catalog,
                                      request.index, cache=self.cache, supplied=request.supplied)
             return PhaseOutcome(request, apply, message)

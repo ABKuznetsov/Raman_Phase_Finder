@@ -5,7 +5,7 @@ import re
 import sys
 from time import monotonic
 
-from setup_runtime import packaged_wheels
+from setup_runtime import PackageConflictError, PackageNetworkError, PackageSetupError, SharedPythonError, packaged_wheels
 from vibrational_finder.apps.distribution import offline
 from vibrational_finder.apps.frontend_startup import read_worker_limit
 from vibrational_finder.metadata import HOST_VERSION
@@ -114,6 +114,9 @@ def inventory(root: Path, sci: Path):
 
 def version_summary(environments, selected):
     fields = []
+    versions = sorted({info["python"] for info in environments if info.get("python")})
+    if versions and versions != [sys.version.split()[0]]:
+        fields.append("Python " + ", ".join(versions))
     for option, name, title in (("qt", "pyside6-essentials", "PySide6"), ("numpy", "numpy", "NumPy"),
                                 ("scipy", "scipy", "SciPy"), ("formats", "pyarrow", "PyArrow")):
         if option not in selected:
@@ -124,6 +127,32 @@ def version_summary(environments, selected):
             span = ordered[0] if len(ordered) == 1 else f"{ordered[0]}–{ordered[-1]}"
             fields.append(f"{title} {span}")
     return "  ·  ".join(fields)
+
+
+def setup_error_text(error, messages):
+    if isinstance(error, PackageSetupError):
+        if not messages:
+            return str(error)
+        reason = (f"Не найден совместимый пакет {error.package}." if error.package
+                  else "Не удалось установить необходимые библиотеки.")
+        return f"{reason} Подробности в {error.log_path}"
+    if isinstance(error, PackageNetworkError):
+        return ("Не удалось загрузить библиотеки. Проверьте подключение и повторите попытку."
+                if messages else str(error))
+    if isinstance(error, PackageConflictError):
+        return ("Не удалось подобрать совместимые библиотеки. Установленные версии сохранены."
+                if messages else "No compatible combination found. Installed versions have been preserved.")
+    if not isinstance(error, SharedPythonError):
+        return messages.get(str(error), str(error))
+    if not messages:
+        return str(error)
+    if error.incompatible:
+        reason = f"В Sci/env установлен Python {error.version}. Для выбранных компонентов нужен Python {error.required}."
+    elif error.version:
+        reason = f"Python {error.version} в Sci/env не прошёл проверку запуска."
+    else:
+        reason = "Не удалось проверить Python в Sci/env."
+    return f"{reason} Общая среда осталась без изменений. Подробности в {error.log_path}"
 
 
 def has_packages(root, frontend, selected, environments):
@@ -170,6 +199,17 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         raise ValueError(f"No desktop available. Use --frontend tkinter, --frontend qt or --core-only. {exc}") from exc
     win.withdraw()
     win.title("Raman Phase Finder")
+    timers = {}
+
+    def schedule(delay, callback):
+        timers[callback] = win.after(delay, callback)
+
+    def close():
+        # A second Tk window can reuse Tcl's event queue after this one exits.
+        for timer in timers.values():
+            win.after_cancel(timer)
+        win.destroy()
+
     win.columnconfigure(0, weight=1)
     win.rowconfigure(0, weight=1)
     canvas = tk.Canvas(win, highlightthickness=0, borderwidth=0, width=1, height=1,
@@ -231,7 +271,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
     win.bind("<Next>", lambda _: canvas.yview_scroll(1, "pages"))
     heading = ("TkDefaultFont", 14, "bold")
     label("Raman работает через Sci" if ru else "Raman runs through Sci", font=heading)
-    base = f"Python {sys.version.split()[0]}  ·  Tk {win.tk.call('info', 'patchlevel')}"
+    base = ("Мастер" if ru else "Setup") + f"  ·  Python {sys.version.split()[0]}  ·  Tk {win.tk.call('info', 'patchlevel')}"
     summary = label(base)
     events = SimpleQueue()
     stop = Event()
@@ -281,14 +321,14 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 text += f"  ·  {hz:g} " + ("Гц" if ru else "Hz")
             if text != profile.get():
                 profile.set(text)
-            win.after(1000, display_profile)
+            schedule(1000, display_profile)
 
         display_profile()
     if mac_package and error:
         current = current & {"ru"}
     setup_notice = None
     if (error and (not bundled or error != QT_SETUP_NEEDED)) or (offline() and not check_downloads and not bundled):
-        setup_notice = label(t(error)[:250] if error else t("Offline: only local files can be used."),
+        setup_notice = label(setup_error_text(error, messages)[:250] if error else t("Offline: only local files can be used."),
                              foreground="#bf3450")
     auto_qt = first_run and not error
     if auto_qt and bundled:
@@ -311,6 +351,8 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 setup_notice.grid_remove()
         candidates = (environments or {}).get(frontend, [])
         versions = version_summary(candidates, values)
+        if environments is not None and not candidates and (sci / "env").is_dir():
+            versions = "Не удалось проверить Python" if ru else "Could not check Python"
         summary.configure(text=base + ("\n" + ("В Sci  ·  " if ru else "In Sci  ·  ") + versions if versions else ""))
         if "qt" in values:
             qt_note.grid()
@@ -327,6 +369,9 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 found = False
             if found:
                 note = "Библиотеки найдены в Sci. Проверим их при запуске." if ru else "Packages found in Sci. Raman will verify them at startup."
+            elif bundled and sys.platform == "win32" and not offline():
+                note = ("Сначала используем комплект Full. Если версии не подойдут, проверим PyPI."
+                        if ru else "Raman will use Full first and check PyPI if the versions do not match.")
             else:
                 note = ("Недостающие библиотеки установятся в общую среду Sci."
                         if ru else "Missing packages will be installed in the shared Sci environment.")
@@ -367,10 +412,12 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         "build": "Готовим сборку" if ru else "Preparing build",
         "install": "Устанавливаем библиотеки…" if ru else "Installing libraries…",
         "verify": t("Checking installed packages…"),
+        "deferred": "Запуск без части форматов" if ru else "Starting with some formats unavailable",
     }
 
     started = 0.0
     phase = ""
+    partial = False
 
     def update_status():
         seconds = int(monotonic() - started)
@@ -387,7 +434,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         try:
             result = prepare(values, report, stop)
         except Exception as exc:
-            events.put(("failure", str(exc)))
+            events.put(("failure", setup_error_text(exc, messages)))
         else:
             events.put(("done", result))
 
@@ -426,11 +473,12 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
         Thread(target=lambda: events.put(("network", _download_options())), daemon=True).start()
 
     def accept():
-        nonlocal busy, auto_qt, started, phase
+        nonlocal busy, auto_qt, started, phase, partial
         if busy:
             return
         auto_qt = False
         busy = True
+        partial = False
         controls(False)
         failure.set("")
         error_label.grid_remove()
@@ -443,14 +491,14 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
 
     def cancel():
         if not busy:
-            win.destroy()
+            close()
             return
         stop.set()
         abort.state(["disabled"])
         status.set(t("Cancelling…"))
 
     def poll():
-        nonlocal answer, busy, available, checking, environments, local_qt, local_formats, phase
+        nonlocal answer, busy, available, checking, environments, local_qt, local_formats, phase, partial
         while True:
             try:
                 kind, value = events.get_nowait()
@@ -462,11 +510,9 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 if offline():
                     network.set(t("Offline: only local files can be used."))
                 elif not available:
-                    network.set("Не удалось связаться с PyPI. Можно повторить проверку или запустить Tk без загрузок."
-                                if ru else "Could not reach PyPI. Check again or start Tk without downloads.")
+                    network.set("Сначала проверим локальные библиотеки." if ru else "Checking local packages first.")
                 elif "qt" not in available:
-                    network.set("Не удалось проверить пакеты Qt на PyPI. Можно выбрать Qt и повторить попытку."
-                                if ru else "Could not check the Qt packages on PyPI. You can still select Qt and retry.")
+                    network.set("Совместимость Qt проверим при запуске." if ru else "Qt will be checked at startup.")
                 else:
                     network.set("Загрузки доступны." if ru else "Downloads available.")
                 update_default()
@@ -487,6 +533,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 if not stop.is_set():
                     if isinstance(value, tuple):
                         action, package = value
+                        partial = action == "deferred"
                         phase = f"{steps[action]}  ·  {package}"
                     else:
                         phase = steps[value]
@@ -494,13 +541,18 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 bar.stop()
                 if not stop.is_set():
                     answer = value, workers.current()
-                win.destroy()
+                    if partial:
+                        bar.grid_remove()
+                        status.set(phase)
+                        abort.state(["disabled"])
+                        schedule(1500, close)
+                        return
+                close()
                 return
             else:
                 bar.stop()
                 bar.grid_remove()
                 status.set("")
-                value = t(value)
                 if mac_package or (check_downloads and flags["qt"].get()):
                     value = ("Можно запустить Tk без загрузок. " if ru else "You can start Tk without downloads. ") + value
                 if mac_package and flags["formats"].get():
@@ -516,7 +568,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
                 controls(True)
         if busy and not stop.is_set():
             update_status()
-        win.after(60, poll)
+        schedule(60, poll)
 
     languages = ("Английский", "Русский") if ru else ("English", "Russian")
     for key, title, choices in (("qt", "Shell", ("Raman · Tk", "Raman · Qt")),
@@ -534,13 +586,14 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
     else:
         label(t("Optional downloads"), font=heading)
     details = label("")
-    qt_note = label("Qt  ·  PySide6, pyqtgraph, NumPy, SciPy")
+    qt_note = label("Qt  ·  PySide6, pyqtgraph, NumPy, SciPy, pybaselines")
     titles = {"scipy": "SciPy", "numpy": "NumPy", "formats": "Additional import formats"}
     notes = {
         "scipy": ("Обработка спектров  ·  NumPy, pybaselines, certifi" if ru else
                   "Spectrum processing  ·  NumPy, pybaselines, certifi"),
         "numpy": "Расчёты и работа с массивами" if ru else "Calculations and array operations",
-        "formats": "Импорт файлов  ·  ramanchada2, PyArrow" if ru else "File import  ·  ramanchada2, PyArrow",
+        "formats": ("Приборные файлы, Oulu CRD и OpenSpecy. Подключим доступные форматы."
+                    if ru else "Instrument files, Oulu CRD and OpenSpecy. Available formats will be enabled."),
     }
     for key, note in notes.items():
         check = ttk.Checkbutton(frame, text=t(titles[key]), variable=flags[key], command=lambda k=key: refresh(k))
@@ -576,7 +629,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
     abort = ttk.Button(bottom, text=t("Cancel"), command=cancel)
     abort.pack(side="right", padx=7)
     win.protocol("WM_DELETE_WINDOW", cancel)
-    win.after(60, poll)
+    schedule(60, poll)
     win.bind("<Return>", lambda _: accept())
     win.bind("<Escape>", lambda _: cancel())
     sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
@@ -598,7 +651,7 @@ def choose(root: Path, sci: Path, current: set[str], error: str, prepare, *, fir
     refresh()
     if check_downloads:
         probe()
-    win.after(80, fit)
+    schedule(80, fit)
     win.deiconify()
     win.lift()
     win.mainloop()

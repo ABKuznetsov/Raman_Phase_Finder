@@ -32,8 +32,8 @@
       "arch": "x86_64",
       "version": "1.1.4",
       "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe",
-      "sha256": "03c02b64a6fe7329048a547a1489b418724c0f8e5176ede9c472494554f71372",
-      "size_bytes": 31141176
+      "sha256": "ee98ed8675eb6dd8026751f7cdf46c2787f8e2165d067bd09abca3474b2af1d8",
+      "size_bytes": 31146338
     },
     {
       "name": "Raman_Phase_Finder_Setup_1.1.4_Full.exe",
@@ -42,13 +42,13 @@
       "arch": "x86_64",
       "version": "1.1.4",
       "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe",
-      "sha256": "4e601844b04a03f25db6001c5906089385be763ab0382e3b8a0c90c7f2e23531",
-      "size_bytes": 298715822
+      "sha256": "b054eb26e3ca0c0cc82f663c70b837845287527dc2ab088228893732d127e3b4",
+      "size_bytes": 300509105
     }
   ],
   "summary": [
-    "Windows 1.1.4 includes Scientific Core 0.2.1b9 and preserves plugin permission choices during updates.",
-    "Light includes Python and Tk. Choose Full on the release page for offline Qt and scientific libraries.",
-    "The macOS installers remain at version 1.1.3."
+    "Windows 1.1.4 now checks phase search dependencies and restores missing packages for the selected desktop.",
+    "For startup or missing library errors, close Raman and run Full over your current installation. Keep your Sci environment.",
+    "Light includes Python and Tk. The macOS installers remain at version 1.1.3."
   ]
 }

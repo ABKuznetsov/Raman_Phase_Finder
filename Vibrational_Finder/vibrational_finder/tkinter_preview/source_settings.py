@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.parse import urlsplit
 import webbrowser
 
+from vibrational_finder.interface_model import database_guide as db
 from vibrational_finder.interface_model.data_sources import (
     CONNECTION_TYPES, REST_FIELDS, mapping_cells, package_label, source_detail, source_name,
 )
@@ -105,6 +106,39 @@ class RestDialog(simpledialog.Dialog):
         return True
 
 
+class RruffDownloadDialog(tk.Toplevel):
+    def __init__(self, owner, guide, warning):
+        super().__init__(owner)
+        self.guide = guide
+        self.warning = warning
+        self.transient(owner)
+        self.title("RRUFF")
+        self.bind("<Escape>", lambda _: self.destroy())
+        frame = ttk.Frame(self, padding=14)
+        frame.pack(fill="both", expand=True)
+        self.status = ttk.Label(frame, text=warning, wraplength=480)
+        self.status.pack(fill="x")
+        steps = ttk.Label(frame, wraplength=480, justify="left")
+        watch(steps, "steps", lambda label: label.configure(text=guide.instructions()))
+        steps.pack(fill="x", pady=8)
+        link = ttk.Entry(frame, width=65)
+        link.insert(0, guide.url)
+        link.configure(state="readonly")
+        link.pack(fill="x", pady=(0, 12))
+        download = caption(ttk.Button(frame, command=self.open_browser), "Download in browser")
+        download.pack(side="left")
+        if not db.downloads_enabled():
+            download.state(["disabled"])
+        install = ttk.Button(frame, command=lambda: owner._install_file("rruff", guide.package, "install_zip", self))
+        caption(install, "Install from ZIP…").pack(side="left", padx=6)
+        caption(ttk.Button(frame, command=self.destroy), "Close").pack(side="right")
+        self.grab_set()
+
+    def open_browser(self):
+        error = self.guide.open_browser(webbrowser.open)
+        self.status.configure(text=error or self.warning)
+
+
 class SourceSettingsWindow(tk.Toplevel):
     def __init__(self, desktop):
         super().__init__(desktop.root)
@@ -116,6 +150,7 @@ class SourceSettingsWindow(tk.Toplevel):
         self._package_by_source = {}
         self._jobs = set()
         self._progress = None
+        self._rruff_dialog = None
         self._download = None
         self.title(tr("Spectroscopy databases"))
         self.geometry("900x550")
@@ -188,7 +223,6 @@ class SourceSettingsWindow(tk.Toplevel):
         if self.desktop._submit(action, **arguments):
             if self.desktop._last_job is not None:
                 self._jobs = {self.desktop._last_job}
-                from vibrational_finder.interface_model import database_guide as db
                 params = arguments.get("parameters", {})
                 if action == MAINTAIN_SOURCE and params.get("operation") in (
                         "update", "install_zip", "install_rds", "build_index", db.OPERATION):
@@ -199,7 +233,9 @@ class SourceSettingsWindow(tk.Toplevel):
 
     def _show_progress(self):
         window = self._progress = tk.Toplevel(self)
-        window.transient(self)
+        window.transient(self._rruff_dialog or self)
+        if self._rruff_dialog is not None:
+            window.grab_set()
         window.title(tr("Spectroscopy databases"))
         window.protocol("WM_DELETE_WINDOW", self._cancel)
         self._progress_label = ttk.Label(window, width=56, wraplength=420, text=tr("Preparing…"))
@@ -209,18 +245,31 @@ class SourceSettingsWindow(tk.Toplevel):
         bar.start()
         ttk.Button(window, text=tr("Cancel"), command=self._cancel).pack(pady=12)
 
+    def _show_rruff_guide(self, package, warning=""):
+        if self._rruff_dialog is None:
+            self._rruff_dialog = RruffDownloadDialog(self, db.RruffGuide(package), warning)
+            self._rruff_dialog.bind("<Destroy>", self._guide_closed)
+        return self._rruff_dialog
+
+    def _guide_closed(self, event):
+        if event.widget is self._rruff_dialog:
+            self._rruff_dialog = None
+
     def _update_progress(self, job):
-        from vibrational_finder.interface_model import database_guide as db
         if job.status in ("running", "queued"):
             self._progress_label.configure(text=job.message or tr(job.label))
             return
         self._progress.destroy()
         self._progress = None
+        if self._rruff_dialog is not None:
+            if job.status == "finished":
+                self._rruff_dialog.destroy()
+            else:
+                self._rruff_dialog.status.configure(text=tr(job.message))
+                self._rruff_dialog.grab_set()
         warning = db.download_warning(job.message)
         if db.manual_download_needed(job.message):
-            if messagebox.askyesno(tr("Spectroscopy databases"), warning + "\n\n" + tr("Download in browser") + "?",
-                                   parent=self, default="no"):
-                webbrowser.open(db.rruff_url(self._archive_key))
+            self._show_rruff_guide(self._archive_key, warning)
         elif warning:
             messagebox.showwarning(tr("Spectroscopy databases"), warning, parent=self)
 
@@ -238,7 +287,6 @@ class SourceSettingsWindow(tk.Toplevel):
             return
         if any(job.status in ("queued", "running") for job in self.view.jobs):
             return
-        from vibrational_finder.interface_model import database_guide as db
         choices, self._download = self._download, None
         if not choices or not db.downloads_enabled() or MAINTAIN_SOURCE not in self.desktop.active_actions:
             self.status.configure(text=tr(db.UNAVAILABLE))
@@ -306,21 +354,26 @@ class SourceSettingsWindow(tk.Toplevel):
         values = {"operation": key}
         selected = self.package.current()
         if key in {"browser_zip", "install_zip", "install_rds"} and 0 <= selected < len(row.packages):
-            from vibrational_finder.interface_model import database_guide as db
             package = row.packages[selected].key
             if key == "browser_zip":
-                webbrowser.open(db.archive_url(row.name, package))
+                if row.name == "RRUFF":
+                    self._show_rruff_guide(package).open_browser()
+                else:
+                    webbrowser.open(db.archive_url(row.name, package))
                 return
-            rds = key == "install_rds"
-            path = filedialog.askopenfilename(parent=self, title=tr("Install from RDS…" if rds else "Install from ZIP…"),
-                                              filetypes=[("RDS", "*.rds *.RDS")] if rds else [("ZIP", "*.zip")])
-            if path:
-                self._submit(MAINTAIN_SOURCE, reference_source_id=row.id, paths=(path,),
-                             parameters={"operation": key, "package": package})
+            self._install_file(row.id, package, key, self)
             return
         if key == "update" and 0 <= selected < len(row.packages):
             values["package"] = row.packages[selected].key
         self._submit(MAINTAIN_SOURCE, reference_source_id=row.id, parameters=values)
+
+    def _install_file(self, source_id, package, key, parent):
+        rds = key == "install_rds"
+        path = filedialog.askopenfilename(parent=parent, title=tr("Install from RDS…" if rds else "Install from ZIP…"),
+                                          filetypes=[("RDS", "*.rds *.RDS")] if rds else [("ZIP", "*.zip")])
+        if path:
+            self._submit(MAINTAIN_SOURCE, reference_source_id=source_id, paths=(path,),
+                         parameters={"operation": key, "package": package})
 
     def _browse(self, _event=None):
         row = self._current()

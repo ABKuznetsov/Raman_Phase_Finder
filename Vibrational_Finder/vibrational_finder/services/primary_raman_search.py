@@ -13,7 +13,7 @@ from vibrational_finder.core.data_sources import SourceQuery
 from vibrational_finder.core.models import CandidateRecord, MatchScore, SignalKind, SignalTrace
 from vibrational_finder.core.task_runtime import map_calculations
 from vibrational_finder.band_detection import BandDetectionOptions, extract_reference_band_set
-from vibrational_finder.cancellation import JobCancelled, checkpoint
+from vibrational_finder.cancellation import JobCancelled, checkpoint, report_task_progress
 from vibrational_finder.models import CompoundCandidate, ReferenceBandSet, ReferenceSpectrum, SpectralBand, VibrationalMatchResult
 from vibrational_finder.raman_gain import (
     GainMatch, GainWindow, RamanPeakPriority, compare_raman_bands, gain_band_is_strong,
@@ -128,6 +128,7 @@ def rank_raman_index(
 
     for source in sources:
         checkpoint()
+        report_task_progress(0, None, source.name)
         hits: list[tuple[float, int, _Hit]] = []
         scanned = unreadable = 0
         first_error = ""
@@ -142,11 +143,20 @@ def rank_raman_index(
             # Keep source access and the ranking heap on their owner thread. Bound
             # the number of unindexed profiles held while a block is being scored.
             batch_size = 400 if cache is not None else 96
+            read_batch = getattr(source, "load_unindexed_profiles", None) if cache is not None else None
             archive_rows = []
             for start in range(0, len(records), batch_size):
                 checkpoint()
+                report_task_progress(start, len(records), source.name)
                 batch = records[start:start + batch_size]
                 indexed = cache.load_band_sets([row.key for row in batch], recipe) if cache is not None else {}
+                # An interrupted index build may leave thousands of raw records.
+                # Read each ZIP directory once per block, not once per spectrum.
+                raw = None
+                if read_batch is not None:
+                    missing = [row for row in batch if row.key not in indexed and row.key not in seen]
+                    if missing:
+                        raw = read_batch(missing)
                 pending = []
                 for record in batch:
                     checkpoint()
@@ -157,7 +167,7 @@ def rank_raman_index(
                     reference = None
                     if bands is None:
                         try:
-                            reference = source.load_spectrum(record)
+                            reference = raw[record.key] if raw is not None else source.load_spectrum(record)
                             checkpoint()
                             require_shift(reference.x_unit, "Reference")
                             bands = reference.band_set
@@ -235,6 +245,10 @@ def rank_raman_index(
         # An optional extra pass reorders a wider, already scored shortlist using
         # cached matched pairs. It neither revisits the database nor loads extra profiles.
         ordered = sorted(hits, reverse=True)
+        if scanned and source.name not in result.failures:
+            report_task_progress(len(records), len(records), source.name)
+        if ordered:
+            report_task_progress(0, None, "Refining candidates…")
         if weights:
             for _, _, hit in ordered:
                 hit.ranked_score = priority_score(hit.score, hit.match, weights)

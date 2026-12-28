@@ -13,7 +13,9 @@
 **Choose Full if you’re unsure.** It includes Python, the Qt interface and the scientific libraries, so you can install them offline without setting up a Python environment yourself.
 
 - [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Full.pkg) · 345 MiB · macOS 14+
-- [Windows x64 · 1.1.4 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe) · 285 MiB
+- [Windows x64 · 1.1.4 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe) · 287 MiB
+
+**Already on Windows 1.1.4?** If startup or phase search fails, close Raman and run the updated Full installer above. Keep `Sci\env`. The app checks the selected libraries on launch and can restore missing packages. A shell update alone cannot repair the Windows launcher.
 
 ### Light — for experienced users
 
@@ -110,7 +112,7 @@ On Windows 10 version 1809 or later or Windows 11, run the x64 installer and app
 
 **Updating an existing installation**
 
-- **1.0.6 or later** — Save your project, choose **Help → Check for updates**, update Scientific Core to 0.2.1b8 or later, restart, then install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
+- **Shell updates from 1.0.6 through 1.1.3** — Save your project, choose **Help → Check for updates**, update Scientific Core to 0.2.1b8 or later, restart, then install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
 - **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe) to upgrade directly to 1.1.4. Version 1.0.0 requires a manual installation.
 - **Plugin permissions** — Check the source before confirming an update. For a recognized build, the Plugin Center keeps your choices for unchanged commands and asks about added permissions. Unchecked requests stay off. Cancel to keep your current version. If Raman cannot verify the previous build, review the full list. Python plugins can access your files and network.
 - **Missing DFT panel after an earlier update** — In the Plugin Center, select DFT → Raman 0.1.4 and open **Permissions**. If the old permissions can be recovered, Raman preselects them. Review the panel, plot layer and command permissions, then choose **Save**.

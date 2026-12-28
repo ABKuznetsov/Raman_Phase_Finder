@@ -22,6 +22,7 @@ from runtime_candidates import (
 
 
 _FRONTENDS = {"core", "tkinter", "qt"}
+_READERS = {"ramanchada2", "pyarrow", "ijson", "rdata"}
 _PROBE_TIMEOUT = 90
 _PROBE = """
 import importlib, importlib.metadata, json, sys, sysconfig
@@ -49,7 +50,9 @@ for requirement in json.loads(sys.argv[1]):
         raise SystemExit(f"Need {requirement}, found {version}")
     module = modules.get(name, name.replace("-", "_"))
     # Optional instrument readers are loaded lazily.
-    if name in {"ramanchada2", "pyarrow"}:
+    if name == "ijson" and sys.platform == "win32":
+        imports.append(module)
+    elif name in {"ramanchada2", "pyarrow", "ijson", "rdata"}:
         if find_spec(module) is None:
             raise SystemExit(f"Missing module: {module}")
     elif name in checked_imports:
@@ -57,6 +60,28 @@ for requirement in json.loads(sys.argv[1]):
 # Reject incomplete installs and incompatible versions before expensive imports.
 for module in imports:
     importlib.import_module(module)
+if sys.platform == "win32":
+    if "numpy" in imports:
+        import numpy as np
+        np.arange(2, dtype=float)
+    if "scipy" in imports:
+        from scipy.signal import find_peaks
+        from scipy.optimize import linear_sum_assignment
+        from scipy.sparse.linalg import spsolve
+    if "pybaselines" in imports:
+        from pybaselines import Baseline
+    if "pybaselines" in imports and "scipy" in imports and "numpy" in imports:
+        # Match needs more than importable top-level packages. Exercise the
+        # actual sparse baseline solver and peak detector before caching success.
+        x = np.arange(64, dtype=float)
+        y = np.sin(x) + x * 0.01
+        baseline, _ = Baseline(x_data=x, check_finite=False).arpls(y, max_iter=2)
+        if not np.isfinite(baseline).all() or not len(find_peaks(y - baseline)[0]):
+            raise SystemExit("Failed the Raman peak detection check")
+    if "ijson" in imports:
+        import ijson, io
+        if list(ijson.items(io.BytesIO(b"[1]"), "item", use_float=True)) != [1]:
+            raise SystemExit("Failed the ijson reader check")
 if 'PySide6.QtWidgets' in imports:
     from PySide6 import QtCore, __version__ as binding
     import shiboken6
@@ -116,6 +141,18 @@ def _policy(app_root: Path, frontend: str, features: set[str] | None = None) -> 
 
 def _requirements(app_root: Path, frontend: str, features: set[str] | None = None) -> list[str]:
     return _policy(app_root, frontend, features).packages
+
+
+def _package_name(requirement):
+    return re.sub(r"[-_.]+", "-", re.split(r"[<=>!~ ]", requirement)[0].lower())
+
+
+def _split_readers(rules):
+    # A trusted plugin may explicitly make one of the readers mandatory.
+    optional = _READERS - rules.plugin_requirements
+    readers = [r for r in rules.packages if _package_name(r) in optional]
+    required = [r for r in rules.packages if r not in readers]
+    return required, readers
 
 
 def _probe(python: Path, requirements: list[str], frontend: str, *, python_range=None, stop=None, log_path=None) -> bool:
@@ -193,6 +230,13 @@ def _environment_stamp(python, frontend, rules):
         if module.lower().startswith("pyside6"):
             module = "PySide6"
         paths.extend([site / module, site / module / "__init__.py"])
+        if module.lower() == "scipy":
+            paths.extend(site / name for name in ("scipy.libs", "scipy/signal", "scipy/optimize",
+                                                  "scipy/linalg", "scipy/sparse", "scipy/sparse/linalg"))
+        if module.lower() == "numpy":
+            paths.extend(site / name for name in ("numpy.libs", "numpy/core", "numpy/_core"))
+        if module.lower() == "ijson":
+            paths.append(site / "ijson/backends")
     if frontend == "qt":
         paths.extend(site / "PySide6" / name for name in
                      ("QtCore.pyd", "QtWidgets.pyd", "Qt6Core.dll", "Qt6Widgets.dll", "plugins/platforms/qwindows.dll"))
@@ -237,30 +281,66 @@ def _checked_candidate(python, frontend, rules, stop, log_path, reuse):
 
 def _find_ready(sci_root: Path, frontend: str, rules: RuntimePolicy, *,
                 stop=None, log_path=None, reuse=False, profile=None) -> Path | None:
-    for python in runtime_choices(sci_root, profile or runtime_profile(frontend, rules)):
+    current = profile or runtime_profile(frontend, rules)
+    tried = set()
+    for python in runtime_choices(sci_root, current):
+        tried.add(python)
         if _checked_candidate(python, frontend, rules, stop, log_path, reuse):
             return python
+    if sys.platform == "win32" and frontend != "core":
+        # A wider package range changes the Manager profile hash. Recheck
+        # the previous binding against today's rules before creating anything.
+        from vibrational_finder.apps.frontend_startup import read_desktop_options
+        previous = read_desktop_options("requirements")
+        if previous:
+            old = runtime_profile(frontend, replace(rules, packages=sorted(previous)))
+            if old != current:
+                for python in runtime_choices(sci_root, old):
+                    if python not in tried and _checked_candidate(python, frontend, rules, stop, log_path, reuse):
+                        return python
     return None
 
 
 def find_ready_runtime(app_root: Path, sci_root: Path, frontend: str, *, features=None, log_path=None,
-                       allow_optional_missing=False) -> Path | None:
+                       allow_optional_missing=False, restore_readers=False) -> Path | None:
     rules = _policy(app_root, frontend, features)
     ready = _find_ready(sci_root, frontend, rules, log_path=log_path, reuse=allow_optional_missing)
     if ready or not allow_optional_missing:
         return ready
     # On a normal launch, try all complete environments first. Preserve the
     # user's saved components so the next run can use restored readers again.
-    optional = {"ramanchada2", "pyarrow", "ijson", "rdata"}
-    if frontend == "qt":
-        optional.add("pybaselines")  # Qt preprocessing has a SciPy fallback.
-    optional -= rules.plugin_requirements
-    required = [r for r in rules.packages if re.split(r"[<=>!~ ]", r)[0].lower() not in optional]
+    required, readers = _split_readers(rules)
+    if frontend == "qt" and sys.platform != "win32":
+        # On Windows both Match and index building require pybaselines.
+        if "pybaselines" not in rules.plugin_requirements:
+            required = [r for r in required if _package_name(r) != "pybaselines"]
     if required == rules.packages:
         return None
     ready = _find_ready(sci_root, frontend, replace(rules, packages=required),
                         profile=runtime_profile(frontend, rules), log_path=log_path)
     if ready and log_path:
+        # A previous Light/older Full install may have deferred readers. Retry
+        # from a newly installed Full bundle without making launch require a network.
+        if (restore_readers and sys.platform == "win32" and readers and ready == shared_python(sci_root)
+                and (app_root / "toolkit/offline-runtime.json").is_file()):
+            try:
+                with _setup_lock(log_path.parent):
+                    installed = environment_info(ready)
+                    wheels = packaged_wheels(app_root, installed.get("python", ""), verify=True)
+                    if wheels:
+                        for reader in readers:
+                            if _package_name(reader) not in installed:
+                                try:
+                                    _install_missing(ready, [reader], app_root=app_root, sci_root=sci_root,
+                                                     log_path=log_path, wheelhouse=wheels, report=lambda _: None, stop=None)
+                                except (PackageSetupError, PackageConflictError):
+                                    continue
+                        _repair_incomplete(ready, readers, wheels, sci_root, log_path)
+                        if _checked_candidate(ready, frontend, rules, None, log_path, True):
+                            return ready
+            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                with log_path.open("a", encoding="utf-8") as log:
+                    print(f"Optional reader recovery skipped: {exc}", file=log)
         with log_path.open("a", encoding="utf-8") as log:
             print("Using existing runtime with optional imports deferred. Run --configure for all features.", file=log)
     return ready
@@ -289,6 +369,36 @@ def _pip_progress(line):
 
 class PackageNetworkError(ValueError):
     """Keep pip diagnostics in the setup log, with a short message in the wizard."""
+
+
+class PackageConflictError(ValueError):
+    """A pip plan would replace a library used by other Sci applications."""
+
+
+class PackageSetupError(ValueError):
+    def __init__(self, log_path, package="", *, resolving=False):
+        self.log_path = log_path
+        self.package = package
+        self.resolving = resolving
+        reason = f"No compatible package found for {package}." if package else "Package installation failed."
+        super().__init__(f"{reason} See {log_path}")
+
+
+class SharedPythonError(ValueError):
+    """The Sci interpreter is distinct from the one running the setup wizard."""
+
+    def __init__(self, version: str, required: str, log_path: Path):
+        self.version = version
+        self.required = required
+        self.log_path = log_path
+        self.incompatible = bool(version) and not satisfies(version, required)
+        if self.incompatible:
+            reason = f"Sci/env has Python {version}. This selection requires Python {required}."
+        elif version:
+            reason = f"Python {version} in Sci/env failed the startup check."
+        else:
+            reason = "Could not check Python in Sci/env."
+        super().__init__(f"{reason} The shared environment is unchanged. See {log_path}")
 
 
 def _run(command: list[str], log_path: Path, *, env=None, stop=None, report=None) -> None:
@@ -320,16 +430,20 @@ def _run(command: list[str], log_path: Path, *, env=None, stop=None, report=None
                     process.wait()
                 raise InterruptedError("Setup cancelled")
         if process.returncode:
+            reader.seek(max(offset, reader.seek(0, os.SEEK_END) - 16384))
+            tail = reader.read()
             if "--index-url" in command:
                 # Only classify this pip attempt. A later dependency conflict
                 # must not be reported as a network error from an earlier run.
-                reader.seek(max(offset, reader.seek(0, os.SEEK_END) - 16384))
-                tail = reader.read()
                 if any(marker in tail for marker in (
                     b"Could not fetch URL https://pypi.org/", b"SSLError(", b"ProxyError(",
                     b"NewConnectionError(", b"ConnectTimeoutError(", b"ReadTimeoutError(",
                 )):
                     raise PackageNetworkError("Could not download packages from PyPI. Check your connection and try again.")
+            if command[1:4] == ["-m", "pip", "install"]:
+                missing = re.search(rb"No matching distribution found for ([a-zA-Z0-9._!<>=~,+-]{1,100})", tail)
+                raise PackageSetupError(log_path, missing[1].decode("ascii") if missing else "",
+                                        resolving="--dry-run" in command)
             raise subprocess.CalledProcessError(process.returncode, command)
 
 
@@ -432,13 +546,18 @@ def _pip_options(app_root: Path, sci_root: Path, wheelhouse: Path | None):
 
 
 def _install_missing(python: Path, packages: list[str], *, app_root: Path, sci_root: Path, log_path: Path,
-                     wheelhouse: Path | None, report, stop) -> None:
+                     wheelhouse: Path | None, report, stop, use_index=False) -> None:
     installed = environment_info(python)
     if "python" not in installed:
         raise ValueError("Could not read the shared Sci environment.")
     if wheelhouse is None:
         wheelhouse = packaged_wheels(app_root, installed["python"], verify=True)
     options, env = _pip_options(app_root, sci_root, wheelhouse)
+    if use_index and "--no-index" in options:
+        from vibrational_finder.apps.distribution import offline
+        if not offline():
+            options.remove("--no-index")
+            options += ["--index-url", "https://pypi.org/simple"]
     if sys.platform == "darwin" and "--no-index" not in options and any(
             re.split(r"[<=>!~ ]", req)[0].lower() == "ramanchada2" for req in packages):
         # The Bruker reader is pure Python, distributed on PyPI only as source.
@@ -447,7 +566,14 @@ def _install_missing(python: Path, packages: list[str], *, app_root: Path, sci_r
     report("install" if "--no-index" in options else "pip")
     with TemporaryDirectory(dir=log_path.parent) as stage:
         plan = Path(stage) / "plan.json"
-        _run([*args, "--dry-run", "--report", str(plan), "--", *packages],
+        # Give the resolver a chance to pick an earlier compatible release.
+        # The final plan check also covers unparseable/local distribution names.
+        constraints = Path(stage) / "installed.txt"
+        pins = [f"{name}=={version}" for name, version in installed.items()
+                if name not in ("python", "platform") and re.fullmatch(r"[a-z0-9][a-z0-9-]*", name)
+                and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc|\.post|\.dev)[0-9]+)?", version)]
+        constraints.write_text("\n".join(pins), encoding="ascii")
+        _run([*args, "--dry-run", "--report", str(plan), "--constraint", str(constraints), "--", *packages],
              log_path, env=env, stop=stop, report=report)
         missing = []
         conflicts = []
@@ -459,12 +585,128 @@ def _install_missing(python: Path, packages: list[str], *, app_root: Path, sci_r
             elif current != version:
                 conflicts.append(f"{name} {current} → {version}")
         if conflicts:
-            raise ValueError("The requested packages conflict with the shared Sci environment: "
-                             + ", ".join(conflicts))
+            raise PackageConflictError("The requested packages conflict with the shared Sci environment: "
+                                       + ", ".join(conflicts))
         if not missing:
-            raise ValueError("The shared Sci packages are present but failed their import check.")
+            return
         _run([*args, "--no-deps", "--no-compile", "--", *missing],
              log_path, env=env, stop=stop, report=report)
+
+
+def _repair_incomplete(python, packages, wheels, sci_root, log_path, stop=None):
+    """Repair missing files only from a verified Full wheel of the installed version."""
+    from importlib.metadata import distributions
+
+    if not wheels or python != shared_python(sci_root):
+        return False
+    names = {_package_name(r) for r in packages} & {"numpy", "scipy", "pybaselines", "ijson"}
+    site = sci_root / "env/Lib/site-packages"
+    repaired = False
+    for dist in distributions(path=[str(site)]):
+        name = (dist.metadata.get("Name") or "").lower()
+        if name not in names or not dist.version:
+            continue
+        wheel = next((w for w in wheels.glob("*.whl") if w.name.startswith(f"{name}-{dist.version}-")), None)
+        if not wheel:
+            continue
+        # A version left in dist-info makes pip consider an interrupted install
+        # complete. Do not change versions or reinstall on an import timeout.
+        def damaged(entry):
+            if (not entry.parts or entry.parts[0] not in {name, name + ".libs"} or ".." in entry.parts
+                    or "tests" in entry.parts or entry.suffix not in {".py", ".pyd", ".dll"}):
+                return False
+            path = site / entry
+            return not path.is_file() or (entry.size is not None and path.stat().st_size != entry.size)
+
+        if not any(damaged(entry) for entry in dist.files or ()):
+            continue
+        if _probe(python, [name], "core", stop=stop, log_path=log_path):
+            continue
+        _, env = _pip_options(wheels.parent.parent, sci_root, wheels)
+        _run([str(python), "-m", "pip", "install", "--no-input", "--disable-pip-version-check",
+              "--no-index", "--no-deps", "--no-compile", "--force-reinstall", str(wheel)],
+             log_path, env=env, stop=stop)
+        repaired = True
+    return repaired
+
+
+def _prepare_packages(python, rules, frontend, *, app_root, sci_root, wheelhouse, log_path, report, stop):
+    """Keep the one-pass setup when possible. Isolate optional readers on failure."""
+    from vibrational_finder.apps.distribution import offline
+
+    required, readers = _split_readers(rules) if sys.platform == "win32" else (rules.packages, [])
+    failures = (PackageSetupError, PackageNetworkError, PackageConflictError)
+    network_failed = False
+
+    def works(packages, mode=frontend, *, repair=False):
+        if _probe(python, packages, mode, python_range=rules.python, stop=stop, log_path=log_path):
+            return True
+        if (repair and sys.platform == "win32" and wheelhouse is None
+                and (app_root / "toolkit/offline-runtime.json").is_file()):
+            wheels = packaged_wheels(app_root, environment_info(python).get("python", ""), verify=True)
+            if _repair_incomplete(python, packages, wheels, sci_root, log_path, stop):
+                return works(packages, mode)
+        return False
+
+    def install(packages, *, retry_index=True):
+        nonlocal network_failed
+        params = dict(app_root=app_root, sci_root=sci_root, log_path=log_path,
+                      wheelhouse=wheelhouse, report=report, stop=stop)
+        try:
+            try:
+                _install_missing(python, packages, **params)
+            except PackageSetupError as exc:
+                # Only a failed local resolution can benefit from another source.
+                # Never go online for an explicit wheelhouse or in offline mode.
+                if (not retry_index or not exc.resolving or network_failed or offline()
+                        or wheelhouse is not None or sys.platform != "win32"
+                        or not (app_root / "toolkit/offline-runtime.json").is_file()
+                        or not environment_info(python).get("python", "").startswith("3.11.")):
+                    raise
+                _install_missing(python, packages, **params, use_index=True)
+        except PackageNetworkError:
+            network_failed = True
+            raise
+
+    try:
+        install(rules.packages, retry_index=not readers)
+    except failures:
+        if not readers:
+            raise
+    else:
+        report("verify")
+        if works(rules.packages, repair=True):
+            return
+
+    if not readers:
+        raise ValueError("The shared Sci environment failed its dependency check.")
+    if not works(required):
+        install(required)
+        if not works(required, repair=True):
+            raise ValueError("The shared Sci environment failed its dependency check.")
+
+    # Never substitute a different version of an installed package or skip
+    # dependencies explicitly required by enabled plugins.
+    deferred = []
+    for requirement in readers:
+        if works([requirement], "core"):
+            continue
+        if not network_failed or (app_root / "toolkit/offline-runtime.json").is_file():
+            try:
+                install([requirement])
+            except failures:
+                pass
+            else:
+                if works([requirement], "core"):
+                    continue
+        deferred.append(_package_name(requirement))
+    report("verify")
+    if not works(required):
+        raise ValueError("The shared Sci environment failed its dependency check.")
+    if deferred:
+        with log_path.open("a", encoding="utf-8") as log:
+            print("Continuing without optional readers: " + ", ".join(deferred), file=log)
+        report(("deferred", ", ".join(deferred)))
 
 
 def prepare_runtime(
@@ -481,6 +723,28 @@ def prepare_runtime(
     if ready:
         return ready
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    required, readers = _split_readers(rules)
+    if sys.platform == "win32" and readers and not shared_python(sci_root):
+        # Manager environments are read-only. Reuse an existing desktop there
+        # even if it lacks an optional reader, without creating a second env.
+        managed = _find_ready(sci_root, frontend, replace(rules, packages=required),
+                              stop=stop, log_path=log_path, profile=runtime_profile(frontend, rules))
+        if managed:
+            missing = [_package_name(req) for req in readers
+                       if not _probe(managed, [req], "core", python_range=rules.python, stop=stop)]
+            if missing:
+                report(("deferred", ", ".join(missing)))
+            return managed
+    # A stale venv can point at an uninstalled Python while the wizard itself
+    # has working Tk. Keep a clean first install on the normal Sci/env path.
+    shared = sci_root / "env"
+    existing_windows_env = (sys.platform == "win32" and shared.is_dir()
+                            and not shared.is_symlink() and not (shared / ".installing").exists())
+    if (existing_windows_env and frontend == "tkinter" and not rules.packages
+            and _probe(seed, [], frontend, python_range=rules.python, stop=stop, log_path=log_path)):
+        with log_path.open("a", encoding="utf-8") as log:
+            print(f"Sci/env unavailable for Tk. Using checked Tk interpreter {seed} without changing Sci/env.", file=log)
+        return seed
     sci_root.mkdir(parents=True, exist_ok=True)
     try:
         with _setup_lock(log_path.parent):
@@ -488,30 +752,24 @@ def prepare_runtime(
             try:
                 python = shared_python(sci_root)
                 if python is None:
+                    if existing_windows_env:
+                        raise SharedPythonError("", rules.python, log_path)
                     created = _create_shared_env(seed, sci_root, rules, log_path, stop)
                     python = _python(created)
-                elif not satisfies(environment_info(python).get("python", ""), rules.python):
-                    raise ValueError(f"Sci/env requires a compatible Python ({rules.python}). "
-                                     "The existing environment was left unchanged.")
                 if not _probe(python, rules.packages, frontend, python_range=rules.python,
                               stop=stop, log_path=log_path):
                     if not rules.packages or not _probe(python, [], "tkinter" if frontend == "tkinter" else "core",
                                                          python_range=rules.python, stop=stop, log_path=log_path):
-                        raise ValueError(f"Sci/env cannot run {frontend}. Check Python and Tk in Sci Manager.")
-                    _install_missing(python, rules.packages, app_root=app_root, sci_root=sci_root,
-                                     log_path=log_path, wheelhouse=wheelhouse,
-                                     report=report, stop=stop)
-                    report("verify")
-                    if not _probe(python, rules.packages, frontend, python_range=rules.python,
-                                  stop=stop, log_path=log_path):
-                        raise ValueError("The shared Sci environment failed its dependency check.")
+                        raise SharedPythonError(environment_info(python).get("python", ""), rules.python, log_path)
+                    _prepare_packages(python, rules, frontend, app_root=app_root, sci_root=sci_root,
+                                      log_path=log_path, wheelhouse=wheelhouse, report=report, stop=stop)
                 if created is not None:
                     (created / ".installing").unlink()
                 return python
             finally:
                 if created is not None:
                     _discard_new_env(created, sci_root)
-    except PackageNetworkError:
+    except (PackageNetworkError, PackageSetupError, PackageConflictError, SharedPythonError):
         raise
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise ValueError(f"Could not prepare the shared Sci environment: {exc}. See {log_path}.") from exc

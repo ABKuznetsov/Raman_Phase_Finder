@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 from sqlite3 import Error as SQLiteError
+from time import monotonic
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog, QPushButton
 
@@ -66,6 +68,10 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
             ReferenceBrowseController(self._apply_reference_browse), self, lane=lane,
         )
         self.phase_jobs = AnalysisJobController(frontend_phases.PhaseAnalysisController(), self, lane=lane)
+        self._phase_progress_timer = QTimer(self)
+        self._phase_progress_timer.setInterval(200)
+        self._phase_progress_timer.timeout.connect(self._refresh_phase_progress)
+        self.phase_jobs.runningChanged.connect(self._track_phase_progress)
         self.source_management_job_controller = SourceManagementJobController(
             self.source_settings_panel.manager,
             self,
@@ -288,6 +294,27 @@ class SpectroscopyAnalysisActionsMixin(ReferenceCardActionsMixin):
             self._cancel_analysis_jobs()
             self._clear_candidate_preview()
             self._start_phase(spectrum, STOP_GAIN)
+
+    def _track_phase_progress(self, running):
+        if running:
+            self._phase_started = monotonic()
+            self._phase_progress_timer.start()
+        else:
+            self._phase_progress_timer.stop()
+
+    def _refresh_phase_progress(self):
+        snapshot = self.phase_jobs.task_snapshot()
+        if not snapshot or not snapshot.progress.message:
+            return
+        progress = snapshot.progress
+        text = tr(progress.message)
+        if progress.total:
+            text += f" · {progress.completed} / {progress.total}"
+        elapsed = int(monotonic() - self._phase_started)
+        text += f" · {elapsed // 60}:{elapsed % 60:02d}"
+        label = self.candidate_workspace.status_label
+        if text != label.text():
+            label.setText(text)
 
     def _phase_completed(self, outcome):
         if outcome.request.command.action_id == STOP_GAIN:

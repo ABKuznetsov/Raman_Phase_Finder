@@ -53,6 +53,11 @@ class IndexedLibrary:
     def load_profile_arrays(self, records):
         return self._profiles(records, None)
 
+    def load_unindexed_profiles(self, records):
+        # Empty band mapping selects the same list decoder as load_spectrum.
+        # The caller already checked the band cache for this entire batch.
+        return self._profiles(records, {})
+
     def _profiles(self, records, bands):
         by_archive = {}
         for record in records:
@@ -71,7 +76,7 @@ class IndexedLibrary:
                     checkpoint()
                     try:
                         member, x, y = self._decode_member(archive, record, arrays=bands is None)
-                    except (KeyError, ValueError, OSError, zipfile.BadZipFile):
+                    except (KeyError, ValueError, OSError, RuntimeError, EOFError, zipfile.BadZipFile):
                         continue
                     loaded[record.key] = ReferenceSpectrum(
                         x=x, y=y, kind=record.kind, name=record.name, record=record,
