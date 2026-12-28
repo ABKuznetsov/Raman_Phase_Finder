@@ -30,6 +30,12 @@ def sci_runtime_root() -> Path:
     configured = os.environ.get("IR_RAMAN_SCI_ROOT")
     if not configured:
         configured = os.environ.get("SCI_MANAGER_ROOT")
+        if configured and os.name == "nt":
+            target = Path(configured)
+            default = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "Sci"
+            if (not target.is_absolute() or len(target.drive) != 2 or not target.name
+                    or (target != default and not target.is_dir())):
+                raise OSError(f"Raman storage is unavailable. Reconnect the drive or run Custom setup. {target}")
     if configured:
         return Path(configured)
     if sys.platform == "darwin":

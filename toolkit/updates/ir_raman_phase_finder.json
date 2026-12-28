@@ -32,8 +32,8 @@
       "arch": "x86_64",
       "version": "1.1.4",
       "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe",
-      "sha256": "ee98ed8675eb6dd8026751f7cdf46c2787f8e2165d067bd09abca3474b2af1d8",
-      "size_bytes": 31146338
+      "sha256": "85c60e542cddebb4637111b936cebcc07cb03109d6a8426776b276f37ab4a32e",
+      "size_bytes": 31153965
     },
     {
       "name": "Raman_Phase_Finder_Setup_1.1.4_Full.exe",
@@ -42,13 +42,13 @@
       "arch": "x86_64",
       "version": "1.1.4",
       "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe",
-      "sha256": "b054eb26e3ca0c0cc82f663c70b837845287527dc2ab088228893732d127e3b4",
-      "size_bytes": 300509105
+      "sha256": "4ba20060cc9c91016f0dfba67a5562cb679d061e072af430aa91690277295d84",
+      "size_bytes": 300516805
     }
   ],
   "summary": [
-    "Windows 1.1.4 now checks phase search dependencies and restores missing packages for the selected desktop.",
-    "For startup or missing library errors, close Raman and run Full over your current installation. Keep your Sci environment.",
-    "Light includes Python and Tk. The macOS installers remain at version 1.1.3."
+    "Custom Windows setup now lets you choose the program and Sci folders on the same drive or on different drives.",
+    "Run Full or Light to choose folders. The shell update alone cannot change the Windows launcher.",
+    "Full includes offline Qt and scientific packages. The macOS installers remain at version 1.1.3."
   ]
 }

@@ -9,9 +9,9 @@
     "host_api": 1,
     "sdk_api": 1,
     "name": "raman_shell-1.1.4-py3-none-any.whl",
-    "summary": "Raman 1.1.4 · Поиск по RRUFF и ROD, прогресс и отмена, просмотр кандидатов стрелками. Для восстановления библиотек Windows установите Full поверх текущей версии.",
+    "summary": "Raman 1.1.4 · Хранилище учитывает размер программы, баз и пакетов отдельно. Для выбора папок и регистрации Sci в Windows запустите обновлённый установщик Full или Light.",
     "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/raman_shell-1.1.4-py3-none-any.whl",
-    "sha256": "619d3e586360e5d9e80e40b30748ffedde8ebbf06dff0e11c0e20ba8e2d5c0c0",
-    "size_bytes": 3220384
+    "sha256": "0021476dd8cc8fe931cd9c31829f8b920137401264c1d81da0ffa7f5f5a3903c",
+    "size_bytes": 3220650
   }
 }

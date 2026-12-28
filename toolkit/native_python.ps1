@@ -5,7 +5,8 @@ if (-not [Environment]::Is64BitOperatingSystem -or [int]$build -lt 17763) {
     throw 'Raman needs Windows 10 version 1809 or later, or Windows 11 (x64).'
 }
 $root = Split-Path -Parent $PSScriptRoot
-$sci = if ($env:IR_RAMAN_SCI_ROOT) { $env:IR_RAMAN_SCI_ROOT } elseif ($env:SCI_MANAGER_ROOT) { $env:SCI_MANAGER_ROOT } else { Join-Path $env:LOCALAPPDATA 'Sci' }
+. (Join-Path $PSScriptRoot 'storage_root.ps1')
+$sci = Get-RamanStorageRoot
 $profileRoot = Join-Path $sci 'apps\Raman Phase Finder'
 $cache = if ($env:IR_RAMAN_PHASE_FINDER_CACHE_DIR) { $env:IR_RAMAN_PHASE_FINDER_CACHE_DIR } else { Join-Path $profileRoot 'data\cache' }
 $env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory((Join-Path $cache 'temp')).FullName

@@ -47,16 +47,18 @@ def _regular_tree(path):
     return all(_safe(item.lstat()) for item in (path, *path.parents))
 
 
-def _files(folder, errors):
+def _files(folder, errors, excluded=()):
     try:
         with os.scandir(folder) as listing:
             for entry in listing:
+                if excluded and Path(entry.path) in excluded:
+                    continue
                 try:
                     info = entry.stat(follow_symlinks=False)
                     if not _safe(info):
                         errors.append(entry.path)
                     elif stat.S_ISDIR(info.st_mode):
-                        yield from _files(Path(entry.path), errors)
+                        yield from _files(Path(entry.path), errors, excluded)
                     elif stat.S_ISREG(info.st_mode):
                         yield Path(entry.path), info
                 except OSError:
@@ -154,13 +156,16 @@ def inventory():
     installed = shared_plugins_root()
     program = installed.parent if installed else host_root()
     areas, files, errors = [], [], []
-    for area, name, root in (("profile", "AppData", profile),
-                             ("app", "Program Files" if installed else "Program folder", program.absolute()),
+    for area, name, root in (("profile", "Raman Phase Finder", profile),
+                             ("app", "Program folder", program.absolute()),
                              ("env", "Sci · env", sci / "env")):
         totals = Counter()
+        # A custom installation may put the app, env and apps in one folder.
+        # Count only Raman's own profile and never walk other Sci profiles.
+        exclude = (sci / "env", sci / "apps") if area == "app" else ()
         try:
             if _regular_tree(root):
-                for path, info in _files(root, errors):
+                for path, info in _files(root, errors, exclude):
                     parts = tuple(s.casefold() for s in path.relative_to(root).parts)
                     totals[_category(area, parts)] += info.st_size
                     if area == "profile" and (kind := _disposable(parts, info)):

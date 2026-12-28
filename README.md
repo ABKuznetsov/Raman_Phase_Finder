@@ -108,7 +108,18 @@ Third-party databases are loaded separately from the application code. WURM is d
 
 Choose [Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe) to install Qt and the scientific libraries offline. [Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe) includes Python, Tk and Scientific Core. Light reuses compatible libraries in the Sci environment and can download missing Qt and analysis packages on first launch. Both installers include the Qt interface plugin, Russian translation and DFT → Raman.
 
-On Windows 10 version 1809 or later or Windows 11, run the x64 installer and approve the administrator prompt. Setup installs Raman and its plugins in `%ProgramFiles%\Raman Phase Finder`. Settings and user data are under `%LocalAppData%\Sci\apps\Raman Phase Finder`.
+On Windows 10 version 1809 or later or Windows 11, run the x64 installer and approve the administrator prompt. **Standard installation** uses `%ProgramFiles%\Raman Phase Finder` for the program and plugins and `%LocalAppData%\Sci` for the environment. Updates keep existing paths.
+
+**Custom installation** has two folder fields. Choose the same private, writable folder in both fields (for example `D:\Raman`) or select separate locations.
+
+| Field | Contents |
+| --- | --- |
+| Program | Launcher, application and `plugins` |
+| Environment | Python and packages in `env`, databases, preferences, downloads and temporary projects in `apps\Raman Phase Finder` |
+
+Use the parent folder, without adding `env`. Setup registers `SCI_MANAGER_ROOT` and the selected folder's `bin` in your Windows account. Sci Manager and applications that read this variable will use the new root. In a new terminal, `where.exe sci` locates the command and `sci` prints the root. Python stays out of the system PATH.
+
+When changing folders you can copy the Raman profile into an empty location. The originals stay intact. Raman checks or creates the Python environment on first launch. Other applications' profiles and the previous Python environment stay where they were. To move the installed program itself, uninstall it first and keep personal data.
 
 **Updating an existing installation**
 

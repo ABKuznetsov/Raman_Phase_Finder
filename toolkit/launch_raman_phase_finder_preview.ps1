@@ -237,7 +237,8 @@ function Wait-ApplicationMainWindow {
 }
 
 $appRoot = Resolve-AppRoot
-$sciRoot = if ($env:IR_RAMAN_SCI_ROOT) { $env:IR_RAMAN_SCI_ROOT } else { Join-Path $env:LOCALAPPDATA "Sci" }
+. (Join-Path $PSScriptRoot 'storage_root.ps1')
+$sciRoot = Get-RamanStorageRoot
 $appDataRoot = Join-Path $sciRoot "apps\Raman Phase Finder"
 $dataRoot = if ($env:IR_RAMAN_DATA_DIR) { $env:IR_RAMAN_DATA_DIR } else { Join-Path $appDataRoot "data" }
 $cacheRoot = if ($env:IR_RAMAN_PHASE_FINDER_CACHE_DIR) { $env:IR_RAMAN_PHASE_FINDER_CACHE_DIR } else { Join-Path $dataRoot "cache" }
