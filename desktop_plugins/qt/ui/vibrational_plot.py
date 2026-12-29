@@ -6,7 +6,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QPointF, Qt, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from vibrational_finder.band_plot import (
     BAND_LINE, PlotBandDrag, band_plot_menu, layout_labels, measured_band_hit,
@@ -14,7 +14,8 @@ from vibrational_finder.band_plot import (
 from vibrational_finder.core.models import SignalKind
 from vibrational_finder.core.phase_fit import FittedBand
 from vibrational_finder.interface_model.plot_navigation import (
-    EMPTY_X, PanGesture, PlotNavigation, ZoomGesture, full_view, full_x_range, merge_limits, pointer_fraction,
+    EMPTY_X, PanGesture, PlotNavigation, ZoomGesture, fit_plot_bounds, full_view, full_x_range, merge_limits,
+    pointer_fraction,
 )
 from vibrational_finder.interface_model.reference_browsing import REFERENCE_PREVIEW_COLOR, reference_preview_y
 from vibrational_finder.models import ObservedSpectrum, SpectralBand, VibrationalMatchResult
@@ -416,25 +417,27 @@ class SpectrumPlotCanvas(QWidget):
         self.plot = plot
         self._shown_plot = plot
         self._aspect: float | None = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        layout.addWidget(plot, 1)
+        # A fixed child in a layout feeds its fitted size back into the splitter
+        # as a new minimum. Only the workspace may allocate space to the canvas.
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        plot.setParent(self)
+
+    def minimumSizeHint(self):
+        return self.plot.minimumSizeHint()
 
     def show_preview(self, preview: QWidget) -> None:
-        self.layout().insertWidget(0, preview, 1)
+        preview.setParent(self)
         self.plot.hide()
         self._shown_plot = preview
-        preview.show()
         self._fit_widget()
+        preview.show()
 
     def close_preview(self, preview: QWidget) -> None:
-        self.layout().removeWidget(preview)
         preview.hide()
         preview.deleteLater()
         self._shown_plot = self.plot
-        self.plot.show()
         self._fit_widget()
+        self.plot.show()
 
     def set_aspect(self, aspect: float | None) -> None:
         if self._aspect == aspect:
@@ -447,17 +450,10 @@ class SpectrumPlotCanvas(QWidget):
         self._fit_widget()
 
     def _fit_widget(self) -> None:
-        widget = self._shown_plot
-        if self._aspect is None:
-            widget.setMinimumSize(0, 0)
-            widget.setMaximumSize(16777215, 16777215)
-            self.layout().setAlignment(widget, Qt.AlignmentFlag(0))
-            return
-        width, height = max(1, self.width()), max(1, self.height())
-        target_width = min(width, max(1, round(height * self._aspect)))
-        target_height = min(height, max(1, round(target_width / self._aspect)))
-        self.layout().setAlignment(widget, Qt.AlignmentFlag.AlignCenter)
-        widget.setFixedSize(target_width, target_height)
+        rect = self.contentsRect()
+        bounds = (rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height())
+        left, top, right, bottom = fit_plot_bounds(bounds, self._aspect)
+        self._shown_plot.setGeometry(left, top, right - left, bottom - top)
 
 
 def layout_band_annotations(plot) -> None:

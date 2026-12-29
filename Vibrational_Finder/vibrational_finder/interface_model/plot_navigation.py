@@ -43,6 +43,25 @@ def full_view(x: Axis | None, y: Axis | None) -> ViewRange:
     return x or EMPTY_X, (low - pad, high + pad)
 
 
+def fit_plot_bounds(
+    bounds: tuple[int, int, int, int], aspect: float | None,
+) -> tuple[int, int, int, int]:
+    """Center a plot in the available pixel bounds (right and bottom exclusive)."""
+    left, top, right, bottom = bounds
+    width, height = right - left, bottom - top
+    if aspect is None or width <= 0 or height <= 0:
+        return bounds
+    if width > height * aspect:
+        fitted = max(1, round(height * aspect))
+        left += (width - fitted) // 2
+        right = left + fitted
+    else:
+        fitted = max(1, round(width / aspect))
+        top += (height - fitted) // 2
+        bottom = top + fitted
+    return left, top, right, bottom
+
+
 def pointer_fraction(position: Point, bounds: Bounds) -> Point | None:
     """Return data-axis fractions for a point in a top-down canvas."""
     x, y = position

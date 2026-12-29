@@ -2,16 +2,16 @@
   "app_id": "ir_raman_phase_finder",
   "manifest_version": 1,
   "shell": {
-    "version": "1.1.4",
+    "version": "1.1.5",
     "minimum_host": "1.0.6",
     "minimum_host_macos": "1.0.4",
     "minimum_core": "0.2.1b8",
     "host_api": 1,
     "sdk_api": 1,
-    "name": "raman_shell-1.1.4-py3-none-any.whl",
-    "summary": "Raman 1.1.4 · Хранилище учитывает размер программы, баз и пакетов отдельно. Для выбора папок и регистрации Sci в Windows запустите обновлённый установщик Full или Light.",
-    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/raman_shell-1.1.4-py3-none-any.whl",
-    "sha256": "0021476dd8cc8fe931cd9c31829f8b920137401264c1d81da0ffa7f5f5a3903c",
-    "size_bytes": 3220650
+    "name": "raman_shell-1.1.5-py3-none-any.whl",
+    "summary": "Raman 1.1.5 · При смене пропорций график вписывается в отведённое место. Размер окна и панелей сохраняется. Обновите оболочку и перезапустите Raman.",
+    "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/raman_shell-1.1.5-py3-none-any.whl",
+    "sha256": "976feddba43c216e70850a5c76602e27113cebf21b5a15757b1744231e0644a0",
+    "size_bytes": 3220743
   }
 }

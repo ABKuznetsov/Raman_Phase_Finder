@@ -13,16 +13,16 @@
 **Choose Full if you’re unsure.** It includes Python, the Qt interface and the scientific libraries, so you can install them offline without setting up a Python environment yourself.
 
 - [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Full.pkg) · 345 MiB · macOS 14+
-- [Windows x64 · 1.1.4 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe) · 287 MiB
+- [Windows x64 · 1.1.5 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Full.exe) · 287 MiB
 
-**Already on Windows 1.1.4?** If startup or phase search fails, close Raman and run the updated Full installer above. Keep `Sci\env`. The app checks the selected libraries on launch and can restore missing packages. A shell update alone cannot repair the Windows launcher.
+**Already using 1.1.4?** Save your project, choose **Help → Check for updates**, install the Raman shell update and restart Raman. If Raman cannot start, run the Full installer above to repair the Windows launcher and missing packages. Keep `Sci\env`.
 
 ### Light — for experienced users
 
 Choose Light for a smaller download if you already have a compatible Sci environment or prefer to install only the packages you need. You can use Tk offline. Missing Qt and scientific libraries may require an internet connection.
 
 - [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Light.pkg) · 30 MiB · macOS 11+
-- [Windows x64 · 1.1.4 Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe) · 30 MiB
+- [Windows x64 · 1.1.5 Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Light.exe) · 30 MiB
 
 ### Linux
 
@@ -30,7 +30,7 @@ Choose Light for a smaller download if you already have a compatible Sci environ
 
 ### Updates and plugins
 
-**[Shell 1.1.4](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.4)** keeps plugin permissions during updates in Qt and Tk. Back up your projects. On Windows, update Scientific Core to 0.2.1b9, restart Raman, then install the shell update and restart again. Existing b8 installations remain compatible.
+**[Shell 1.1.5](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.5)** keeps the plot inside its panel when you change the aspect ratio. The window and the candidate table keep their size. The update works with Scientific Core 0.2.1b8 or later and keeps your installed plugins and Python environment.
 
 - [DFT → Raman 0.1.4 for the updated shell (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) · Earlier Windows installers may include an older plugin. Update the shell first.
 - [Deconvolution 0.1.1 (plugin ZIP)](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-deconvolution/plugin.zip) · Requires NumPy and SciPy.
@@ -106,7 +106,7 @@ Third-party databases are loaded separately from the application code. WURM is d
 
 ### Windows
 
-Choose [Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe) to install Qt and the scientific libraries offline. [Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe) includes Python, Tk and Scientific Core. Light reuses compatible libraries in the Sci environment and can download missing Qt and analysis packages on first launch. Both installers include the Qt interface plugin, Russian translation and DFT → Raman.
+Choose [Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Full.exe) to install Qt and the scientific libraries offline. [Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Light.exe) includes Python, Tk and Scientific Core. Light reuses compatible libraries in the Sci environment and can download missing Qt and analysis packages on first launch. Both installers include the Qt interface plugin, Russian translation and DFT → Raman.
 
 On Windows 10 version 1809 or later or Windows 11, run the x64 installer and approve the administrator prompt. **Standard installation** uses `%ProgramFiles%\Raman Phase Finder` for the program and plugins and `%LocalAppData%\Sci` for the environment. Updates keep existing paths.
 
@@ -123,8 +123,8 @@ When changing folders you can copy the Raman profile into an empty location. The
 
 **Updating an existing installation**
 
-- **Shell updates from 1.0.6 through 1.1.3** — Save your project, choose **Help → Check for updates**, update Scientific Core to 0.2.1b8 or later, restart, then install the shell update and restart Raman. This keeps your current Python environment and installed plugins.
-- **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe) to upgrade directly to 1.1.4. Version 1.0.0 requires a manual installation.
+- **Shell updates from 1.0.6 through 1.1.4** — Save your project and choose **Help → Check for updates**. If Scientific Core is older than 0.2.1b8, update it first and restart. Install the shell update and restart Raman.
+- **Earlier Windows versions** — Run the [Windows installer](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Light.exe) to upgrade directly to 1.1.5. Version 1.0.0 requires a manual installation.
 - **Plugin permissions** — Check the source before confirming an update. For a recognized build, the Plugin Center keeps your choices for unchanged commands and asks about added permissions. Unchecked requests stay off. Cancel to keep your current version. If Raman cannot verify the previous build, review the full list. Python plugins can access your files and network.
 - **Missing DFT panel after an earlier update** — In the Plugin Center, select DFT → Raman 0.1.4 and open **Permissions**. If the old permissions can be recovered, Raman preselects them. Review the panel, plot layer and command permissions, then choose **Save**.
 - **DFT → Raman** — After a shell update, open the Plugin Center and check for plugin updates. You can also install [plugin.zip](https://raw.githubusercontent.com/ABKuznetsov/Raman_Phase_Finder/main/desktop_plugins/raman-publication/plugin.zip) from a file. Enable the plugin and review its permissions. In the DFT → Raman tab, open published results to view the modes, compare a profile with a measurement and save a reference to your library or an RREF file. Bond-model intensities are estimates.
@@ -230,7 +230,7 @@ New processing steps retain their output in the RPFF. Undo and redo can restore 
 
 ### Working with Scientific Core
 
-Source builds include Scientific Core 0.2.1b9. The 1.1.4 shell remains compatible with b8 for rollback. On Windows, when the shared resource journal is temporarily busy, an admitted calculation can continue sequentially within its existing allocation. New jobs still require admission. Use a copy of your project when comparing with 1.1.2. Older Core versions may not read journals written by b8.
+Source builds include Scientific Core 0.2.1b9. The 1.1.5 shell remains compatible with b8 for rollback. On Windows, when the shared resource journal is temporarily busy, an admitted calculation can continue sequentially within its existing allocation. New jobs still require admission. Use a copy of your project when comparing with 1.1.2. Older Core versions may not read journals written by b8.
 
 Run `raman-finder verify-summary project.rpff OUTPUT_ID` to check a saved native intensity summary against its saved input. Use the maximum or extrema ID reported by `raman-finder project`. The command also accepts SCP files. It reads the result index and the referenced payloads without opening the whole project or changing it.
 

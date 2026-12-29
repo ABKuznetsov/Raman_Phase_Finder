@@ -28,7 +28,8 @@ from vibrational_finder.plot_settings import (
 )
 from vibrational_finder.plot_view_commands import resolve_plot_view_settings
 from vibrational_finder.interface_model.plot_navigation import (
-    PanGesture, PlotNavigation, ViewRange, ZoomGesture, full_view, full_x_range, merge_limits, pointer_fraction,
+    PanGesture, PlotNavigation, ViewRange, ZoomGesture, fit_plot_bounds, full_view, full_x_range, merge_limits,
+    pointer_fraction,
 )
 from tkinter import ttk
 from typing import TYPE_CHECKING, NamedTuple
@@ -540,12 +541,7 @@ class SpectrumPlot(ttk.Frame):
         top = margin("top") + (settings.title_font_size * 2 + 5 if settings.title_visible else 0)
         right = self._canvas.winfo_width() - margin("right", True)
         bottom = self._canvas.winfo_height() - margin("bottom")
-        aspect = settings.aspect_ratio
-        if aspect and right > left and bottom > top:
-            dx = max(0, round((right - left - (bottom - top) * aspect) / 2))
-            dy = max(0, round((bottom - top - (right - left) / aspect) / 2))
-            left, top, right, bottom = left + dx, top + dy, right - dx, bottom - dy
-        return left, top, right, bottom
+        return fit_plot_bounds((left, top, right, bottom), settings.aspect_ratio)
 
     def _fractions(self, event: tk.Event) -> tuple[float, float] | None:
         return pointer_fraction((event.x, event.y), self._box())

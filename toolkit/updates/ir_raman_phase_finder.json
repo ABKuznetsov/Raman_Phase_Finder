@@ -1,9 +1,9 @@
 {
   "app_id": "ir_raman_phase_finder",
   "name": "Raman Phase Finder",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "channel": "stable",
-  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.4",
+  "release_url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/tag/v1.1.5",
   "assets": [
     {
       "name": "Raman_Phase_Finder_macOS_1.1.3_Light.pkg",
@@ -26,29 +26,29 @@
       "size_bytes": 362002028
     },
     {
-      "name": "Raman_Phase_Finder_Setup_1.1.4_Light.exe",
       "type": "installer",
       "platform": "windows",
       "arch": "x86_64",
-      "version": "1.1.4",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Light.exe",
-      "sha256": "85c60e542cddebb4637111b936cebcc07cb03109d6a8426776b276f37ab4a32e",
-      "size_bytes": 31153965
+      "name": "Raman_Phase_Finder_Setup_1.1.5_Light.exe",
+      "version": "1.1.5",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Light.exe",
+      "sha256": "35178b1708990cd38dfeeb2c4b31c187f3e5a249d2acbfffa5df87c90e741e79",
+      "size_bytes": 31154122
     },
     {
-      "name": "Raman_Phase_Finder_Setup_1.1.4_Full.exe",
       "type": "installer",
       "platform": "windows",
       "arch": "x86_64",
-      "version": "1.1.4",
-      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.4/Raman_Phase_Finder_Setup_1.1.4_Full.exe",
-      "sha256": "4ba20060cc9c91016f0dfba67a5562cb679d061e072af430aa91690277295d84",
-      "size_bytes": 300516805
+      "name": "Raman_Phase_Finder_Setup_1.1.5_Full.exe",
+      "version": "1.1.5",
+      "url": "https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Full.exe",
+      "sha256": "05b0178b756a8441680be33968fb0a68f7e242ec29ba2f6c748656f48c6c1568",
+      "size_bytes": 300516828
     }
   ],
   "summary": [
-    "Custom Windows setup now lets you choose the program and Sci folders on the same drive or on different drives.",
-    "Run Full or Light to choose folders. The shell update alone cannot change the Windows launcher.",
-    "Full includes offline Qt and scientific packages. The macOS installers remain at version 1.1.3."
+    "Changing the plot aspect ratio keeps the window and candidate table at their current size.",
+    "On 1.1.4, update the Raman shell and restart. Windows Full and Light include the fix.",
+    "The macOS installers remain at version 1.1.3."
   ]
 }
