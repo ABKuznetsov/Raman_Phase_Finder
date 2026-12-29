@@ -12,7 +12,7 @@
 
 **Choose Full if you’re unsure.** It includes Python, the Qt interface and the scientific libraries, so you can install them offline without setting up a Python environment yourself.
 
-- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Full.pkg) · 345 MiB · macOS 14+
+- [macOS Full for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_macOS_1.1.5_Full.pkg) · 345 MiB · macOS 14+
 - [Windows x64 · 1.1.5 Full](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Full.exe) · 287 MiB
 
 **Already using 1.1.4?** Save your project, choose **Help → Check for updates**, install the Raman shell update and restart Raman. If Raman cannot start, run the Full installer above to repair the Windows launcher and missing packages. Keep `Sci\env`.
@@ -21,7 +21,7 @@
 
 Choose Light for a smaller download if you already have a compatible Sci environment or prefer to install only the packages you need. You can use Tk offline. Missing Qt and scientific libraries may require an internet connection.
 
-- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.3/Raman_Phase_Finder_macOS_1.1.3_Light.pkg) · 30 MiB · macOS 11+
+- [macOS Light for Apple Silicon](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_macOS_1.1.5_Light.pkg) · 30 MiB · macOS 11+
 - [Windows x64 · 1.1.5 Light](https://github.com/ABKuznetsov/Raman_Phase_Finder/releases/download/v1.1.5/Raman_Phase_Finder_Setup_1.1.5_Light.exe) · 30 MiB
 
 ### Linux
@@ -132,7 +132,7 @@ When changing folders you can copy the Raman profile into an empty location. The
 
 ### macOS
 
-Both unsigned packages include Python 3.12, Tk, Scientific Core 0.2.1b8, Russian translations, the Qt interface and DFT → Raman 0.1.4. Deconvolution 0.1.1 is also included as a separate ZIP. Enable optional plugins in the Plugin Center and review their permissions.
+Both unsigned packages include Python 3.12, Tk, Scientific Core 0.2.1b9, Russian translations, the Qt interface and DFT → Raman 0.1.4. Deconvolution 0.1.1 is also included as a separate ZIP. Enable optional plugins in the Plugin Center and review their permissions.
 
 Close Raman, run the PKG and open Raman Phase Finder from Applications. Full includes offline libraries for the bundled Python 3.12. For other Python versions, missing libraries may need a download. With Light, select Tk and clear optional downloads for offline use.
 
